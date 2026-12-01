@@ -1,0 +1,234 @@
+import React, { useState } from 'react';
+import {
+  Compass,
+  FolderPlus,
+  Radio,
+  Satellite,
+  Sun,
+  Moon,
+  Wifi,
+  WifiOff,
+  ChevronDown,
+} from 'lucide-react';
+import type { LiveTelemetry, Project } from '../types/models';
+
+interface TopTelemetryBarProps {
+  projects: Project[];
+  activeProject?: Project;
+  telemetry: LiveTelemetry;
+  isOnline: boolean;
+  sunlightMode: boolean;
+  onSelectProject: (projectId: string) => void;
+  onCreateProject: (name: string, municipality: string) => void;
+  onOpenServicesManager: () => void;
+  onToggleSunlight: () => void;
+  onOpenRtkConfig: () => void;
+}
+
+export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
+  projects,
+  activeProject,
+  telemetry,
+  isOnline,
+  sunlightMode,
+  onSelectProject,
+  onCreateProject,
+  onOpenServicesManager,
+  onToggleSunlight,
+  onOpenRtkConfig,
+}) => {
+  const [showNewProj, setShowNewProj] = useState(false);
+  const [projName, setProjName] = useState('');
+  const [projCity, setProjCity] = useState('Belo Horizonte - MG');
+
+  const fixColor =
+    telemetry.fixQuality === 'RTK_FIXED'
+      ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
+      : telemetry.fixQuality === 'RTK_FLOAT' || telemetry.fixQuality === 'DGPS'
+        ? 'bg-amber-500/20 text-amber-400 border-amber-500/40'
+        : telemetry.fixQuality === 'NONE'
+          ? 'bg-rose-500/20 text-rose-400 border-rose-500/40'
+          : 'bg-sky-500/20 text-sky-400 border-sky-500/40';
+
+  const fixLabel =
+    telemetry.fixQuality === 'RTK_FIXED'
+      ? 'RTK FIX'
+      : telemetry.fixQuality === 'RTK_FLOAT'
+        ? 'RTK FLT'
+        : telemetry.fixQuality === 'GNSS'
+          ? 'GPS'
+          : telemetry.fixQuality === 'NONE'
+            ? 'SEM GPS'
+            : 'SIM';
+
+  const bgClass = sunlightMode
+    ? 'bg-white border-slate-300 text-slate-900'
+    : 'bg-slate-950/95 border-slate-800 text-slate-100';
+
+  const subBg = sunlightMode ? 'bg-slate-100 border-slate-300' : 'bg-slate-900 border-slate-800';
+
+  return (
+    <header className={`shrink-0 border-b px-2 py-1 select-none z-30 ${bgClass}`}>
+      <div className="flex items-center justify-between gap-1.5">
+        {/* Brand + Project Selector */}
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-amber-500 text-slate-950 font-black flex items-center justify-center text-xs sm:text-sm shadow">
+              H
+            </div>
+            <span className="font-black tracking-wider text-sm hidden sm:inline">
+              HAVOC
+            </span>
+          </div>
+
+          <div className="relative flex-1 max-w-[180px] sm:max-w-[230px] min-w-0">
+            <select
+              aria-label="Projeto ativo"
+              value={activeProject?.id ?? ''}
+              onChange={(e) => onSelectProject(e.target.value)}
+              className={`w-full appearance-none text-[11px] sm:text-xs font-semibold rounded-lg border px-2 py-1 pr-6 truncate focus:outline-none focus:ring-2 focus:ring-amber-500 ${subBg}`}
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 absolute right-1.5 top-1/2 -translate-y-1/2 pointer-events-none opacity-60" />
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenServicesManager}
+            title="Gerenciar Meus Serviços / Obras"
+            className="px-2 py-1 sm:py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-400 text-[10px] sm:text-[11px] font-black shrink-0 hover:bg-amber-500/25 transition whitespace-nowrap"
+          >
+            Meus Serviços
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowNewProj((v) => !v)}
+            title="Criação rápida de serviço"
+            className={`p-1 sm:p-1.5 rounded-lg border shrink-0 hover:border-amber-500 transition ${subBg}`}
+          >
+            <FolderPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-500" />
+          </button>
+        </div>
+
+        {/* Status Pills */}
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenRtkConfig}
+            className={`flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border text-[10px] sm:text-[11px] font-bold ${fixColor}`}
+            title="Configurar GNSS / RTK Bluetooth"
+          >
+            {telemetry.fixQuality === 'RTK_FIXED' ? (
+              <Radio className="w-3 h-3 animate-pulse" />
+            ) : (
+              <Satellite className="w-3 h-3" />
+            )}
+            <span>{fixLabel}</span>
+            {telemetry.fixQuality !== 'NONE' && (
+              <span className="font-mono">±{telemetry.accuracyM.toFixed(1)}m</span>
+            )}
+          </button>
+
+          <span
+            className={`flex items-center gap-1 px-1.5 py-0.5 sm:py-1 rounded-full border text-[10px] font-semibold ${
+              isOnline
+                ? 'border-emerald-500/30 text-emerald-400 bg-emerald-500/10'
+                : 'border-amber-500/40 text-amber-400 bg-amber-500/15'
+            }`}
+            title={isOnline ? 'Conectado (Híbrido)' : 'Modo Offline-First'}
+          >
+            {isOnline ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
+            <span className="hidden md:inline">{isOnline ? 'Online' : 'Offline'}</span>
+          </span>
+
+          <button
+            type="button"
+            onClick={onToggleSunlight}
+            title={sunlightMode ? 'Modo Noturno' : 'Modo Sol (Alto Contraste)'}
+            className={`p-1 sm:p-1.5 rounded-lg border ${subBg}`}
+          >
+            {sunlightMode ? (
+              <Moon className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-700" />
+            ) : (
+              <Sun className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400" />
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Live UTM + Elevation + Heading Strip (single non-wrapping line on narrow screens) */}
+      <div
+        className={`mt-1 flex items-center justify-between gap-3 text-[10px] sm:text-[11px] font-mono px-2 py-0.5 rounded-md border overflow-x-auto whitespace-nowrap ${subBg}`}
+      >
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="text-amber-500 font-bold">
+            SIRGAS {telemetry.utmZone}
+            {telemetry.utmHemisphere}
+          </span>
+          <span>E:{telemetry.easting.toFixed(1)}</span>
+          <span>N:{telemetry.northing.toFixed(1)}</span>
+          <span className="text-emerald-400 font-semibold">
+            Z:{telemetry.elevation.toFixed(1)}m
+          </span>
+        </div>
+        <div className="flex items-center gap-2 opacity-80 shrink-0">
+          <span className="flex items-center gap-0.5">
+            <Compass className="w-3 h-3 text-sky-400" />
+            {telemetry.headingDeg.toFixed(0)}°
+          </span>
+          <span>Sats:{telemetry.satellites}</span>
+        </div>
+      </div>
+
+      {showNewProj && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!projName.trim()) return;
+            onCreateProject(projName.trim(), projCity.trim() || 'Minas Gerais');
+            setProjName('');
+            setShowNewProj(false);
+          }}
+          className={`mt-2 p-2.5 rounded-xl border flex flex-col sm:flex-row gap-2 ${subBg}`}
+        >
+          <input
+            type="text"
+            value={projName}
+            onChange={(e) => setProjName(e.target.value)}
+            placeholder="Nome do projeto (ex: Extensão Rede Rua Bahia)"
+            className="flex-1 rounded-lg px-2.5 py-1.5 text-xs bg-slate-950/60 border border-slate-700 text-inherit focus:outline-none focus:border-amber-500"
+            required
+          />
+          <input
+            type="text"
+            value={projCity}
+            onChange={(e) => setProjCity(e.target.value)}
+            placeholder="Município - MG"
+            className="sm:w-44 rounded-lg px-2.5 py-1.5 text-xs bg-slate-950/60 border border-slate-700 text-inherit focus:outline-none focus:border-amber-500"
+          />
+          <div className="flex gap-1.5">
+            <button
+              type="submit"
+              className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold text-xs"
+            >
+              Criar
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowNewProj(false)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-600 text-xs"
+            >
+              Cancelar
+            </button>
+          </div>
+        </form>
+      )}
+    </header>
+  );
+};

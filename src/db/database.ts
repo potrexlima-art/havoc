@@ -1,0 +1,75 @@
+import Dexie, { type Table } from 'dexie';
+import type {
+  AppSettings,
+  ChatMessage,
+  ClearanceRecord,
+  CroquiAnnotation,
+  FenceRecord,
+  FieldPhoto,
+  GnssTrack,
+  NetworkSpan,
+  Project,
+  PruningRecord,
+  ServiceDropRecord,
+  SurveyPoint,
+} from '../types/models';
+
+export class HavocDB extends Dexie {
+  projects!: Table<Project, string>;
+  points!: Table<SurveyPoint, string>;
+  spans!: Table<NetworkSpan, string>;
+  croquiAnnotations!: Table<CroquiAnnotation, string>;
+  photos!: Table<FieldPhoto, string>;
+  tracks!: Table<GnssTrack, string>;
+  prunings!: Table<PruningRecord, string>;
+  serviceDrops!: Table<ServiceDropRecord, string>;
+  chatMessages!: Table<ChatMessage, string>;
+  clearances!: Table<ClearanceRecord, string>;
+  fences!: Table<FenceRecord, string>;
+  settings!: Table<AppSettings, string>;
+
+  constructor() {
+    super('HavocTopografiaDB');
+    this.version(1).stores({
+      projects: 'id, name, updatedAt',
+      points: 'id, projectId, sequenceNumber, code, status, updatedAt',
+      spans: 'id, projectId, fromPointId, toPointId, status',
+      croquiAnnotations: 'id, projectId, type',
+      photos: 'id, projectId, pointId, createdAt',
+      tracks: 'id, projectId, startedAt',
+      prunings: 'id, projectId, pointId, pruningType',
+      serviceDrops: 'id, projectId, pointId, phase',
+      chatMessages: 'id, projectId, createdAt',
+      settings: 'id',
+    });
+    this.version(2).stores({
+      projects: 'id, name, updatedAt',
+      points: 'id, projectId, sequenceNumber, code, status, updatedAt',
+      spans: 'id, projectId, fromPointId, toPointId, status',
+      croquiAnnotations: 'id, projectId, type',
+      photos: 'id, projectId, pointId, createdAt',
+      tracks: 'id, projectId, startedAt',
+      prunings: 'id, projectId, pointId, pruningType',
+      serviceDrops: 'id, projectId, pointId, phase',
+      chatMessages: 'id, projectId, createdAt',
+      clearances: 'id, projectId, situationNumber, updatedAt',
+      settings: 'id',
+    });
+    this.version(3).stores({
+      projects: 'id, name, updatedAt',
+      points: 'id, projectId, sequenceNumber, code, status, updatedAt',
+      spans: 'id, projectId, fromPointId, toPointId, status',
+      croquiAnnotations: 'id, projectId, type',
+      photos: 'id, projectId, pointId, createdAt',
+      tracks: 'id, projectId, startedAt',
+      prunings: 'id, projectId, pointId, pruningType',
+      serviceDrops: 'id, projectId, pointId, phase',
+      chatMessages: 'id, projectId, createdAt',
+      clearances: 'id, projectId, situationNumber, updatedAt',
+      fences: 'id, projectId, fromPointId, toPointId, fenceType, status',
+      settings: 'id',
+    });
+  }
+}
+
+export const db = new HavocDB();

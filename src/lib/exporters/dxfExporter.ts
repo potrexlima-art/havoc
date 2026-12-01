@@ -1,0 +1,1216 @@
+import {
+  CEMIG_COLORS,
+  type GuyWireType,
+  type NetworkSpan,
+  type PoleStatus,
+  type SurveyPoint,
+  type SwitchType,
+} from '../../types/models';
+import {
+  formatSpanFullCableSummary,
+  resolveSpanCables,
+} from '../spanCables';
+import { computeClearanceFootprintUtm } from '../clearanceTemplates';
+import type { ExportBundle } from './types';
+
+function resolvePointGuyWireType(
+  pt: Pick<SurveyPoint, 'guyWireType' | 'guyWire'>,
+): GuyWireType | null {
+  if (pt.guyWireType) return pt.guyWireType;
+  const text = (pt.guyWire ?? '').toLowerCase();
+  if (!text.trim()) return null;
+  if (text.includes('subsolo') || text.includes('passeio')) {
+    return 'SUBSOLO_PASSEIO';
+  }
+  return 'ANCORA_SOLO';
+}
+
+function resolveSpanDxfLayer(span: NetworkSpan): string {
+  if (span.status === 'IMPLANTAR') return 'REDE_PROJETADA';
+  if (span.status === 'RETIRAR') return 'REDE_RETIRAR';
+  if (span.networkType === 'BT') return 'REDE_BT_EXISTENTE';
+  return 'REDE_MT_EXISTENTE';
+}
+
+function layerForStatus(status: PoleStatus): string {
+  switch (status) {
+    case 'IMPLANTAR':
+      return 'CEMIG_IMPLANTAR';
+    case 'EXISTENTE':
+      return 'CEMIG_EXISTENTE';
+    case 'RETIRAR':
+      return 'CEMIG_RETIRAR';
+  }
+}
+
+function dxfLayerDef(name: string, aci: number): string {
+  return [
+    '0',
+    'LAYER',
+    '2',
+    name,
+    '70',
+    '0',
+    '62',
+    String(aci),
+    '6',
+    'CONTINUOUS',
+  ].join('\n');
+}
+
+function dxfCircleEntity(r: number): string[] {
+  return [
+    '0',
+    'CIRCLE',
+    '8',
+    '0',
+    '10',
+    '0.0',
+    '20',
+    '0.0',
+    '30',
+    '0.0',
+    '40',
+    r.toFixed(3),
+  ];
+}
+
+function dxfLineEntity(x1: number, y1: number, x2: number, y2: number): string[] {
+  return [
+    '0',
+    'LINE',
+    '8',
+    '0',
+    '10',
+    x1.toFixed(3),
+    '20',
+    y1.toFixed(3),
+    '30',
+    '0.0',
+    '11',
+    x2.toFixed(3),
+    '21',
+    y2.toFixed(3),
+    '31',
+    '0.0',
+  ];
+}
+
+function dxfSolidQuadEntity(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+  x4: number,
+  y4: number,
+): string[] {
+  return [
+    '0',
+    'SOLID',
+    '8',
+    '0',
+    '10',
+    x1.toFixed(3),
+    '20',
+    y1.toFixed(3),
+    '30',
+    '0.0',
+    '11',
+    x2.toFixed(3),
+    '21',
+    y2.toFixed(3),
+    '31',
+    '0.0',
+    '12',
+    x3.toFixed(3),
+    '22',
+    y3.toFixed(3),
+    '32',
+    '0.0',
+    '13',
+    x4.toFixed(3),
+    '23',
+    y4.toFixed(3),
+    '33',
+    '0.0',
+  ];
+}
+
+function dxfPoleAttDefs(): string[] {
+  const attDefs: Array<[string, number, string]> = [
+    ['ID', 1.4, 'PT-000'],
+    ['COTA_Z', -1.8, '0.00'],
+    ['ESTRUTURA', -3.2, 'N1'],
+    ['DESCRICAO', -4.6, 'POSTE'],
+  ];
+  const lines: string[] = [];
+  for (const [tag, dy, defVal] of attDefs) {
+    lines.push(
+      '0',
+      'ATTDEF',
+      '8',
+      '0',
+      '10',
+      '1.2',
+      '20',
+      String(dy),
+      '30',
+      '0.0',
+      '40',
+      '1.0',
+      '1',
+      defVal,
+      '3',
+      tag,
+      '2',
+      tag,
+      '70',
+      '0',
+    );
+  }
+  return lines;
+}
+
+function dxfBlockHeader(name: string): string[] {
+  return [
+    '0',
+    'BLOCK',
+    '8',
+    '0',
+    '2',
+    name,
+    '70',
+    '2',
+    '10',
+    '0.0',
+    '20',
+    '0.0',
+    '30',
+    '0.0',
+  ];
+}
+
+type PoleBlockKind =
+  | 'POSTE_MADEIRA'
+  | 'POSTE_DT_EXIST'
+  | 'POSTE_CIRC_EXIST'
+  | 'POSTE_REMOVER'
+  | 'POSTE_NOVO';
+
+function dxfPoleBlock(kind: PoleBlockKind): string {
+  const lines: string[] = [...dxfBlockHeader(kind)];
+
+  if (kind === 'POSTE_MADEIRA') {
+    // 1. Madeira (Existente): Círculo simples sem preenchimento e sem círculo interno
+    lines.push(...dxfCircleEntity(0.7));
+  } else if (kind === 'POSTE_DT_EXIST') {
+    // 2. DT Existente: Retângulo vertical estreito ~1:2 sem preenchimento
+    lines.push(
+      ...dxfLineEntity(-0.4, -0.8, 0.4, -0.8),
+      ...dxfLineEntity(0.4, -0.8, 0.4, 0.8),
+      ...dxfLineEntity(0.4, 0.8, -0.4, 0.8),
+      ...dxfLineEntity(-0.4, 0.8, -0.4, -0.8),
+    );
+  } else if (kind === 'POSTE_CIRC_EXIST') {
+    // 3. Circular Existente: Dois círculos concêntricos sem preenchimento
+    lines.push(...dxfCircleEntity(0.75), ...dxfCircleEntity(0.38));
+  } else if (kind === 'POSTE_REMOVER') {
+    // 4. Remover Existente: Dois círculos concêntricos + "X" diagonal ultrapassando o anel externo
+    lines.push(
+      ...dxfCircleEntity(0.75),
+      ...dxfCircleEntity(0.38),
+      ...dxfLineEntity(-0.85, -0.85, 0.85, 0.85),
+      ...dxfLineEntity(0.85, -0.85, -0.85, 0.85),
+    );
+  } else if (kind === 'POSTE_NOVO') {
+    // 5. Postes Novos: Dois círculos concêntricos com metade direita (180° entre r=0.38 e r=0.75) preenchida em sólido
+    lines.push(...dxfCircleEntity(0.75), ...dxfCircleEntity(0.38));
+    const segments = 12;
+    const rIn = 0.38;
+    const rOut = 0.75;
+    for (let i = 0; i < segments; i++) {
+      // Right half in XY: angle from -pi/2 (bottom) to +pi/2 (top)
+      const a0 = -Math.PI / 2 + (i / segments) * Math.PI;
+      const a1 = -Math.PI / 2 + ((i + 1) / segments) * Math.PI;
+      const ix0 = Math.cos(a0) * rIn;
+      const iy0 = Math.sin(a0) * rIn;
+      const ox0 = Math.cos(a0) * rOut;
+      const oy0 = Math.sin(a0) * rOut;
+      const ix1 = Math.cos(a1) * rIn;
+      const iy1 = Math.sin(a1) * rIn;
+      const ox1 = Math.cos(a1) * rOut;
+      const oy1 = Math.sin(a1) * rOut;
+      // AutoCAD SOLID vertex order: p1(inner0), p2(outer0), p3(inner1), p4(outer1)
+      lines.push(...dxfSolidQuadEntity(ix0, iy0, ox0, oy0, ix1, iy1, ox1, oy1));
+    }
+  }
+
+  lines.push(...dxfPoleAttDefs(), '0', 'ENDBLK');
+  return lines.join('\n');
+}
+
+function dxfTreeBlock(name = 'ARVORE_PODA'): string {
+  const lines: string[] = [...dxfBlockHeader(name)];
+
+  // 6. Árvores: Contorno orgânico irregular/ramificado de folhagem vista de cima + nervuras internas
+  const numPts = 24;
+  const pts: Array<[number, number]> = [];
+  for (let i = 0; i < numPts; i++) {
+    const theta = (i / numPts) * Math.PI * 2;
+    const lobe = 1.25 + 0.28 * Math.sin(theta * 5) + 0.12 * Math.cos(theta * 3);
+    pts.push([Math.cos(theta) * lobe, Math.sin(theta) * lobe]);
+  }
+  for (let i = 0; i < numPts; i++) {
+    const [x1, y1] = pts[i];
+    const [x2, y2] = pts[(i + 1) % numPts];
+    lines.push(...dxfLineEntity(x1, y1, x2, y2));
+  }
+
+  // Center trunk + 6 radial branches/veins
+  lines.push(...dxfCircleEntity(0.14));
+  for (let b = 0; b < 6; b++) {
+    const ang = (b / 6) * Math.PI * 2 + 0.25;
+    const bx = Math.cos(ang) * 0.92;
+    const by = Math.sin(ang) * 0.92;
+    const mx = Math.cos(ang) * 0.52;
+    const my = Math.sin(ang) * 0.52;
+    const fx = Math.cos(ang + 0.42) * 0.86;
+    const fy = Math.sin(ang + 0.42) * 0.86;
+    lines.push(...dxfLineEntity(0, 0, bx, by), ...dxfLineEntity(mx, my, fx, fy));
+  }
+
+  const attDefs: Array<[string, number, string]> = [
+    ['CODIGO', 1.6, 'PD-000'],
+    ['ESPECIE', -1.8, 'ARVORE'],
+    ['TIPO_PODA', -3.1, 'LEVE'],
+    ['DIST_MT_BT', -4.4, '1.0/0.5m'],
+  ];
+  for (const [tag, dy, defVal] of attDefs) {
+    lines.push(
+      '0',
+      'ATTDEF',
+      '8',
+      '0',
+      '10',
+      '1.6',
+      '20',
+      String(dy),
+      '30',
+      '0.0',
+      '40',
+      '0.85',
+      '1',
+      defVal,
+      '3',
+      tag,
+      '2',
+      tag,
+      '70',
+      '0',
+    );
+  }
+
+  lines.push('0', 'ENDBLK');
+  return lines.join('\n');
+}
+
+function dxfEquipmentBlocks(): string {
+  const blocks: string[] = [];
+
+  // 7. Estai de Âncora / Solo: Linha + 3 barras transversais decrescentes
+  blocks.push(
+    [
+      ...dxfBlockHeader('ESTAI_ANCORA'),
+      ...dxfLineEntity(0, 0, 2.2, 0),
+      ...dxfLineEntity(1.6, -0.55, 1.6, 0.55),
+      ...dxfLineEntity(1.9, -0.38, 1.9, 0.38),
+      ...dxfLineEntity(2.2, -0.2, 2.2, 0.2),
+      '0',
+      'ENDBLK',
+    ].join('\n'),
+  );
+
+  // 8. Estai de Subsolo / Passeio: Linha terminando em U quadrado
+  blocks.push(
+    [
+      ...dxfBlockHeader('ESTAI_SUBSOLO'),
+      ...dxfLineEntity(0, 0, 1.8, 0),
+      ...dxfLineEntity(2.3, -0.5, 1.8, -0.5),
+      ...dxfLineEntity(1.8, -0.5, 1.8, 0.5),
+      ...dxfLineEntity(1.8, 0.5, 2.3, 0.5),
+      '0',
+      'ENDBLK',
+    ].join('\n'),
+  );
+
+  // 9. Transformador (▼) com proteção / para-raios nas derivações
+  blocks.push(
+    [
+      ...dxfBlockHeader('TRAFO_CEMIG'),
+      ...dxfLineEntity(0, 0, 0, 0.6),
+      ...dxfLineEntity(-0.75, 0.45, 0.75, 0.45),
+      ...dxfLineEntity(0.75, 0.45, 0, -0.85),
+      ...dxfLineEntity(0, -0.85, -0.75, 0.45),
+      // Para-raios esquerda/direita
+      ...dxfLineEntity(-0.55, 0.2, -0.85, 0.55),
+      ...dxfLineEntity(-0.85, 0.55, -0.6, 0.6),
+      ...dxfLineEntity(-0.6, 0.6, -0.85, 0.95),
+      ...dxfLineEntity(0.55, 0.2, 0.85, 0.55),
+      ...dxfLineEntity(0.85, 0.55, 0.6, 0.6),
+      ...dxfLineEntity(0.6, 0.6, 0.85, 0.95),
+      '0',
+      'ENDBLK',
+    ].join('\n'),
+  );
+
+  // 10-12. Chaves (Faca, Fusível, Câmara de Extinção) com marcador '+'
+  const switchSpecs: Array<{
+    name: string;
+    variant: SwitchType;
+  }> = [
+    { name: 'CHAVE_FACA', variant: 'CHAVE_FACA' },
+    { name: 'CHAVE_FUSIVEL', variant: 'CHAVE_FUSIVEL' },
+    { name: 'CHAVE_CAMARA', variant: 'CHAVE_CAMARA_EXTINCAO' },
+  ];
+  for (const sw of switchSpecs) {
+    const swLines = [
+      ...dxfBlockHeader(sw.name),
+      ...dxfLineEntity(0, 0, 0.5, 0),
+      // Terminais circulares
+      '0',
+      'CIRCLE',
+      '8',
+      '0',
+      '10',
+      '0.5',
+      '20',
+      '0.0',
+      '30',
+      '0.0',
+      '40',
+      '0.16',
+      '0',
+      'CIRCLE',
+      '8',
+      '0',
+      '10',
+      '1.7',
+      '20',
+      '0.0',
+      '30',
+      '0.0',
+      '40',
+      '0.16',
+      ...dxfLineEntity(1.86, 0, 2.2, 0),
+      // Lâmina aberta
+      ...dxfLineEntity(0.62, 0.1, 1.55, 0.85),
+      // Marcador lateral '+'
+      ...dxfLineEntity(1.1, -0.45, 1.1, -0.95),
+      ...dxfLineEntity(0.85, -0.7, 1.35, -0.7),
+    ];
+    if (sw.variant === 'CHAVE_FUSIVEL') {
+      swLines.push(
+        ...dxfLineEntity(0.85, 0.55, 1.35, 0.95),
+        ...dxfLineEntity(0.98, 0.38, 1.48, 0.78),
+        ...dxfLineEntity(0.85, 0.55, 0.98, 0.38),
+        ...dxfLineEntity(1.35, 0.95, 1.48, 0.78),
+      );
+    } else if (sw.variant === 'CHAVE_CAMARA_EXTINCAO') {
+      swLines.push(
+        '0',
+        'CIRCLE',
+        '8',
+        '0',
+        '10',
+        '1.55',
+        '20',
+        '0.85',
+        '30',
+        '0.0',
+        '40',
+        '0.28',
+      );
+    }
+    swLines.push('0', 'ENDBLK');
+    blocks.push(swLines.join('\n'));
+  }
+
+  return blocks.join('\n');
+}
+
+function resolveDxfPoleBlock(pt: SurveyPoint): {
+  blockName: PoleBlockKind;
+  aci: number;
+} {
+  if (pt.status === 'RETIRAR') {
+    return { blockName: 'POSTE_REMOVER', aci: 3 }; // Verde
+  }
+  if (pt.status === 'IMPLANTAR') {
+    return { blockName: 'POSTE_NOVO', aci: 1 }; // Vermelho
+  }
+  if (pt.poleType === 'MADEIRA') {
+    return { blockName: 'POSTE_MADEIRA', aci: 5 }; // Azul
+  }
+  if (pt.poleType === 'DUPLO_T') {
+    return { blockName: 'POSTE_DT_EXIST', aci: 5 }; // Azul
+  }
+  return { blockName: 'POSTE_CIRC_EXIST', aci: 5 }; // Azul
+}
+
+function cleanDxfText(value: string): string {
+  return value.replace(/[\r\n]/g, ' ').slice(0, 120);
+}
+
+export function generateDxfString(bundle: ExportBundle): string {
+  const { points, spans, prunings, serviceDrops } = bundle;
+
+  let minE = Infinity;
+  let minN = Infinity;
+  let maxE = -Infinity;
+  let maxN = -Infinity;
+
+  for (const pt of points) {
+    if (pt.easting < minE) minE = pt.easting;
+    if (pt.northing < minN) minN = pt.northing;
+    if (pt.easting > maxE) maxE = pt.easting;
+    if (pt.northing > maxN) maxN = pt.northing;
+  }
+  for (const pd of prunings) {
+    if (pd.easting < minE) minE = pd.easting;
+    if (pd.northing < minN) minN = pd.northing;
+    if (pd.easting > maxE) maxE = pd.easting;
+    if (pd.northing > maxN) maxN = pd.northing;
+  }
+  if (!Number.isFinite(minE)) {
+    minE = 0;
+    minN = 0;
+    maxE = 100;
+    maxN = 100;
+  }
+
+  const out: string[] = [
+    '0',
+    'SECTION',
+    '2',
+    'HEADER',
+    '9',
+    '$ACADVER',
+    '1',
+    'AC1009',
+    '9',
+    '$INSUNITS',
+    '70',
+    '6', // Meters
+    '9',
+    '$EXTMIN',
+    '10',
+    minE.toFixed(3),
+    '20',
+    minN.toFixed(3),
+    '30',
+    '0.0',
+    '9',
+    '$EXTMAX',
+    '10',
+    maxE.toFixed(3),
+    '20',
+    maxN.toFixed(3),
+    '30',
+    '1500.0',
+    '0',
+    'ENDSEC',
+    // TABLES
+    '0',
+    'SECTION',
+    '2',
+    'TABLES',
+    '0',
+    'TABLE',
+    '2',
+    'LAYER',
+    '70',
+    '17',
+    dxfLayerDef('CEMIG_IMPLANTAR', 1), // Vermelho
+    dxfLayerDef('CEMIG_EXISTENTE', 5), // Azul
+    dxfLayerDef('CEMIG_RETIRAR', 3), // Verde
+    dxfLayerDef('REDE_PROJETADA', 1), // Vermelho
+    dxfLayerDef('REDE_MT_EXISTENTE', 5), // Azul
+    dxfLayerDef('REDE_BT_EXISTENTE', 5), // Azul
+    dxfLayerDef('REDE_RETIRAR', 3), // Verde
+    dxfLayerDef('CERCAS', 5), // Cercas FAF / FAL
+    dxfLayerDef('ESTAIS', 5), // Estais Âncora / Subsolo
+    dxfLayerDef('TRANSFORMADORES', 5), // Transformadores + Para-raios
+    dxfLayerDef('CHAVES', 5), // Chaves Faca / Fusível / Câmara
+    dxfLayerDef('CEMIG_TEXTOS', 7), // Branco/Preto
+    dxfLayerDef('CEMIG_COTAS', 2), // Amarelo
+    dxfLayerDef('CEMIG_PODAS', 3), // Verde
+    dxfLayerDef('PODAS_ARBORIZACAO', 3), // Verde
+    dxfLayerDef('AFASTAMENTO_EDIFICACAO', 6), // Magenta (ou Vermelho por entidade se inseguro)
+    dxfLayerDef('CEMIG_RAMAIS', 4), // Ciano
+    '0',
+    'ENDTAB',
+    '0',
+    'ENDSEC',
+    // BLOCKS (office poles, trees, estais, transformers, switches)
+    '0',
+    'SECTION',
+    '2',
+    'BLOCKS',
+    dxfPoleBlock('POSTE_MADEIRA'),
+    dxfPoleBlock('POSTE_DT_EXIST'),
+    dxfPoleBlock('POSTE_CIRC_EXIST'),
+    dxfPoleBlock('POSTE_REMOVER'),
+    dxfPoleBlock('POSTE_NOVO'),
+    dxfTreeBlock('ARVORE_PODA'),
+    dxfEquipmentBlocks(),
+    '0',
+    'ENDSEC',
+    // ENTITIES
+    '0',
+    'SECTION',
+    '2',
+    'ENTITIES',
+  ];
+
+  const pointMap = new Map(points.map((p) => [p.id, p]));
+
+  // Responsible Surveyor Metadata Text Header in CEMIG_TEXTOS
+  const surv = bundle.project.surveyor;
+  const respName = surv?.fullName || bundle.project.responsibleEngineer;
+  const respCre = surv?.registryNumber || bundle.project.crea;
+  if (respName || respCre || surv?.equipment) {
+    out.push(
+      '0',
+      'TEXT',
+      '8',
+      'CEMIG_TEXTOS',
+      '62',
+      '7',
+      '10',
+      minE.toFixed(3),
+      '20',
+      (maxN + 6.0).toFixed(3),
+      '30',
+      '0.0',
+      '40',
+      '1.0',
+      '1',
+      cleanDxfText(
+        `SERVICO: ${bundle.project.name} | RESP. TECNICO: ${respName || '-'} | CREA/CFT: ${respCre || '-'} | EQUIP: ${surv?.equipment || '-'}`,
+      ),
+    );
+  }
+
+  // Insert poles as BLOCK INSERT + ATTRIBs + TEXT
+  for (const pt of points) {
+    const layer = layerForStatus(pt.status);
+    const { blockName, aci } = resolveDxfPoleBlock(pt);
+    const e = pt.easting.toFixed(3);
+    const n = pt.northing.toFixed(3);
+    const z = pt.elevation.toFixed(3);
+    const structStr = [pt.structureMt, pt.structureBt].filter(Boolean).join('/') || '-';
+    const descStr = cleanDxfText(
+      `${pt.poleType} ${pt.poleHeightM ?? ''}/${pt.poleLoadDaN ?? ''} ${pt.luminaireType ?? ''} ${pt.transformerKva ? `Trafo ${pt.transformerKva}kVA` : ''}`.trim(),
+    );
+
+    out.push(
+      '0',
+      'INSERT',
+      '8',
+      layer,
+      '62',
+      String(aci),
+      '2',
+      blockName,
+      '10',
+      e,
+      '20',
+      n,
+      '30',
+      z,
+      '41',
+      '1.0',
+      '42',
+      '1.0',
+      '43',
+      '1.0',
+      '66',
+      '1',
+    );
+
+    const attrs: Array<[string, string, number]> = [
+      ['ID', pt.code, 1.4],
+      ['COTA_Z', pt.elevation.toFixed(2), -1.8],
+      ['ESTRUTURA', structStr, -3.2],
+      ['DESCRICAO', descStr, -4.6],
+    ];
+    for (const [tag, val, dy] of attrs) {
+      out.push(
+        '0',
+        'ATTRIB',
+        '8',
+        'CEMIG_TEXTOS',
+        '10',
+        (pt.easting + 1.2).toFixed(3),
+        '20',
+        (pt.northing + dy).toFixed(3),
+        '30',
+        z,
+        '40',
+        '0.95',
+        '1',
+        cleanDxfText(val),
+        '2',
+        tag,
+        '70',
+        '0',
+      );
+    }
+    out.push('0', 'SEQEND');
+
+    out.push(
+      '0',
+      'TEXT',
+      '8',
+      'CEMIG_COTAS',
+      '10',
+      (pt.easting + 1.2).toFixed(3),
+      '20',
+      (pt.northing + 0.2).toFixed(3),
+      '30',
+      z,
+      '40',
+      '0.85',
+      '1',
+      `${pt.code} (Z=${pt.elevation.toFixed(2)}m)`,
+    );
+
+    // Pole Equipment Inserts on dedicated CEMIG CAD layers (ESTAIS, TRANSFORMADORES, CHAVES)
+    const gwType = resolvePointGuyWireType(pt);
+    if (gwType) {
+      out.push(
+        '0',
+        'INSERT',
+        '8',
+        'ESTAIS',
+        '62',
+        String(aci),
+        '2',
+        gwType === 'SUBSOLO_PASSEIO' ? 'ESTAI_SUBSOLO' : 'ESTAI_ANCORA',
+        '10',
+        e,
+        '20',
+        n,
+        '30',
+        z,
+        '41',
+        '1.0',
+        '42',
+        '1.0',
+        '43',
+        '1.0',
+        '50',
+        String(pt.guyWireAzimuthDeg ?? 45),
+      );
+    }
+
+    if (pt.transformerKva) {
+      out.push(
+        '0',
+        'INSERT',
+        '8',
+        'TRANSFORMADORES',
+        '62',
+        String(aci),
+        '2',
+        'TRAFO_CEMIG',
+        '10',
+        (pt.easting - 1.4).toFixed(3),
+        '20',
+        (pt.northing - 1.1).toFixed(3),
+        '30',
+        z,
+        '41',
+        '1.0',
+        '42',
+        '1.0',
+        '43',
+        '1.0',
+        '0',
+        'TEXT',
+        '8',
+        'TRANSFORMADORES',
+        '62',
+        String(aci),
+        '10',
+        (pt.easting - 1.4).toFixed(3),
+        '20',
+        (pt.northing - 2.3).toFixed(3),
+        '30',
+        z,
+        '40',
+        '0.75',
+        '1',
+        cleanDxfText(
+          `${pt.transformerKva} kVA${pt.hasSurgeArrester !== false ? ' + PR' : ''}`,
+        ),
+      );
+    }
+
+    if (pt.switchType) {
+      const swBlock =
+        pt.switchType === 'CHAVE_FUSIVEL'
+          ? 'CHAVE_FUSIVEL'
+          : pt.switchType === 'CHAVE_CAMARA_EXTINCAO'
+            ? 'CHAVE_CAMARA'
+            : 'CHAVE_FACA';
+      out.push(
+        '0',
+        'INSERT',
+        '8',
+        'CHAVES',
+        '62',
+        String(aci),
+        '2',
+        swBlock,
+        '10',
+        (pt.easting + 1.0).toFixed(3),
+        '20',
+        (pt.northing + 1.2).toFixed(3),
+        '30',
+        z,
+        '41',
+        '1.0',
+        '42',
+        '1.0',
+        '43',
+        '1.0',
+        '0',
+        'TEXT',
+        '8',
+        'CHAVES',
+        '62',
+        String(aci),
+        '10',
+        (pt.easting + 1.0).toFixed(3),
+        '20',
+        (pt.northing + 2.3).toFixed(3),
+        '30',
+        z,
+        '40',
+        '0.7',
+        '1',
+        swBlock,
+      );
+    }
+  }
+
+  // Network Spans (3D LINE + MT/BT cable specs on dedicated layers)
+  for (const sp of spans) {
+    const a = pointMap.get(sp.fromPointId);
+    const b = pointMap.get(sp.toPointId);
+    if (!a || !b) continue;
+    const spanLayer = resolveSpanDxfLayer(sp);
+    const aci = CEMIG_COLORS[sp.status].dxfAci;
+    const { mt, bt } = resolveSpanCables(sp);
+    const fullCableSummary = formatSpanFullCableSummary(sp);
+
+    out.push(
+      '0',
+      'LINE',
+      '8',
+      spanLayer,
+      '62',
+      String(aci),
+      '10',
+      a.easting.toFixed(3),
+      '20',
+      a.northing.toFixed(3),
+      '30',
+      a.elevation.toFixed(3),
+      '11',
+      b.easting.toFixed(3),
+      '21',
+      b.northing.toFixed(3),
+      '31',
+      b.elevation.toFixed(3),
+    );
+
+    const midE = ((a.easting + b.easting) / 2).toFixed(3);
+    const midN = ((a.northing + b.northing) / 2 + 0.9).toFixed(3);
+    const midZ = ((a.elevation + b.elevation) / 2).toFixed(3);
+    out.push(
+      '0',
+      'TEXT',
+      '8',
+      spanLayer,
+      '62',
+      String(aci),
+      '10',
+      midE,
+      '20',
+      midN,
+      '30',
+      midZ,
+      '40',
+      '0.8',
+      '1',
+      cleanDxfText(`${sp.lengthM.toFixed(1)}m | ${fullCableSummary}`),
+    );
+
+    // If existing shared MT+BT span, also register BT cable text on REDE_BT_EXISTENTE
+    if (sp.status === 'EXISTENTE' && sp.networkType === 'MT_BT' && bt) {
+      out.push(
+        '0',
+        'TEXT',
+        '8',
+        'REDE_BT_EXISTENTE',
+        '62',
+        '5',
+        '10',
+        midE,
+        '20',
+        ((a.northing + b.northing) / 2 - 1.1).toFixed(3),
+        '30',
+        midZ,
+        '40',
+        '0.72',
+        '1',
+        cleanDxfText(`BT: ${bt}${mt ? ` (comp. ${mt})` : ''}`),
+      );
+    }
+  }
+
+  // Pruning trees on layer PODAS_ARBORIZACAO (Green ACI = 3)
+  for (const pd of prunings) {
+    const e = pd.easting.toFixed(3);
+    const n = pd.northing.toFixed(3);
+    const z = pd.elevation.toFixed(3);
+
+    out.push(
+      '0',
+      'INSERT',
+      '8',
+      'PODAS_ARBORIZACAO',
+      '62',
+      '3',
+      '2',
+      'ARVORE_PODA',
+      '10',
+      e,
+      '20',
+      n,
+      '30',
+      z,
+      '41',
+      '1.0',
+      '42',
+      '1.0',
+      '43',
+      '1.0',
+      '66',
+      '1',
+    );
+
+    const attrs: Array<[string, string, number]> = [
+      ['CODIGO', pd.code, 1.6],
+      ['ESPECIE', pd.species, -1.8],
+      ['TIPO_PODA', pd.pruningType, -3.1],
+      ['DIST_MT_BT', `MT:${pd.distanceMtM}m BT:${pd.distanceBtM}m`, -4.4],
+    ];
+    for (const [tag, val, dy] of attrs) {
+      out.push(
+        '0',
+        'ATTRIB',
+        '8',
+        'PODAS_ARBORIZACAO',
+        '10',
+        (pd.easting + 1.6).toFixed(3),
+        '20',
+        (pd.northing + dy).toFixed(3),
+        '30',
+        z,
+        '40',
+        '0.8',
+        '1',
+        cleanDxfText(val),
+        '2',
+        tag,
+        '70',
+        '0',
+      );
+    }
+    out.push('0', 'SEQEND');
+
+    out.push(
+      '0',
+      'TEXT',
+      '8',
+      'PODAS_ARBORIZACAO',
+      '62',
+      '3',
+      '10',
+      (pd.easting + 1.6).toFixed(3),
+      '20',
+      (pd.northing + 0.3).toFixed(3),
+      '30',
+      z,
+      '40',
+      '0.8',
+      '1',
+      cleanDxfText(`${pd.code} | ${pd.species.split('(')[0].trim()} - ${pd.pruningType}`),
+    );
+
+    const linkedPole = pd.pointId ? pointMap.get(pd.pointId) : undefined;
+    if (linkedPole) {
+      out.push(
+        '0',
+        'LINE',
+        '8',
+        'PODAS_ARBORIZACAO',
+        '62',
+        '3',
+        '10',
+        e,
+        '20',
+        n,
+        '30',
+        z,
+        '11',
+        linkedPole.easting.toFixed(3),
+        '21',
+        linkedPole.northing.toFixed(3),
+        '31',
+        linkedPole.elevation.toFixed(3),
+      );
+    }
+  }
+
+  // Service drop summary near parent pole
+  for (const sd of serviceDrops) {
+    const pole = pointMap.get(sd.pointId);
+    if (!pole) continue;
+    out.push(
+      '0',
+      'TEXT',
+      '8',
+      'CEMIG_RAMAIS',
+      '10',
+      (pole.easting - 3.5).toFixed(3),
+      '20',
+      (pole.northing - 2.2).toFixed(3),
+      '30',
+      pole.elevation.toFixed(3),
+      '40',
+      '0.7',
+      '1',
+      cleanDxfText(`RAMAL ${sd.quantity}x ${sd.phase} (${sd.compliant ? 'OK' : 'NC'})`),
+    );
+  }
+
+  // Building / Avanço clearances on layer AFASTAMENTO_EDIFICACAO
+  for (const cl of bundle.clearances ?? []) {
+    const fp = computeClearanceFootprintUtm(cl, points);
+    const aci = fp.unsafe ? '1' : '6'; // Red if unsafe, Magenta if compliant
+    const z = fp.labelAnchor.elevation.toFixed(3);
+
+    for (let i = 0; i < fp.buildingPoly.length; i++) {
+      const p1 = fp.buildingPoly[i];
+      const p2 = fp.buildingPoly[(i + 1) % fp.buildingPoly.length];
+      out.push(
+        '0',
+        'LINE',
+        '8',
+        'AFASTAMENTO_EDIFICACAO',
+        '62',
+        aci,
+        '10',
+        p1.easting.toFixed(3),
+        '20',
+        p1.northing.toFixed(3),
+        '30',
+        z,
+        '11',
+        p2.easting.toFixed(3),
+        '21',
+        p2.northing.toFixed(3),
+        '31',
+        z,
+      );
+    }
+
+    if (fp.avancoPoly) {
+      for (let i = 0; i < fp.avancoPoly.length; i++) {
+        const p1 = fp.avancoPoly[i];
+        const p2 = fp.avancoPoly[(i + 1) % fp.avancoPoly.length];
+        out.push(
+          '0',
+          'LINE',
+          '8',
+          'AFASTAMENTO_EDIFICACAO',
+          '62',
+          '1',
+          '10',
+          p1.easting.toFixed(3),
+          '20',
+          p1.northing.toFixed(3),
+          '30',
+          z,
+          '11',
+          p2.easting.toFixed(3),
+          '21',
+          p2.northing.toFixed(3),
+          '31',
+          z,
+        );
+      }
+    }
+
+    out.push(
+      '0',
+      'TEXT',
+      '8',
+      'AFASTAMENTO_EDIFICACAO',
+      '62',
+      aci,
+      '10',
+      fp.labelAnchor.easting.toFixed(3),
+      '20',
+      fp.labelAnchor.northing.toFixed(3),
+      '30',
+      z,
+      '40',
+      '0.85',
+      '1',
+      cleanDxfText(fp.summaryText),
+    );
+  }
+
+  // Fences (CERCAS FAF / FAL) with '//' ticks, 'X' (FAF) or circles (FAL), and wire label
+  for (const fn of bundle.fences ?? []) {
+    const a = pointMap.get(fn.fromPointId);
+    const b = pointMap.get(fn.toPointId);
+    if (!a || !b) continue;
+    const dx = b.easting - a.easting;
+    const dy = b.northing - a.northing;
+    const len = Math.hypot(dx, dy);
+    if (len < 0.5) continue;
+
+    const aci = String(CEMIG_COLORS[fn.status].dxfAci);
+    const ux = dx / len;
+    const uy = dy / len;
+    const nx = -uy;
+    const ny = ux;
+    const z = ((a.elevation + b.elevation) / 2).toFixed(3);
+    const fenceLabel = `${Math.max(1, Math.round(fn.wireCount))}${fn.fenceType}`;
+
+    const emitFenceLine = (
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+    ) => {
+      out.push(
+        '0',
+        'LINE',
+        '8',
+        'CERCAS',
+        '62',
+        aci,
+        '10',
+        x1.toFixed(3),
+        '20',
+        y1.toFixed(3),
+        '30',
+        z,
+        '11',
+        x2.toFixed(3),
+        '21',
+        y2.toFixed(3),
+        '31',
+        z,
+      );
+    };
+
+    // Slanted // ticks near both ends
+    for (const t of [0.06, 0.1, 0.9, 0.94]) {
+      const bx = a.easting + dx * t;
+      const by = a.northing + dy * t;
+      const sx = nx * 0.45 + ux * 0.24;
+      const sy = ny * 0.45 + uy * 0.24;
+      emitFenceLine(bx - sx, by - sy, bx + sx, by + sy);
+    }
+
+    if (fn.fenceType === 'FAF') {
+      // Segmented line with central X
+      const segs = Math.max(2, Math.round(len / 4));
+      for (let i = 0; i < segs; i++) {
+        if (i % 2 === 0 || i === segs - 1) {
+          const t0 = i / segs;
+          const t1 = Math.min(1, (i + 0.72) / segs);
+          emitFenceLine(
+            a.easting + dx * t0,
+            a.northing + dy * t0,
+            a.easting + dx * t1,
+            a.northing + dy * t1,
+          );
+        }
+      }
+      const mx = (a.easting + b.easting) / 2;
+      const my = (a.northing + b.northing) / 2;
+      const ax = (ux + nx) * 0.45;
+      const ay = (uy + ny) * 0.45;
+      const bx = (ux - nx) * 0.45;
+      const by = (uy - ny) * 0.45;
+      emitFenceLine(mx - ax, my - ay, mx + ax, my + ay);
+      emitFenceLine(mx - bx, my - by, mx + bx, my + by);
+    } else {
+      // FAL: Continuous line + spaced circles
+      emitFenceLine(a.easting, a.northing, b.easting, b.northing);
+      const numCircles = Math.max(2, Math.floor(len / 5));
+      for (let i = 1; i <= numCircles; i++) {
+        const t = i / (numCircles + 1);
+        out.push(
+          '0',
+          'CIRCLE',
+          '8',
+          'CERCAS',
+          '62',
+          aci,
+          '10',
+          (a.easting + dx * t).toFixed(3),
+          '20',
+          (a.northing + dy * t).toFixed(3),
+          '30',
+          z,
+          '40',
+          '0.22',
+        );
+      }
+    }
+
+    out.push(
+      '0',
+      'TEXT',
+      '8',
+      'CERCAS',
+      '62',
+      aci,
+      '10',
+      ((a.easting + b.easting) / 2 + nx * 1.0).toFixed(3),
+      '20',
+      ((a.northing + b.northing) / 2 + ny * 1.0).toFixed(3),
+      '30',
+      z,
+      '40',
+      '0.8',
+      '1',
+      cleanDxfText(fenceLabel),
+    );
+  }
+
+  out.push('0', 'ENDSEC', '0', 'EOF');
+  return out.join('\n');
+}

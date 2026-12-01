@@ -1,0 +1,103 @@
+import type {
+  ClearanceRecord,
+  CroquiAnnotation,
+  FenceRecord,
+  FieldPhoto,
+  NetworkSpan,
+  PoleStatus,
+  Project,
+  PruningRecord,
+  ServiceDropRecord,
+  SurveyPoint,
+} from '../../types/models';
+
+export interface ExportBundle {
+  project: Project;
+  points: SurveyPoint[];
+  spans: NetworkSpan[];
+  annotations: CroquiAnnotation[];
+  photos: FieldPhoto[];
+  prunings: PruningRecord[];
+  serviceDrops: ServiceDropRecord[];
+  clearances?: ClearanceRecord[];
+  fences?: FenceRecord[];
+}
+
+export interface MaterialSummaryRow {
+  category: string;
+  item: string;
+  status: PoleStatus;
+  quantity: number;
+  unit: string;
+}
+
+export function buildMaterialSummary(bundle: ExportBundle): MaterialSummaryRow[] {
+  const map = new Map<string, MaterialSummaryRow>();
+
+  const add = (
+    category: string,
+    item: string,
+    status: PoleStatus,
+    quantity: number,
+    unit: string,
+  ) => {
+    const key = `${category}|${item}|${status}`;
+    const existing = map.get(key);
+    if (existing) {
+      existing.quantity = Number((existing.quantity + quantity).toFixed(2));
+    } else {
+      map.set(key, { category, item, status, quantity, unit });
+    }
+  };
+
+  for (const pt of bundle.points) {
+    if (pt.poleType !== 'PONTO_TOPOGRAFICO') {
+      const dims =
+        pt.poleHeightM && pt.poleLoadDaN
+          ? `${pt.poleHeightM}/${pt.poleLoadDaN} daN`
+          : 'Padrão';
+      add('Poste', `${pt.poleType} ${dims}`, pt.status, 1, 'un');
+    }
+    if (pt.structureMt) {
+      add('Estrutura MT', pt.structureMt, pt.status, 1, 'cj');
+    }
+    if (pt.structureBt) {
+      add('Estrutura BT', pt.structureBt, pt.status, 1, 'cj');
+    }
+    if (pt.transformerKva) {
+      add('Transformador', `Trafo ${pt.transformerKva} kVA`, pt.status, 1, 'un');
+    }
+    if (pt.luminaireType) {
+      add('Iluminação Pública', pt.luminaireType, pt.status, 1, 'cj');
+    }
+    if (pt.grounding) {
+      add('Aterramento', 'Haste / Malha de Aterramento', pt.status, 1, 'cj');
+    }
+    if (pt.guyWire) {
+      add('Estaiamento', pt.guyWire, pt.status, 1, 'cj');
+    }
+  }
+
+  for (const sp of bundle.spans) {
+    add(
+      `Rede ${sp.networkType}`,
+      sp.cableType || 'Condutor Aéreo',
+      sp.status,
+      sp.lengthM,
+      'm',
+    );
+  }
+
+  return Array.from(map.values());
+}
+
+export function dataUrlToUint8Array(dataUrl: string): Uint8Array {
+  const base64 = dataUrl.split(',')[1] ?? '';
+  const binStr = atob(base64);
+  const len = binStr.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  return bytes;
+}

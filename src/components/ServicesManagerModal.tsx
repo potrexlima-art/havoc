@@ -1,0 +1,460 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Briefcase,
+  Check,
+  Copy,
+  Download,
+  Edit3,
+  FolderPlus,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import type { Project, SurveyorProfile } from '../types/models';
+import {
+  getAllProjectSummaries,
+  type ProjectSummary,
+} from '../db/projectService';
+
+interface ServicesManagerModalProps {
+  isOpen: boolean;
+  activeProjectId: string;
+  defaultSurveyor?: SurveyorProfile;
+  sunlightMode: boolean;
+  onClose: () => void;
+  onSelectProject: (projectId: string) => Promise<void>;
+  onCreateService: (input: {
+    name: string;
+    serviceOrder: string;
+    municipality: string;
+    concessionaire: string;
+    utmZone: number;
+    responsibleName: string;
+  }) => Promise<void>;
+  onUpdateServiceHeader: (
+    project: Project,
+    patch: {
+      name: string;
+      serviceOrder: string;
+      municipality: string;
+      concessionaire: string;
+      utmZone: number;
+      responsibleName: string;
+    },
+  ) => Promise<void>;
+  onDuplicateService: (projectId: string) => Promise<void>;
+  onDeleteService: (projectId: string) => Promise<void>;
+  onExportHavocPackage?: (projectId: string) => Promise<void>;
+  onImportHavocPackage?: (file: File) => Promise<void>;
+}
+
+export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
+  isOpen,
+  activeProjectId,
+  defaultSurveyor,
+  sunlightMode,
+  onClose,
+  onSelectProject,
+  onCreateService,
+  onUpdateServiceHeader,
+  onDuplicateService,
+  onDeleteService,
+  onExportHavocPackage,
+  onImportHavocPackage,
+}) => {
+  const [summaries, setSummaries] = useState<ProjectSummary[]>([]);
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const [editingProj, setEditingProj] = useState<Project | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const [name, setName] = useState('');
+  const [serviceOrder, setServiceOrder] = useState('');
+  const [municipality, setMunicipality] = useState('Belo Horizonte - MG');
+  const [concessionaire, setConcessionaire] = useState('CEMIG-D');
+  const [utmZone, setUtmZone] = useState(23);
+  const [responsibleName, setResponsibleName] = useState(
+    defaultSurveyor?.fullName ?? '',
+  );
+
+  const reloadSummaries = async () => {
+    const list = await getAllProjectSummaries();
+    setSummaries(list);
+  };
+
+  useEffect(() => {
+    if (isOpen) {
+      void reloadSummaries();
+    }
+  }, [isOpen, activeProjectId]);
+
+  if (!isOpen) return null;
+
+  const startCreate = () => {
+    setEditingProj(null);
+    setName('');
+    setServiceOrder('');
+    setMunicipality('Belo Horizonte - MG');
+    setConcessionaire('CEMIG-D');
+    setUtmZone(23);
+    setResponsibleName(defaultSurveyor?.fullName ?? '');
+    setShowCreateForm(true);
+  };
+
+  const startEdit = (proj: Project) => {
+    setShowCreateForm(false);
+    setEditingProj(proj);
+    setName(proj.name);
+    setServiceOrder(proj.serviceOrder ?? '');
+    setMunicipality(proj.municipality);
+    setConcessionaire(proj.concessionaire);
+    setUtmZone(proj.utmZone);
+    setResponsibleName(
+      proj.surveyor?.fullName ?? proj.responsibleEngineer ?? '',
+    );
+  };
+
+  const handleSubmitForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    const payload = {
+      name: name.trim(),
+      serviceOrder: serviceOrder.trim(),
+      municipality: municipality.trim() || 'Minas Gerais',
+      concessionaire: concessionaire.trim() || 'CEMIG-D',
+      utmZone,
+      responsibleName: responsibleName.trim(),
+    };
+
+    if (editingProj) {
+      await onUpdateServiceHeader(editingProj, payload);
+      setEditingProj(null);
+    } else {
+      await onCreateService(payload);
+      setShowCreateForm(false);
+      onClose();
+    }
+    await reloadSummaries();
+  };
+
+  const cardBg = sunlightMode
+    ? 'bg-white text-slate-900 border-slate-300'
+    : 'bg-slate-900 text-slate-100 border-slate-700';
+  const inputBg = sunlightMode
+    ? 'bg-slate-50 border-slate-300 text-slate-900'
+    : 'bg-slate-950 border-slate-700 text-slate-100';
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div
+        className={`w-full sm:max-w-2xl max-h-[92vh] rounded-t-2xl sm:rounded-2xl border flex flex-col shadow-2xl ${cardBg}`}
+      >
+        <div className="flex items-center justify-between px-4 py-3 border-b border-slate-700/60">
+          <div>
+            <h2 className="font-black text-base flex items-center gap-2 text-amber-400">
+              <Briefcase className="w-4 h-4" />
+              Meus Serviços / Obras (Armazenamento Isolado)
+            </h2>
+            <p className="text-[11px] opacity-75">
+              Cada serviço mantém seus próprios postes, vãos, podas, cercas, croqui e fotos.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-lg hover:bg-slate-800/60"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-4 overflow-y-auto havoc-scroll space-y-3 flex-1 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold opacity-75">
+              {summaries.length} serviço(s) cadastrado(s)
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onImportHavocPackage && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => importInputRef.current?.click()}
+                    className="px-3 py-2 rounded-xl border border-sky-500/50 bg-sky-500/15 text-sky-300 font-bold flex items-center gap-1.5"
+                    title="Restaurar serviço completo exportado do celular ou PC"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Importar (.havoc)
+                  </button>
+                  <input
+                    ref={importInputRef}
+                    type="file"
+                    accept=".havoc,.json"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) {
+                        await onImportHavocPackage(f);
+                        await reloadSummaries();
+                      }
+                    }}
+                  />
+                </>
+              )}
+              <button
+                type="button"
+                onClick={startCreate}
+                className="px-3.5 py-2 rounded-xl bg-amber-500 text-slate-950 font-black flex items-center gap-1.5 shadow"
+              >
+                <FolderPlus className="w-4 h-4" />+ Novo Serviço / Obra
+              </button>
+            </div>
+          </div>
+
+          {(showCreateForm || editingProj) && (
+            <form
+              onSubmit={handleSubmitForm}
+              className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-2.5"
+            >
+              <div className="font-black text-amber-400 text-xs">
+                {editingProj
+                  ? `Editar Cabeçalho: ${editingProj.name}`
+                  : 'Novo Serviço / Obra (Área de Trabalho 100% Limpa)'}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[11px] font-semibold opacity-75">
+                    Nome do Serviço / OS *
+                  </label>
+                  <input
+                    type="text"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Ex: OS 4512 - Extensão Centro"
+                    className={`mt-1 w-full rounded-lg border px-2.5 py-2 ${inputBg}`}
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold opacity-75">
+                    Nº OS / Projeto
+                  </label>
+                  <input
+                    type="text"
+                    value={serviceOrder}
+                    onChange={(e) => setServiceOrder(e.target.value)}
+                    placeholder="Ex: OS-2026-4512"
+                    className={`mt-1 w-full rounded-lg border px-2.5 py-2 ${inputBg}`}
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold opacity-75">
+                    Município
+                  </label>
+                  <input
+                    type="text"
+                    value={municipality}
+                    onChange={(e) => setMunicipality(e.target.value)}
+                    className={`mt-1 w-full rounded-lg border px-2.5 py-2 ${inputBg}`}
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold opacity-75">
+                    Cliente / Concessionária
+                  </label>
+                  <input
+                    type="text"
+                    value={concessionaire}
+                    onChange={(e) => setConcessionaire(e.target.value)}
+                    placeholder="CEMIG-D"
+                    className={`mt-1 w-full rounded-lg border px-2.5 py-2 ${inputBg}`}
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold opacity-75">
+                    Fuso UTM (SIRGAS 2000)
+                  </label>
+                  <select
+                    value={utmZone}
+                    onChange={(e) => setUtmZone(Number(e.target.value))}
+                    className={`mt-1 w-full rounded-lg border px-2.5 py-2 ${inputBg}`}
+                  >
+                    {[21, 22, 23, 24, 25].map((z) => (
+                      <option key={z} value={z}>
+                        {z}S (SIRGAS 2000)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold opacity-75">
+                    Topógrafo Responsável
+                  </label>
+                  <input
+                    type="text"
+                    value={responsibleName}
+                    onChange={(e) => setResponsibleName(e.target.value)}
+                    placeholder="Nome do responsável técnico"
+                    className={`mt-1 w-full rounded-lg border px-2.5 py-2 ${inputBg}`}
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCreateForm(false);
+                    setEditingProj(null);
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-slate-600"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-black flex items-center gap-1"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  {editingProj ? 'Salvar Cabeçalho' : 'Criar e Abrir Serviço Limpo'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* List of Saved Services */}
+          <div className="space-y-2">
+            {summaries.map(
+              ({
+                project,
+                pointsCount,
+                spansCount,
+                fencesCount,
+                pruningsCount,
+                clearancesCount,
+              }) => {
+                const isActive = project.id === activeProjectId;
+                return (
+                  <div
+                    key={project.id}
+                    className={`rounded-2xl border p-3 space-y-2 ${
+                      isActive
+                        ? 'border-amber-500 bg-amber-500/10'
+                        : 'border-slate-700/70 bg-slate-950/35'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-black text-sm">
+                            {project.name}
+                          </span>
+                          {isActive && (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black">
+                              SERVIÇO ATIVO
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] opacity-80 mt-0.5">
+                          {project.municipality} • {project.concessionaire} • UTM{' '}
+                          {project.utmZone}
+                          {project.utmHemisphere} •{' '}
+                          {new Date(project.updatedAt).toLocaleDateString('pt-BR')}
+                        </p>
+                        <p className="text-[11px] font-mono text-sky-400 mt-0.5">
+                          {pointsCount} postes • {spansCount} vãos •{' '}
+                          {fencesCount} cercas • {pruningsCount} podas •{' '}
+                          {clearancesCount} afastamentos
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {!isActive && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onSelectProject(project.id);
+                              onClose();
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-black text-[11px]"
+                          >
+                            Abrir / Ativar
+                          </button>
+                        )}
+                        {onExportHavocPackage && (
+                          <button
+                            type="button"
+                            onClick={() => void onExportHavocPackage(project.id)}
+                            className="px-2 py-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 text-sky-300 text-[11px] font-bold flex items-center gap-1"
+                            title="Exportar Projeto Completo (.havoc) com todas as fotos e dados"
+                          >
+                            <Download className="w-3 h-3" />
+                            .havoc
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onDuplicateService(project.id);
+                            await reloadSummaries();
+                          }}
+                          className="px-2 py-1.5 rounded-lg border border-slate-600 text-[11px] font-semibold flex items-center gap-1"
+                          title="Duplicar serviço"
+                        >
+                          <Copy className="w-3 h-3" />
+                          Duplicar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => startEdit(project)}
+                          className="px-2 py-1.5 rounded-lg border border-slate-600 text-[11px] font-semibold flex items-center gap-1"
+                          title="Editar cabeçalho"
+                        >
+                          <Edit3 className="w-3 h-3" />
+                          Editar
+                        </button>
+                        {summaries.length > 1 &&
+                          (confirmDeleteId === project.id ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await onDeleteService(project.id);
+                                  setConfirmDeleteId(null);
+                                  await reloadSummaries();
+                                }}
+                                className="px-2 py-1.5 rounded-lg bg-red-600 text-white font-black text-[11px]"
+                              >
+                                Confirmar Exclusão
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="px-2 py-1.5 rounded-lg border border-slate-600 text-[11px]"
+                              >
+                                Não
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(project.id)}
+                              className="p-1.5 rounded-lg border border-red-500/40 text-red-400"
+                              title="Excluir serviço"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          ))}
+                      </div>
+                    </div>
+                  </div>
+                );
+              },
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

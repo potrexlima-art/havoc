@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Vite / TypeScript build outputs
+dist/
+dist-ssr/
+*.local
+*.tsbuildinfo
+
+# Logs & Environment
+logs/
+*.log
+.env
+.env.*
+
+# Android / Gradle build artifacts (keep releases/*.apk tracked)
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/captures/
+android/.idea/
+*.iml
+
+# OS / Editor
+.DS_Store
+Thumbs.db

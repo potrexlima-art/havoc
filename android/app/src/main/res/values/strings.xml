@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Havoc</string>
+    <string name="title_activity_main">Havoc</string>
+    <string name="package_name">com.havoc.topografia</string>
+    <string name="custom_url_scheme">com.havoc.topografia</string>
+</resources>

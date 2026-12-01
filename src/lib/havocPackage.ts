@@ -1,0 +1,308 @@
+import { db } from '../db/database';
+import {
+  deleteProjectCascade,
+  loadIsolatedProjectData,
+  type IsolatedProjectData,
+} from '../db/projectService';
+import { buildServiceExportFilename } from './exporters/exportFileHelper';
+import type {
+  ChatMessage,
+  ClearanceRecord,
+  CroquiAnnotation,
+  FenceRecord,
+  FieldPhoto,
+  GnssTrack,
+  NetworkSpan,
+  Project,
+  PruningRecord,
+  ServiceDropRecord,
+  SurveyPoint,
+} from '../types/models';
+
+export interface HavocProjectPackage {
+  format: 'HAVOC_PROJECT_PACKAGE';
+  version: 1;
+  exportedAt: string;
+  appCredit: string;
+  project: Project;
+  data: IsolatedProjectData;
+}
+
+export function buildHavocPackageObject(
+  project: Project,
+  data: IsolatedProjectData,
+): HavocProjectPackage {
+  return {
+    format: 'HAVOC_PROJECT_PACKAGE',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    appCredit: 'Havoc — Desenvolvido por Brayan Lima Silva',
+    project,
+    data,
+  };
+}
+
+export async function exportProjectToHavocPackage(
+  projectId: string,
+): Promise<{ filename: string; json: string; pkg: HavocProjectPackage }> {
+  const project = await db.projects.get(projectId);
+  if (!project) {
+    throw new Error('Serviço não encontrado para exportação.');
+  }
+  const data = await loadIsolatedProjectData(projectId);
+  const pkg = buildHavocPackageObject(project, data);
+  const filename = buildServiceExportFilename(project.name, '', 'havoc');
+  return {
+    filename,
+    json: JSON.stringify(pkg, null, 2),
+    pkg,
+  };
+}
+
+export function parseHavocPackageText(rawText: string): HavocProjectPackage {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error('Arquivo .havoc inválido (JSON corrompido).');
+  }
+
+  const obj = parsed as Partial<HavocProjectPackage> | null;
+  if (
+    !obj ||
+    obj.format !== 'HAVOC_PROJECT_PACKAGE' ||
+    !obj.project ||
+    typeof obj.project.id !== 'string' ||
+    typeof obj.project.name !== 'string' ||
+    !obj.data
+  ) {
+    throw new Error(
+      'Este arquivo não é um pacote válido do Havoc (.havoc).',
+    );
+  }
+
+  return {
+    format: 'HAVOC_PROJECT_PACKAGE',
+    version: 1,
+    exportedAt: obj.exportedAt ?? new Date().toISOString(),
+    appCredit: obj.appCredit ?? 'Havoc',
+    project: obj.project,
+    data: {
+      points: Array.isArray(obj.data.points) ? obj.data.points : [],
+      spans: Array.isArray(obj.data.spans) ? obj.data.spans : [],
+      fences: Array.isArray(obj.data.fences) ? obj.data.fences : [],
+      annotations: Array.isArray(obj.data.annotations) ? obj.data.annotations : [],
+      photos: Array.isArray(obj.data.photos) ? obj.data.photos : [],
+      tracks: Array.isArray(obj.data.tracks) ? obj.data.tracks : [],
+      prunings: Array.isArray(obj.data.prunings) ? obj.data.prunings : [],
+      serviceDrops: Array.isArray(obj.data.serviceDrops)
+        ? obj.data.serviceDrops
+        : [],
+      clearances: Array.isArray(obj.data.clearances) ? obj.data.clearances : [],
+      chatMessages: Array.isArray(obj.data.chatMessages)
+        ? obj.data.chatMessages
+        : [],
+    },
+  };
+}
+
+export async function findConflictingProject(
+  pkg: HavocProjectPackage,
+): Promise<Project | undefined> {
+  return db.projects.get(pkg.project.id);
+}
+
+export async function importHavocPackage(
+  pkg: HavocProjectPackage,
+  strategy: 'REPLACE' | 'NEW_COPY' = 'NEW_COPY',
+): Promise<Project> {
+  const now = new Date().toISOString();
+
+  if (strategy === 'REPLACE') {
+    const targetId = pkg.project.id;
+    await deleteProjectCascade(targetId);
+
+    const restoredProject: Project = {
+      ...pkg.project,
+      updatedAt: now,
+    };
+
+    const points = pkg.data.points.map((x) => ({ ...x, projectId: targetId }));
+    const spans = pkg.data.spans.map((x) => ({ ...x, projectId: targetId }));
+    const fences = pkg.data.fences.map((x) => ({ ...x, projectId: targetId }));
+    const annotations = pkg.data.annotations.map((x) => ({
+      ...x,
+      projectId: targetId,
+    }));
+    const photos = pkg.data.photos.map((x) => ({ ...x, projectId: targetId }));
+    const tracks = pkg.data.tracks.map((x) => ({ ...x, projectId: targetId }));
+    const prunings = pkg.data.prunings.map((x) => ({
+      ...x,
+      projectId: targetId,
+    }));
+    const serviceDrops = pkg.data.serviceDrops.map((x) => ({
+      ...x,
+      projectId: targetId,
+    }));
+    const clearances = pkg.data.clearances.map((x) => ({
+      ...x,
+      projectId: targetId,
+    }));
+    const chatMessages = pkg.data.chatMessages.map((x) => ({
+      ...x,
+      projectId: targetId,
+    }));
+
+    await db.transaction(
+      'rw',
+      [
+        db.projects,
+        db.points,
+        db.spans,
+        db.fences,
+        db.croquiAnnotations,
+        db.photos,
+        db.tracks,
+        db.prunings,
+        db.serviceDrops,
+        db.clearances,
+        db.chatMessages,
+      ],
+      async () => {
+        await db.projects.put(restoredProject);
+        if (points.length) await db.points.bulkPut(points);
+        if (spans.length) await db.spans.bulkPut(spans);
+        if (fences.length) await db.fences.bulkPut(fences);
+        if (annotations.length) await db.croquiAnnotations.bulkPut(annotations);
+        if (photos.length) await db.photos.bulkPut(photos);
+        if (tracks.length) await db.tracks.bulkPut(tracks);
+        if (prunings.length) await db.prunings.bulkPut(prunings);
+        if (serviceDrops.length) await db.serviceDrops.bulkPut(serviceDrops);
+        if (clearances.length) await db.clearances.bulkPut(clearances);
+        if (chatMessages.length) await db.chatMessages.bulkPut(chatMessages);
+      },
+    );
+
+    return restoredProject;
+  }
+
+  // NEW_COPY: generate fresh projectId and remap all internal references
+  const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+  const newProjectId = `proj-${Date.now()}`;
+  const existingSameId = await db.projects.get(pkg.project.id);
+
+  const importedProject: Project = {
+    ...pkg.project,
+    id: newProjectId,
+    name: existingSameId ? `${pkg.project.name} (Importado)` : pkg.project.name,
+    createdAt: pkg.project.createdAt || now,
+    updatedAt: now,
+  };
+
+  const pointIdMap = new Map<string, string>();
+  const points: SurveyPoint[] = pkg.data.points.map((pt, i) => {
+    const nextId = `pt-${suffix}-${i}`;
+    pointIdMap.set(pt.id, nextId);
+    return { ...pt, id: nextId, projectId: newProjectId };
+  });
+
+  const spans: NetworkSpan[] = pkg.data.spans.map((sp, i) => ({
+    ...sp,
+    id: `span-${suffix}-${i}`,
+    projectId: newProjectId,
+    fromPointId: pointIdMap.get(sp.fromPointId) ?? sp.fromPointId,
+    toPointId: pointIdMap.get(sp.toPointId) ?? sp.toPointId,
+  }));
+
+  const fences: FenceRecord[] = pkg.data.fences.map((fn, i) => ({
+    ...fn,
+    id: `fence-${suffix}-${i}`,
+    projectId: newProjectId,
+    fromPointId: pointIdMap.get(fn.fromPointId) ?? fn.fromPointId,
+    toPointId: pointIdMap.get(fn.toPointId) ?? fn.toPointId,
+  }));
+
+  const annotations: CroquiAnnotation[] = pkg.data.annotations.map((an, i) => ({
+    ...an,
+    id: `ann-${suffix}-${i}`,
+    projectId: newProjectId,
+  }));
+
+  const photos: FieldPhoto[] = pkg.data.photos.map((ph, i) => ({
+    ...ph,
+    id: `ph-${suffix}-${i}`,
+    projectId: newProjectId,
+    pointId: pointIdMap.get(ph.pointId) ?? ph.pointId,
+  }));
+
+  const tracks: GnssTrack[] = pkg.data.tracks.map((tr, i) => ({
+    ...tr,
+    id: `trk-${suffix}-${i}`,
+    projectId: newProjectId,
+  }));
+
+  const prunings: PruningRecord[] = pkg.data.prunings.map((pd, i) => ({
+    ...pd,
+    id: `pd-${suffix}-${i}`,
+    projectId: newProjectId,
+    pointId: pd.pointId ? pointIdMap.get(pd.pointId) ?? pd.pointId : undefined,
+  }));
+
+  const serviceDrops: ServiceDropRecord[] = pkg.data.serviceDrops.map((sd, i) => ({
+    ...sd,
+    id: `sd-${suffix}-${i}`,
+    projectId: newProjectId,
+    pointId: pointIdMap.get(sd.pointId) ?? sd.pointId,
+  }));
+
+  const clearances: ClearanceRecord[] = pkg.data.clearances.map((cl, i) => {
+    const remappedPoles: Record<string, string> = {};
+    for (const [role, pid] of Object.entries(cl.linkedPoles)) {
+      remappedPoles[role] = pointIdMap.get(pid) ?? pid;
+    }
+    return {
+      ...cl,
+      id: `cl-${suffix}-${i}`,
+      projectId: newProjectId,
+      linkedPoles: remappedPoles,
+    };
+  });
+
+  const chatMessages: ChatMessage[] = pkg.data.chatMessages.map((m, i) => ({
+    ...m,
+    id: `msg-${suffix}-${i}`,
+    projectId: newProjectId,
+  }));
+
+  await db.transaction(
+    'rw',
+    [
+      db.projects,
+      db.points,
+      db.spans,
+      db.fences,
+      db.croquiAnnotations,
+      db.photos,
+      db.tracks,
+      db.prunings,
+      db.serviceDrops,
+      db.clearances,
+      db.chatMessages,
+    ],
+    async () => {
+      await db.projects.put(importedProject);
+      if (points.length) await db.points.bulkPut(points);
+      if (spans.length) await db.spans.bulkPut(spans);
+      if (fences.length) await db.fences.bulkPut(fences);
+      if (annotations.length) await db.croquiAnnotations.bulkPut(annotations);
+      if (photos.length) await db.photos.bulkPut(photos);
+      if (tracks.length) await db.tracks.bulkPut(tracks);
+      if (prunings.length) await db.prunings.bulkPut(prunings);
+      if (serviceDrops.length) await db.serviceDrops.bulkPut(serviceDrops);
+      if (clearances.length) await db.clearances.bulkPut(clearances);
+      if (chatMessages.length) await db.chatMessages.bulkPut(chatMessages);
+    },
+  );
+
+  return importedProject;
+}
