@@ -1,0 +1,335 @@
+import { jsPDF } from 'jspdf';
+import type { Project } from '../../types/models';
+
+export type CroquiSheetFormat = 'A1' | 'A2' | 'A3' | 'A4';
+
+export const SHEET_MM: Record<CroquiSheetFormat, { w: number; h: number }> = {
+  A4: { w: 297, h: 210 },
+  A3: { w: 420, h: 297 },
+  A2: { w: 594, h: 420 },
+  A1: { w: 841, h: 594 },
+};
+
+export interface CroquiA4ExportOptions {
+  project: Project;
+  sheetFormat?: CroquiSheetFormat;
+  orientation: 'LANDSCAPE' | 'PORTRAIT';
+  marginMm: number; // e.g., 8, 10, 15
+  includeCemigStamp: boolean;
+  dpi?: number; // default 300
+  drawingScalePct?: number; // 50..200 (default 100)
+  scaleLabel?: string;
+  sheetLabel?: string;
+  pointsCount?: number;
+  spansCount?: number;
+  totalSpanM?: number;
+  fencesCount?: number;
+  pruningsCount?: number;
+}
+
+export interface CroquiA4DimensionsPx {
+  format: CroquiSheetFormat;
+  widthPx: number;
+  heightPx: number;
+  renderWidthPx: number;
+  renderHeightPx: number;
+  widthMm: number;
+  heightMm: number;
+  dpi: number;
+}
+
+/**
+ * Calcula dimensões exatas da folha A1/A2/A3/A4 em mm e pixels nominais a >=300 DPI.
+ * Para folhas grandes (A1/A2), ajusta renderWidthPx/renderHeightPx até 7600px para
+ * evitar OOM no WebView mantendo o PDF final nas dimensões físicas exatas.
+ */
+export function computeSheetCanvasDimensions(
+  format: CroquiSheetFormat = 'A4',
+  orientation: 'LANDSCAPE' | 'PORTRAIT' = 'LANDSCAPE',
+  dpi = 300,
+): CroquiA4DimensionsPx {
+  const safeDpi = Math.max(300, Math.round(dpi));
+  const base = SHEET_MM[format] ?? SHEET_MM.A4;
+  const widthMm = orientation === 'LANDSCAPE' ? base.w : base.h;
+  const heightMm = orientation === 'LANDSCAPE' ? base.h : base.w;
+  const widthPx = Math.round((widthMm / 25.4) * safeDpi);
+  const heightPx = Math.round((heightMm / 25.4) * safeDpi);
+  const maxCanvasPx = 7600;
+  const capRatio = Math.min(1, maxCanvasPx / Math.max(widthPx, heightPx));
+  return {
+    format,
+    widthPx,
+    heightPx,
+    renderWidthPx: Math.round(widthPx * capRatio),
+    renderHeightPx: Math.round(heightPx * capRatio),
+    widthMm,
+    heightMm,
+    dpi: safeDpi,
+  };
+}
+
+/**
+ * Wrapper retrocompatível para folha A4 a >=300 DPI.
+ */
+export function computeA4CanvasDimensions(
+  orientation: 'LANDSCAPE' | 'PORTRAIT',
+  dpi = 300,
+): CroquiA4DimensionsPx {
+  return computeSheetCanvasDimensions('A4', orientation, dpi);
+}
+
+function loadImg(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Falha ao renderizar imagem do croqui.'));
+    img.src = src;
+  });
+}
+
+/**
+ * Serializa o SVG do Croqui e renderiza uma prancha A4 dedicada em 300 DPI
+ * com margens técnicas configuráveis e Carimbo Técnico CEMIG atualizado.
+ */
+export async function renderCroquiSvgToA4CanvasPng(
+  svgEl: SVGSVGElement,
+  options: CroquiA4ExportOptions,
+): Promise<{ pngDataUrl: string; dims: CroquiA4DimensionsPx }> {
+  const sheetFormat = options.sheetFormat ?? 'A4';
+  const dims = computeSheetCanvasDimensions(
+    sheetFormat,
+    options.orientation,
+    options.dpi ?? 300,
+  );
+  const cw = dims.renderWidthPx;
+  const ch = dims.renderHeightPx;
+  const pxPerMm = cw / dims.widthMm;
+  const marginPx = Math.round(Math.max(4, options.marginMm) * pxPerMm);
+  const stampH = options.includeCemigStamp ? Math.round(28 * pxPerMm) : 0;
+
+  const clone = svgEl.cloneNode(true) as SVGSVGElement;
+  clone
+    .querySelectorAll('[data-havoc-ui-only="true"]')
+    .forEach((el) => el.remove());
+
+  const xml = new XMLSerializer().serializeToString(clone);
+  const svgBlob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
+  const svgUrl = URL.createObjectURL(svgBlob);
+
+  try {
+    const img = await loadImg(svgUrl);
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Contexto Canvas 2D indisponível.');
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    // Fundo branco técnico
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, cw, ch);
+
+    // Moldura dupla técnica
+    const innerX = marginPx;
+    const innerY = marginPx;
+    const innerW = cw - marginPx * 2;
+    const innerH = ch - marginPx * 2;
+
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = Math.max(4, Math.round(0.6 * pxPerMm));
+    ctx.strokeRect(innerX, innerY, innerW, innerH);
+
+    const frameGap = Math.round(2 * pxPerMm);
+    ctx.lineWidth = Math.max(2, Math.round(0.25 * pxPerMm));
+    ctx.strokeRect(
+      innerX + frameGap,
+      innerY + frameGap,
+      innerW - frameGap * 2,
+      innerH - frameGap * 2,
+    );
+
+    // Área útil do croqui (acima do carimbo CEMIG) + ajuste fino de escala
+    const drawPad = frameGap + Math.round(2 * pxPerMm);
+    const drawX = innerX + drawPad;
+    const drawY = innerY + drawPad;
+    const drawW = innerW - drawPad * 2;
+    const drawH = innerH - drawPad * 2 - stampH - (stampH > 0 ? frameGap : 0);
+
+    const srcRatio = img.width / Math.max(1, img.height);
+    const dstRatio = drawW / Math.max(1, drawH);
+    let rw = drawW;
+    let rh = drawH;
+    if (srcRatio > dstRatio) {
+      rh = drawW / srcRatio;
+    } else {
+      rw = drawH * srcRatio;
+    }
+
+    const userScale = Math.max(
+      0.5,
+      Math.min(2.0, (options.drawingScalePct ?? 100) / 100),
+    );
+    const swScaled = rw * userScale;
+    const shScaled = rh * userScale;
+    const rx = drawX + (drawW - swScaled) / 2;
+    const ry = drawY + (drawH - shScaled) / 2;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(drawX, drawY, drawW, drawH);
+    ctx.clip();
+    ctx.drawImage(img, rx, ry, swScaled, shScaled);
+    ctx.restore();
+
+    // Carimbo Técnico CEMIG atualizado na base da prancha
+    if (options.includeCemigStamp) {
+      const sy = innerY + innerH - frameGap - stampH;
+      const sx = innerX + frameGap;
+      const sw = innerW - frameGap * 2;
+
+      ctx.fillStyle = '#F8FAFC';
+      ctx.fillRect(sx, sy, sw, stampH);
+      ctx.strokeStyle = '#0F172A';
+      ctx.lineWidth = Math.max(2, Math.round(0.3 * pxPerMm));
+      ctx.strokeRect(sx, sy, sw, stampH);
+
+      // Faixa de título
+      const headerH = Math.round(7.5 * pxPerMm);
+      ctx.fillStyle = '#0F172A';
+      ctx.fillRect(sx, sy, sw, headerH);
+      ctx.fillStyle = '#F59E0B';
+      ctx.font = `bold ${Math.round(3.6 * pxPerMm)}px sans-serif`;
+      ctx.fillText(
+        `CROQUI GEORREFERENCIADO — PADRÃO ${options.project.concessionaire || 'CEMIG-D'} (${dims.format} • ${dims.dpi} DPI)`,
+        sx + Math.round(3 * pxPerMm),
+        sy + Math.round(5.2 * pxPerMm),
+      );
+
+      const surv = options.project.surveyor;
+      const respName =
+        surv?.fullName || options.project.responsibleEngineer || 'Topógrafo Responsável';
+      const respReg = surv?.registryNumber || options.project.crea || '-';
+
+      ctx.fillStyle = '#0F172A';
+      ctx.font = `bold ${Math.round(3.1 * pxPerMm)}px sans-serif`;
+      ctx.fillText(
+        `SERVIÇO / OBRA: ${options.project.name}  |  OS: ${options.project.serviceOrder || '-'}  |  MUNICÍPIO: ${options.project.municipality}`,
+        sx + Math.round(3 * pxPerMm),
+        sy + headerH + Math.round(5 * pxPerMm),
+      );
+
+      ctx.font = `${Math.round(2.7 * pxPerMm)}px monospace`;
+      ctx.fillText(
+        `DATUM: ${options.project.datum} UTM ${options.project.utmZone}${options.project.utmHemisphere}  |  ESCALA: ${options.scaleLabel || 'GRÁFICA'}  |  POSTES: ${options.pointsCount ?? 0}  |  VÃOS: ${options.spansCount ?? 0} (${(options.totalSpanM ?? 0).toFixed(1)}m)  |  CERCAS: ${options.fencesCount ?? 0}  |  PODAS: ${options.pruningsCount ?? 0}`,
+        sx + Math.round(3 * pxPerMm),
+        sy + headerH + Math.round(10.5 * pxPerMm),
+      );
+
+      ctx.fillText(
+        `RESP. TÉCNICO: ${respName} (${respReg})  |  ART/TRT: ${surv?.artTrtNumber || '-'}  |  DATA: ${new Date().toLocaleDateString('pt-BR')}  |  FOLHA: ${options.sheetLabel || '01/01'}`,
+        sx + Math.round(3 * pxPerMm),
+        sy + headerH + Math.round(15.5 * pxPerMm),
+      );
+
+      ctx.fillStyle = '#475569';
+      ctx.font = `${Math.round(2.2 * pxPerMm)}px sans-serif`;
+      ctx.fillText(
+        'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Lima Silva',
+        sx + Math.round(3 * pxPerMm),
+        sy + stampH - Math.round(1.6 * pxPerMm),
+      );
+
+      if (surv?.signatureDataUrl && surv.signatureDataUrl.startsWith('data:image/')) {
+        try {
+          const sigImg = await loadImg(surv.signatureDataUrl);
+          const sigW = Math.round(42 * pxPerMm);
+          const sigH = Math.round(16 * pxPerMm);
+          ctx.drawImage(
+            sigImg,
+            sx + sw - sigW - Math.round(3 * pxPerMm),
+            sy + headerH + Math.round(2 * pxPerMm),
+            sigW,
+            sigH,
+          );
+        } catch {
+          // ignore invalid signature image
+        }
+      }
+    }
+
+    return { pngDataUrl: canvas.toDataURL('image/png'), dims };
+  } finally {
+    URL.revokeObjectURL(svgUrl);
+  }
+}
+
+/**
+ * Gera um PDF A4 dedicado exclusivamente ao Croqui em alta resolução (300 DPI),
+ * pronto para impressão em escala com margens técnicas e carimbo CEMIG.
+ */
+export function generateCroquiA4PdfBlob(
+  croquiImageDataUrl: string,
+  options: CroquiA4ExportOptions,
+): Blob {
+  const dims = computeSheetCanvasDimensions(
+    options.sheetFormat ?? 'A4',
+    options.orientation,
+    options.dpi ?? 300,
+  );
+  const isLandscape = options.orientation === 'LANDSCAPE';
+  const doc = new jsPDF({
+    orientation: isLandscape ? 'landscape' : 'portrait',
+    unit: 'mm',
+    format: [dims.widthMm, dims.heightMm],
+    compress: true,
+  });
+
+  if (croquiImageDataUrl && croquiImageDataUrl.startsWith('data:image/')) {
+    const imgFormat = croquiImageDataUrl.includes('image/jpeg') ? 'JPEG' : 'PNG';
+    try {
+      doc.addImage(
+        croquiImageDataUrl,
+        imgFormat,
+        0,
+        0,
+        dims.widthMm,
+        dims.heightMm,
+        undefined,
+        'FAST',
+      );
+    } catch {
+      // fallback minimal stamp if image failed
+    }
+  } else {
+    // Fallback vector border + stamp if no raster snapshot was provided
+    const m = Math.max(6, options.marginMm);
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.6);
+    doc.rect(m, m, dims.widthMm - m * 2, dims.heightMm - m * 2);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.text(
+      `CROQUI ${dims.format} (${dims.dpi} DPI) — ${options.project.name}`,
+      m + 6,
+      m + 12,
+    );
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.text(
+      `Município: ${options.project.municipality} | Concessionária: ${options.project.concessionaire} | Datum: ${options.project.datum} UTM ${options.project.utmZone}${options.project.utmHemisphere}`,
+      m + 6,
+      m + 20,
+    );
+    doc.text(
+      'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Lima Silva',
+      dims.widthMm / 2,
+      dims.heightMm - m - 3,
+      { align: 'center' },
+    );
+  }
+
+  return doc.output('blob');
+}

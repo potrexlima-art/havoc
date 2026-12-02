@@ -152,6 +152,67 @@ export function generatePdfBlob(
 
   y = getLastTableY(doc, y + 30) + 8;
 
+  // 3.0.1 Structural Integrity, Pathologies & Curb Alignment Memorial
+  const inspectedPoints = bundle.points.filter(
+    (pt) =>
+      (pt.physicalCondition && pt.physicalCondition !== 'BOM_ESTADO') ||
+      pt.crossarmCondition === 'DETERIORADA' ||
+      pt.curbAlignment === 'FORA_ALINHAMENTO' ||
+      (pt.pathologies && pt.pathologies.length > 0) ||
+      (pt.specialEquipment && pt.specialEquipment.length > 0) ||
+      pt.hasBtSectioning ||
+      pt.heightLoadLegible === false,
+  );
+  if (inspectedPoints.length > 0) {
+    if (y > 225) {
+      doc.addPage();
+      y = 16;
+    }
+    doc.setFontSize(11);
+    doc.setFont('helvetica', 'bold');
+    doc.text(
+      '3.0. Memorial de Integridade Estrutural, Patologias e Alinhamento Viário',
+      14,
+      y,
+    );
+    autoTable(doc, {
+      startY: y + 3,
+      head: [
+        [
+          'Poste',
+          'Porte / Config',
+          'Condição Física',
+          'Cruzeta',
+          'Alinhamento Meio-Fio',
+          'Equip. Especiais / Secc. BT',
+        ],
+      ],
+      body: inspectedPoints.map((pt) => [
+        pt.code,
+        `${pt.poleHeightM ?? '-'}/${pt.poleLoadDaN ?? '-'} (${pt.heightLoadLegible === false ? 'Ilegível' : 'Legível'})${pt.structureConfig ? ` • ${pt.structureConfig}` : ''}`,
+        `${pt.physicalCondition ?? 'BOM_ESTADO'}${pt.pathologies?.length ? ` [${pt.pathologies.join(', ')}]` : ''}`,
+        pt.crossarmCondition ?? 'BOA',
+        pt.curbAlignment === 'FORA_ALINHAMENTO'
+          ? `FORA (${pt.curbOffsetM ? `${pt.curbOffsetM}m` : 'corrigir'}${pt.curbCorrectionDirection ? ` — ${pt.curbCorrectionDirection}` : ''})`
+          : 'Alinhado',
+        [
+          pt.transformerKva
+            ? `Trafo ${pt.transformerKva}kVA (${pt.transformerCategory ?? 'NORMAL'})`
+            : '',
+          ...(pt.specialEquipment ?? []),
+          pt.hasSurgeArresterBt ? 'PR-BT' : '',
+          pt.hasBtSectioning ? 'Secc. BT' : '',
+        ]
+          .filter(Boolean)
+          .join(', ') || '-',
+      ]),
+      theme: 'grid',
+      headStyles: { fillColor: [185, 28, 28], fontSize: 7.4 },
+      styles: { fontSize: 7.1, cellPadding: 1.5 },
+    });
+    y = getLastTableY(doc, y + 25) + 8;
+  }
+
   // Spans & MT/BT Cables Table
   if (bundle.spans.length > 0) {
     if (y > 230) {
@@ -321,6 +382,18 @@ export function generatePdfBlob(
         caption: ph.caption || fn.notes || 'Registro de cerca em campo',
         metaLine: `${fn.lengthM.toFixed(1)}m | ${new Date(ph.timestamp).toLocaleString('pt-BR')}`,
       });
+    });
+  }
+
+  for (const sk of bundle.manualSketches ?? []) {
+    const src = sk.dataUrl || sk.thumbnailDataUrl || '';
+    if (!src.startsWith('data:image/')) continue;
+    const ptCode = sk.linkedPointId ? pointMap.get(sk.linkedPointId)?.code : '';
+    photoCards.push({
+      src,
+      title: `Croqui Manual — ${sk.title}${ptCode ? ` (${ptCode})` : ''}`,
+      caption: sk.notes || 'Esboço manual de campo vinculado ao croqui digital',
+      metaLine: `UTM E:${sk.anchorEasting.toFixed(1)} N:${sk.anchorNorthing.toFixed(1)} | ${new Date(sk.createdAt).toLocaleString('pt-BR')}`,
     });
   }
 

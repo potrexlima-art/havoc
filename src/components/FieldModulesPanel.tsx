@@ -12,12 +12,14 @@ import {
   Plug,
   Radio,
   RefreshCw,
+  Route,
   Ruler,
   Sparkles,
   Trees,
   Upload,
   Wind,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -26,15 +28,21 @@ import type {
   CroquiAnnotation,
   FenceRecord,
   FieldPhoto,
+  HighwayOccupationRecord,
   LiveTelemetry,
+  ManualSketchRecord,
   NetworkSpan,
+  PlacedCemigBlock,
   Project,
   PruningRecord,
   PruningSeverity,
   ServiceDropRecord,
   SurveyPoint,
   SurveyorProfile,
+  TechnicalSectionRecord,
+  TransmissionCrossingRecord,
   TreeAiAnalysis,
+  VectorDrawingStroke,
   WeatherSnapshot,
 } from '../types/models';
 import { ClearancePanel } from './ClearancePanel';
@@ -52,6 +60,10 @@ import {
   generateXlsxUint8Array,
 } from '../lib/exporters/spreadsheetExporter';
 import { generatePdfBlob } from '../lib/exporters/pdfExporter';
+import {
+  type CroquiSheetFormat,
+  generateCroquiA4PdfBlob,
+} from '../lib/exporters/croquiA4Exporter';
 import { generateDocxBlob } from '../lib/exporters/docxExporter';
 import {
   buildServiceExportFilename,
@@ -60,6 +72,9 @@ import {
 } from '../lib/exporters/exportFileHelper';
 import { SurveyorProfileTab } from './SurveyorProfileTab';
 import { PhotoGalleryEditor } from './PhotoGalleryEditor';
+import { PhotoExportPanel } from './PhotoExportPanel';
+import { HighwayOccupationPanel } from './HighwayOccupationPanel';
+import { TransmissionCrossingPanel } from './TransmissionCrossingPanel';
 import { getPruningPhotos, normalizePruningPhotos } from '../lib/photoAttachments';
 import type { ExportBundle } from '../lib/exporters/types';
 import type {
@@ -69,9 +84,12 @@ import type {
 
 export type FieldSubTab =
   | 'CLEARANCE'
+  | 'HIGHWAY'
+  | 'LT_CROSSING'
   | 'WEATHER'
   | 'PRUNING'
   | 'DROPS'
+  | 'PHOTOS'
   | 'EXPORT'
   | 'RTK_CONFIG';
 
@@ -81,6 +99,12 @@ interface FieldModulesPanelProps {
   points: SurveyPoint[];
   spans: NetworkSpan[];
   fences?: FenceRecord[];
+  manualSketches?: ManualSketchRecord[];
+  vectorDrawings?: VectorDrawingStroke[];
+  technicalSections?: TechnicalSectionRecord[];
+  highwayOccupations?: HighwayOccupationRecord[];
+  transmissionCrossings?: TransmissionCrossingRecord[];
+  cemigBlocks?: PlacedCemigBlock[];
   annotations: CroquiAnnotation[];
   photos: FieldPhoto[];
   prunings: PruningRecord[];
@@ -108,6 +132,10 @@ interface FieldModulesPanelProps {
   onDeleteServiceDrop: (id: string) => Promise<void>;
   onSaveClearance: (c: ClearanceRecord) => Promise<void>;
   onDeleteClearance: (id: string) => Promise<void>;
+  onSaveHighwayOccupation?: (rec: HighwayOccupationRecord) => Promise<void>;
+  onDeleteHighwayOccupation?: (id: string) => Promise<void>;
+  onSaveTransmissionCrossing?: (rec: TransmissionCrossingRecord) => Promise<void>;
+  onDeleteTransmissionCrossing?: (id: string) => Promise<void>;
   onSaveSurveyorProfile?: (
     profile: SurveyorProfile,
     saveAsDefault: boolean,
@@ -122,6 +150,12 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
   points,
   spans,
   fences = [],
+  manualSketches = [],
+  vectorDrawings = [],
+  technicalSections = [],
+  highwayOccupations = [],
+  transmissionCrossings = [],
+  cemigBlocks = [],
   annotations,
   photos,
   prunings,
@@ -149,11 +183,18 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
   onDeleteServiceDrop,
   onSaveClearance,
   onDeleteClearance,
+  onSaveHighwayOccupation,
+  onDeleteHighwayOccupation,
+  onSaveTransmissionCrossing,
+  onDeleteTransmissionCrossing,
   onSaveSurveyorProfile,
   onExportHavocPackage,
   onImportHavocPackage,
 }) => {
   const [subTab, setSubTab] = useState<FieldSubTab>(initialSubTab);
+  const [croquiFormat, setCroquiFormat] = useState<CroquiSheetFormat>('A4');
+  const [croquiOrientation, setCroquiOrientation] = useState<'LANDSCAPE' | 'PORTRAIT'>('LANDSCAPE');
+  const [croquiScalePct, setCroquiScalePct] = useState<number>(100);
 
   // Weather state
   const [weather, setWeather] = useState<WeatherSnapshot | undefined>(
@@ -374,6 +415,12 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
     points,
     spans,
     fences,
+    manualSketches,
+    vectorDrawings,
+    technicalSections,
+    highwayOccupations,
+    transmissionCrossings,
+    cemigBlocks,
     annotations,
     photos,
     prunings,
@@ -381,7 +428,9 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
     clearances,
   };
 
-  const runExport = async (kind: 'DXF' | 'KML' | 'KMZ' | 'CSV' | 'XLSX' | 'PDF' | 'DOCX') => {
+  const runExport = async (
+    kind: 'DXF' | 'KML' | 'KMZ' | 'CSV' | 'XLSX' | 'PDF' | 'CROQUI_A4' | 'DOCX',
+  ) => {
     setExportMsg(`Gerando ${kind} do serviço "${project.name}"...`);
     try {
       let filename = '';
@@ -441,6 +490,33 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
           mimeType: 'application/pdf',
           dialogTitle: `Exportar Relatório PDF (${filename})`,
         });
+      } else if (kind === 'CROQUI_A4') {
+        filename = buildServiceExportFilename(
+          project.name,
+          `croqui_${croquiFormat}_300dpi`,
+          'pdf',
+        );
+        const blob = generateCroquiA4PdfBlob(croquiSnapshot ?? '', {
+          project,
+          sheetFormat: croquiFormat,
+          drawingScalePct: croquiScalePct,
+          orientation: croquiOrientation,
+          marginMm: 10,
+          includeCemigStamp: true,
+          dpi: 300,
+          scaleLabel: `${croquiScalePct}%`,
+          pointsCount: points.length,
+          spansCount: spans.length,
+          totalSpanM: spans.reduce((acc, s) => acc + s.lengthM, 0),
+          fencesCount: fences.length,
+          pruningsCount: prunings.length,
+        });
+        await exportFileNativeOrWeb({
+          filename,
+          blob,
+          mimeType: 'application/pdf',
+          dialogTitle: `Exportar Croqui ${croquiFormat} 300 DPI (${filename})`,
+        });
       } else if (kind === 'DOCX') {
         filename = buildServiceExportFilename(project.name, 'relatorio', 'docx');
         const blob = await generateDocxBlob(bundle, croquiSnapshot);
@@ -473,9 +549,12 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
         {(
           [
             ['CLEARANCE', Ruler, 'Afastamento'],
+            ['HIGHWAY', Route, 'Faixa DER/DNIT'],
+            ['LT_CROSSING', Zap, 'Travessia LT'],
             ['WEATHER', CloudLightning, 'Clima'],
             ['PRUNING', Trees, 'Podas'],
             ['DROPS', Plug, 'Ramais'],
+            ['PHOTOS', Camera, 'Fotos'],
             ['EXPORT', Download, 'Exportar'],
             ['RTK_CONFIG', Radio, 'RTK & Config'],
           ] as const
@@ -509,6 +588,38 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
             sunlightMode={sunlightMode}
             onSaveClearance={onSaveClearance}
             onDeleteClearance={onDeleteClearance}
+          />
+        )}
+
+        {/* ================= HIGHWAY RIGHT-OF-WAY (DER / DNIT) ================= */}
+        {subTab === 'HIGHWAY' && (
+          <HighwayOccupationPanel
+            project={project}
+            points={points}
+            records={highwayOccupations}
+            sunlightMode={sunlightMode}
+            onSaveRecord={async (rec) => {
+              await onSaveHighwayOccupation?.(rec);
+            }}
+            onDeleteRecord={async (id) => {
+              await onDeleteHighwayOccupation?.(id);
+            }}
+          />
+        )}
+
+        {/* ================= TRANSMISSION LINE CROSSING (JANELA LT) ================= */}
+        {subTab === 'LT_CROSSING' && (
+          <TransmissionCrossingPanel
+            project={project}
+            points={points}
+            records={transmissionCrossings}
+            sunlightMode={sunlightMode}
+            onSaveRecord={async (rec) => {
+              await onSaveTransmissionCrossing?.(rec);
+            }}
+            onDeleteRecord={async (id) => {
+              await onDeleteTransmissionCrossing?.(id);
+            }}
           />
         )}
 
@@ -1005,6 +1116,11 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
           </div>
         )}
 
+        {/* ================= DEDICATED PHOTOS GALLERY & ZIP EXPORT ================= */}
+        {subTab === 'PHOTOS' && (
+          <PhotoExportPanel bundle={bundle} sunlightMode={sunlightMode} />
+        )}
+
         {/* ================= EXPORTERS ================= */}
         {subTab === 'EXPORT' && (
           <div className="space-y-3">
@@ -1072,6 +1188,60 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
               </div>
             )}
 
+            {/* Dedicated Multi-Format Croqui Board Settings (A1 / A2 / A3 / A4 + Scale) */}
+            <div className={`rounded-2xl border p-3.5 space-y-2 text-xs ${cardBg}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-black text-amber-400">
+                  Configuração da Prancha do Croqui ({croquiFormat} • 300 DPI)
+                </span>
+                <span className="opacity-75">
+                  Traços CAD: {vectorDrawings.length} • Cortes: {technicalSections.length}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[11px] font-bold opacity-75">Formato da Folha</label>
+                  <select
+                    value={croquiFormat}
+                    onChange={(e) => setCroquiFormat(e.target.value as CroquiSheetFormat)}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/70 px-2.5 py-1.5 font-bold"
+                  >
+                    <option value="A4">A4 (297×210 mm)</option>
+                    <option value="A3">A3 (420×297 mm)</option>
+                    <option value="A2">A2 (594×420 mm)</option>
+                    <option value="A1">A1 (841×594 mm)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold opacity-75">Orientação</label>
+                  <select
+                    value={croquiOrientation}
+                    onChange={(e) =>
+                      setCroquiOrientation(e.target.value as 'LANDSCAPE' | 'PORTRAIT')
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/70 px-2.5 py-1.5"
+                  >
+                    <option value="LANDSCAPE">Paisagem</option>
+                    <option value="PORTRAIT">Retrato</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold opacity-75">
+                    Escala do Desenho ({croquiScalePct}%)
+                  </label>
+                  <input
+                    type="range"
+                    min={60}
+                    max={180}
+                    step={5}
+                    value={croquiScalePct}
+                    onChange={(e) => setCroquiScalePct(Number(e.target.value))}
+                    className="mt-2.5 w-full accent-amber-500"
+                  />
+                </div>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
               {(
                 [
@@ -1092,6 +1262,12 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                     'GIS Vetorial (.KML)',
                     'Arquivo XML KML 2.2 para QGIS, ArcGIS e Google Earth.',
                     Globe,
+                  ],
+                  [
+                    'CROQUI_A4',
+                    `Croqui ${croquiFormat} Dedicado (300 DPI)`,
+                    `Prancha ${croquiFormat} exclusiva do croqui (${croquiScalePct}%) com margens técnicas e carimbo CEMIG atualizado.`,
+                    FileText,
                   ],
                   [
                     'PDF',

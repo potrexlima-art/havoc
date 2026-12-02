@@ -1,10 +1,17 @@
 import type {
+  CrossarmCondition,
+  CurbAlignment,
   FenceType,
   GuyWireType,
   NetworkType,
+  PolePathology,
+  PolePhysicalCondition,
   PoleStatus,
   PoleType,
+  SpecialEquipmentType,
+  StructureConfig,
   SwitchType,
+  TransformerCategory,
 } from '../types/models';
 import { buildCombinedCableType } from './spanCables';
 
@@ -16,12 +23,26 @@ export interface ParsedVoiceCommand {
   poleType?: PoleType;
   poleHeightM?: number;
   poleLoadDaN?: number;
+  heightLoadLegible?: boolean;
   structureMt?: string;
   structureBt?: string;
+  structureConfig?: StructureConfig;
+  physicalCondition?: PolePhysicalCondition;
+  crossarmCondition?: CrossarmCondition;
+  curbAlignment?: CurbAlignment;
+  curbOffsetM?: number;
+  curbCorrectionDirection?: string;
+  pathologies?: PolePathology[];
   luminaireType?: string;
   luminairePowerW?: number;
   transformerKva?: number;
+  transformerPhase?: 'MONOFASICO' | 'TRIFASICO';
+  transformerCategory?: TransformerCategory;
+  specialEquipment?: SpecialEquipmentType[];
   hasSurgeArrester?: boolean;
+  hasSurgeArresterBt?: boolean;
+  grounding?: boolean;
+  hasBtSectioning?: boolean;
   guyWire?: string;
   guyWireType?: GuyWireType;
   switchType?: SwitchType;
@@ -181,7 +202,7 @@ export function parseVoiceCroquiCommand(rawTranscript: string): ParsedVoiceComma
   // Point command: "Ponto 1, poste 11-300 novo, estrutura N1, luminaria LED 150W"
   const pointMatch = norm.match(/(?:ponto|pt|poste)\s*(\d+)/);
   const hasPoleTokens =
-    /(?:poste|estrutura|luminaria|led|trafo|transformador|estai|chave|fusivel|seccionadora|religador|para[\s-]?raios|implantar|existente|retirar|novo|duplo t|circular|madeira|eucalipto|\b[nbm]\s*[1-4]\b|\bce\s*[1-4]\b|\bsi[\-\s]?[1-4]\b)/.test(
+    /(?:poste|estrutura|luminaria|led|trafo|transformador|estai|chave|fusivel|seccionadora|religador|para[\s-]?raios|implantar|existente|retirar|novo|duplo t|circular|madeira|eucalipto|fletid[oa]|trincad[oa]|cruzeta|meio[\s-]?fio|passante|encabecad[ao]|capacitores|medicao\s*bit|seccionamento\s*bt|ilegivel|\b[nbm]\s*[1-4]\b|\bce\s*[1-4]\b|\bsi[\-\s]?[1-4]\b)/.test(
       norm,
     );
 
@@ -197,7 +218,9 @@ export function parseVoiceCroquiCommand(rawTranscript: string): ParsedVoiceComma
 
   // Status (CEMIG colors)
   let status: PoleStatus = 'IMPLANTAR';
-  if (/(?:existente|manter|atual|antigo manter)/.test(norm)) {
+  if (/(?:deslocar|remanejar|realocar)/.test(norm)) {
+    status = 'DESLOCAR';
+  } else if (/(?:existente|manter|atual|antigo manter)/.test(norm)) {
     status = 'EXISTENTE';
   } else if (/(?:retirar|remover|desativar|excluir)/.test(norm)) {
     status = 'RETIRAR';
@@ -252,14 +275,102 @@ export function parseVoiceCroquiCommand(rawTranscript: string): ParsedVoiceComma
     luminairePowerW = 150;
   }
 
-  // Transformer: "trafo 75 kva", "transformador 45"
+  // Transformer: "trafo 75 kva", "transformador exclusivo 45 kva", "transformador chave deslocada 75"
   let transformerKva: number | undefined;
   const trafoMatch = norm.match(
-    /(?:trafo|transformador)\s*(?:de\s*)?(15|30|45|75|112\.?5|150)\s*(?:kva)?/,
+    /(?:trafo|transformador)\s*(?:(?:monofasic[oa]|trifasic[oa]|normal|exclusivo|chave\s*deslocada)\s*)*(?:de\s*)?(15|30|45|75|112\.?5|150|225|300)\s*(?:kva)?/,
   );
   if (trafoMatch) {
     transformerKva = Number(trafoMatch[1].replace(',', '.'));
   }
+  let transformerPhase: 'MONOFASICO' | 'TRIFASICO' | undefined;
+  if (/monofasic[oa]|1\s*fase|1\s*f\b/.test(norm)) {
+    transformerPhase = 'MONOFASICO';
+  } else if (/trifasic[oa]|3\s*fases|3\s*f\b/.test(norm)) {
+    transformerPhase = 'TRIFASICO';
+  }
+  let transformerCategory: TransformerCategory | undefined;
+  if (/chave\s*deslocada/.test(norm)) {
+    transformerCategory = 'CHAVE_DESLOCADA';
+  } else if (/(?:trafo|transformador)\s*exclusivo|\bexclusivo\b/.test(norm)) {
+    transformerCategory = 'EXCLUSIVO';
+  } else if (/(?:trafo|transformador)\s*normal/.test(norm) || transformerKva !== undefined) {
+    transformerCategory = 'NORMAL';
+  }
+
+  // Bloco 1: Legível / Ilegível
+  let heightLoadLegible: boolean | undefined;
+  if (/(?:nao\s+legivel|ilegivel|sem\s+identificacao|apagado)/.test(norm)) {
+    heightLoadLegible = false;
+  } else if (/\blegivel\b/.test(norm)) {
+    heightLoadLegible = true;
+  }
+
+  // Bloco 2: Passante ou Encabeçada
+  let structureConfig: StructureConfig | undefined;
+  if (/encabecad[ao]|ancoragem|fim\s+de\s+linha/.test(norm)) {
+    structureConfig = 'ENCABECADA';
+  } else if (/passante|tangente/.test(norm)) {
+    structureConfig = 'PASSANTE';
+  }
+
+  // Bloco 3: Patologias, Condição Física, Cruzeta e Alinhamento ao Meio-Fio
+  const pathologies: PolePathology[] = [];
+  if (/fletid[oa]|inclinad[oa]/.test(norm)) pathologies.push('FLETIDO');
+  if (/topo\s*trincad[oa]/.test(norm)) {
+    pathologies.push('TOPO_TRINCADO');
+  } else if (/trincad[oa]|trincas?/.test(norm)) {
+    pathologies.push('TRINCADO');
+  }
+  if (/cruzeta\s*(?:deteriorada|podre|ruim|danificada|quebrada)/.test(norm)) {
+    pathologies.push('CRUZETA_DETERIORADA');
+  }
+  if (
+    /fora\s*(?:do\s*)?(?:meio[\s-]?fio|alinhamento)|recuar|avancar|afastar\s*(?:\d|do\s*meio)/.test(
+      norm,
+    )
+  ) {
+    pathologies.push('FORA_MEIO_FIO');
+  }
+
+  let physicalCondition: PolePhysicalCondition | undefined;
+  if (pathologies.includes('TOPO_TRINCADO')) physicalCondition = 'TOPO_TRINCADO';
+  else if (pathologies.includes('FLETIDO')) physicalCondition = 'FLETIDO_INCLINADO';
+  else if (pathologies.includes('TRINCADO')) physicalCondition = 'COM_TRINCAS';
+  else if (/deteriorad[oa]|danificad[oa]|ruim/.test(norm)) physicalCondition = 'DETERIORADO';
+  else if (/bom\s*estado|conservad[oa]|integro/.test(norm)) physicalCondition = 'BOM_ESTADO';
+
+  let crossarmCondition: CrossarmCondition | undefined;
+  if (pathologies.includes('CRUZETA_DETERIORADA')) {
+    crossarmCondition = 'DETERIORADA';
+  } else if (/cruzeta\s*(?:boa|ok|normal|integra)/.test(norm)) {
+    crossarmCondition = 'BOA';
+  }
+
+  let curbAlignment: CurbAlignment | undefined;
+  let curbOffsetM: number | undefined;
+  let curbCorrectionDirection: string | undefined;
+  if (pathologies.includes('FORA_MEIO_FIO')) {
+    curbAlignment = 'FORA_ALINHAMENTO';
+    const offsetMatch = norm.match(
+      /(?:recuar|avancar|afastar|deslocar|corrigir|fora(?:\s+do\s+meio[\s-]?fio)?)\s*(?:em\s*|de\s*)?(\d+(?:[.,]\d+)?)\s*(?:metros?|m|cm)?/,
+    );
+    if (offsetMatch) {
+      const val = Number(offsetMatch[1].replace(',', '.'));
+      curbOffsetM = /cm/.test(offsetMatch[0]) ? Number((val / 100).toFixed(2)) : val;
+    }
+    if (/recuar|afastar/.test(norm)) curbCorrectionDirection = 'Recuar em relação ao meio-fio';
+    else if (/avancar|aproximar/.test(norm)) curbCorrectionDirection = 'Avançar em relação ao meio-fio';
+  } else if (/alinhado\s*(?:ao\s*)?meio[\s-]?fio|no\s*meio[\s-]?fio/.test(norm)) {
+    curbAlignment = 'ALINHADO';
+  }
+
+  // Bloco 4: Equipamentos Especiais & Proteção BT/MT & Aterramento
+  const specialEquipment: SpecialEquipmentType[] = [];
+  if (/religador/.test(norm)) specialEquipment.push('RELIGADOR');
+  if (/chave\s*fusivel|fusivel/.test(norm)) specialEquipment.push('CHAVE_FUSIVEL');
+  if (/banco\s*(?:de\s*)?capacitores?/.test(norm)) specialEquipment.push('BANCO_CAPACITORES');
+  if (/medicao\s*bit|\bbit\b/.test(norm)) specialEquipment.push('MEDICAO_BIT');
 
   // Guy wire (Âncora/Solo vs Subsolo/Passeio) with optional count like "2 estais"
   let guyWireType: GuyWireType | undefined;
@@ -284,10 +395,21 @@ export function parseVoiceCroquiCommand(rawTranscript: string): ParsedVoiceComma
     switchType = 'CHAVE_FACA';
   }
 
+  const hasSurgeArresterBt = /para[\s-]?raios?\s*(?:de\s*)?bt/.test(norm)
+    ? true
+    : undefined;
   const hasSurgeArrester =
-    transformerKva !== undefined || /para[\s-]?raios/.test(norm)
+    transformerKva !== undefined ||
+    /para[\s-]?raios?\s*(?:de\s*)?mt/.test(norm) ||
+    (/para[\s-]?raios/.test(norm) && !hasSurgeArresterBt)
       ? true
       : undefined;
+  const grounding = /aterramento|aterrado|haste/.test(norm) ? true : undefined;
+
+  // Bloco 5: Seccionamento de BT
+  const hasBtSectioning = /seccionamento\s*(?:de\s*)?bt|bt\s*seccionada/.test(norm)
+    ? true
+    : undefined;
 
   const summaryParts: string[] = [];
   summaryParts.push(
@@ -297,10 +419,20 @@ export function parseVoiceCroquiCommand(rawTranscript: string): ParsedVoiceComma
   summaryParts.push(
     `${poleType}${poleHeightM && poleLoadDaN ? ` ${poleHeightM}/${poleLoadDaN}` : ''}`,
   );
+  if (heightLoadLegible === false) summaryParts.push('Ilegível');
   if (structureMt) summaryParts.push(`MT ${structureMt}`);
   if (structureBt) summaryParts.push(`BT ${structureBt}`);
+  if (structureConfig) summaryParts.push(structureConfig);
+  if (pathologies.length > 0) summaryParts.push(pathologies.join(', '));
+  if (curbOffsetM) summaryParts.push(`Meio-fio ${curbOffsetM}m`);
   if (luminaireType) summaryParts.push(`IP ${luminaireType}`);
-  if (transformerKva) summaryParts.push(`Trafo ${transformerKva} kVA`);
+  if (transformerKva) {
+    summaryParts.push(
+      `Trafo ${transformerKva} kVA${transformerCategory && transformerCategory !== 'NORMAL' ? ` (${transformerCategory})` : ''}`,
+    );
+  }
+  if (specialEquipment.length > 0) summaryParts.push(specialEquipment.join(', '));
+  if (hasBtSectioning) summaryParts.push('Secc. BT');
   if (guyWireType) {
     summaryParts.push(
       guyWireType === 'SUBSOLO_PASSEIO' ? 'Estai Subsolo' : 'Estai Âncora',
@@ -316,12 +448,26 @@ export function parseVoiceCroquiCommand(rawTranscript: string): ParsedVoiceComma
     poleType,
     poleHeightM,
     poleLoadDaN,
+    heightLoadLegible,
     structureMt,
     structureBt,
+    structureConfig,
+    physicalCondition,
+    crossarmCondition,
+    curbAlignment,
+    curbOffsetM,
+    curbCorrectionDirection,
+    pathologies: pathologies.length > 0 ? pathologies : undefined,
     luminaireType,
     luminairePowerW,
     transformerKva,
+    transformerPhase,
+    transformerCategory,
+    specialEquipment: specialEquipment.length > 0 ? specialEquipment : undefined,
     hasSurgeArrester,
+    hasSurgeArresterBt,
+    grounding,
+    hasBtSectioning,
     guyWire,
     guyWireType,
     switchType,

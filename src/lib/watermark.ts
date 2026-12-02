@@ -96,10 +96,9 @@ export async function renderWatermarkedPhoto(
   meta: WatermarkMeta,
 ): Promise<{ dataUrl: string; thumbnailDataUrl: string }> {
   const img = await loadImage(imageSource);
-  const maxDim = 1280;
-  const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-  const w = Math.max(640, Math.round(img.width * scale));
-  const h = Math.max(480, Math.round(img.height * scale));
+  // Preserva dimensões originais reais (naturalWidth x naturalHeight) sem reduzir a imagem
+  const w = Math.max(640, img.naturalWidth || img.width);
+  const h = Math.max(480, img.naturalHeight || img.height);
 
   const canvas = document.createElement('canvas');
   canvas.width = w;
@@ -110,7 +109,7 @@ export async function renderWatermarkedPhoto(
   ctx.drawImage(img, 0, 0, w, h);
   drawTechnicalHudOverlay(ctx, w, h, meta);
 
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
 
   // Thumbnail for fast UI & KMZ embedding
   const thumbW = 360;
@@ -120,7 +119,7 @@ export async function renderWatermarkedPhoto(
   thumbCanvas.height = thumbH;
   const tCtx = thumbCanvas.getContext('2d');
   tCtx?.drawImage(canvas, 0, 0, thumbW, thumbH);
-  const thumbnailDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.78);
+  const thumbnailDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.8);
 
   return { dataUrl, thumbnailDataUrl };
 }
@@ -325,10 +324,9 @@ export async function renderPruningWatermarkedPhoto(
   meta: PruningWatermarkMeta,
 ): Promise<{ dataUrl: string; thumbnailDataUrl: string }> {
   const img = await loadImage(imageSource);
-  const maxDim = 1280;
-  const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-  const w = Math.max(640, Math.round(img.width * scale));
-  const h = Math.max(480, Math.round(img.height * scale));
+  // Preserva resolução nativa real da foto (naturalWidth x naturalHeight)
+  const w = Math.max(640, img.naturalWidth || img.width);
+  const h = Math.max(480, img.naturalHeight || img.height);
 
   const canvas = document.createElement('canvas');
   canvas.width = w;
@@ -339,7 +337,7 @@ export async function renderPruningWatermarkedPhoto(
   ctx.drawImage(img, 0, 0, w, h);
   drawPruningOverlay(ctx, w, h, meta);
 
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
   const thumbW = 360;
   const thumbH = Math.round((h / w) * thumbW);
   const thumbCanvas = document.createElement('canvas');
@@ -350,7 +348,7 @@ export async function renderPruningWatermarkedPhoto(
 
   return {
     dataUrl,
-    thumbnailDataUrl: thumbCanvas.toDataURL('image/jpeg', 0.78),
+    thumbnailDataUrl: thumbCanvas.toDataURL('image/jpeg', 0.8),
   };
 }
 

@@ -79,8 +79,11 @@ import type {
   FieldPhoto,
   GnssFixQuality,
   GnssTrack,
+  HighwayOccupationRecord,
   LiveTelemetry,
+  ManualSketchRecord,
   NetworkSpan,
+  PlacedCemigBlock,
   PoleAiAnalysis,
   Project,
   ProjectCroquiSettings,
@@ -88,7 +91,10 @@ import type {
   ServiceDropRecord,
   SurveyPoint,
   SurveyorProfile,
+  TechnicalSectionRecord,
   TrackPoint,
+  TransmissionCrossingRecord,
+  VectorDrawingStroke,
 } from './types/models';
 
 type MainTab = 'MAP' | 'POINTS' | 'CROQUI' | 'AI' | 'ANGLES' | 'FIELD';
@@ -137,6 +143,12 @@ export function App() {
   const [serviceDrops, setServiceDrops] = useState<ServiceDropRecord[]>([]);
   const [clearances, setClearances] = useState<ClearanceRecord[]>([]);
   const [fences, setFences] = useState<FenceRecord[]>([]);
+  const [manualSketches, setManualSketches] = useState<ManualSketchRecord[]>([]);
+  const [vectorDrawings, setVectorDrawings] = useState<VectorDrawingStroke[]>([]);
+  const [technicalSections, setTechnicalSections] = useState<TechnicalSectionRecord[]>([]);
+  const [highwayOccupations, setHighwayOccupations] = useState<HighwayOccupationRecord[]>([]);
+  const [transmissionCrossings, setTransmissionCrossings] = useState<TransmissionCrossingRecord[]>([]);
+  const [cemigBlocks, setCemigBlocks] = useState<PlacedCemigBlock[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
 
   // Geospatial layers
@@ -226,6 +238,12 @@ export function App() {
     setServiceDrops(data.serviceDrops);
     setClearances(data.clearances);
     setFences(data.fences);
+    setManualSketches(data.manualSketches ?? []);
+    setVectorDrawings(data.vectorDrawings ?? []);
+    setTechnicalSections(data.technicalSections ?? []);
+    setHighwayOccupations(data.highwayOccupations ?? []);
+    setTransmissionCrossings(data.transmissionCrossings ?? []);
+    setCemigBlocks(data.cemigBlocks ?? []);
     setChatMessages(data.chatMessages);
   }, []);
 
@@ -1342,6 +1360,10 @@ export function App() {
             points={points}
             spans={spans}
             fences={fences}
+            manualSketches={manualSketches}
+            vectorDrawings={vectorDrawings}
+            technicalSections={technicalSections}
+            cemigBlocks={cemigBlocks}
             annotations={annotations}
             prunings={prunings}
             clearances={clearances}
@@ -1407,6 +1429,62 @@ export function App() {
             onCapturePruningAt={handleCapturePruningAt}
             onCaptureClearanceVertices={handleCaptureClearanceVertices}
             onSaveCroquiSnapshot={(png) => setCroquiSnapshot(png)}
+            onAddManualSketch={async (sk) => {
+              await db.manualSketches.put(sk);
+              setManualSketches((prev) => [...prev, sk]);
+              showToast(`Croqui manual "${sk.title}" vinculado!`);
+            }}
+            onUpdateManualSketch={async (sk) => {
+              await db.manualSketches.put(sk);
+              setManualSketches((prev) =>
+                prev.map((x) => (x.id === sk.id ? sk : x)),
+              );
+            }}
+            onDeleteManualSketch={async (id) => {
+              await db.manualSketches.delete(id);
+              setManualSketches((prev) => prev.filter((x) => x.id !== id));
+            }}
+            onAddVectorDrawing={async (stroke) => {
+              await db.vectorDrawings.put(stroke);
+              setVectorDrawings((prev) => [...prev, stroke]);
+            }}
+            onDeleteVectorDrawing={async (id) => {
+              await db.vectorDrawings.delete(id);
+              setVectorDrawings((prev) => prev.filter((v) => v.id !== id));
+            }}
+            onAddTechnicalSection={async (sec) => {
+              await db.technicalSections.put(sec);
+              setTechnicalSections((prev) => [...prev, sec]);
+              showToast(`${sec.label} gerado!`);
+            }}
+            onDeleteTechnicalSection={async (id) => {
+              await db.technicalSections.delete(id);
+              setTechnicalSections((prev) => prev.filter((s) => s.id !== id));
+            }}
+            onAddCemigBlock={async (blk) => {
+              await db.cemigBlocks.put(blk);
+              setCemigBlocks((prev) => [...prev, blk]);
+              showToast(`Bloco ${blk.kind} inserido no croqui!`);
+            }}
+            onUpdateCemigBlock={async (blk) => {
+              await db.cemigBlocks.put(blk);
+              setCemigBlocks((prev) => prev.map((b) => (b.id === blk.id ? blk : b)));
+            }}
+            onDeleteCemigBlock={async (id) => {
+              await db.cemigBlocks.delete(id);
+              setCemigBlocks((prev) => prev.filter((b) => b.id !== id));
+            }}
+            onUpdatePointBlockTransform={async (pointId, patch) => {
+              const target = points.find((p) => p.id === pointId);
+              if (!target) return;
+              const updated: SurveyPoint = {
+                ...target,
+                ...patch,
+                updatedAt: new Date().toISOString(),
+              };
+              await db.points.put(updated);
+              setPoints((prev) => prev.map((p) => (p.id === pointId ? updated : p)));
+            }}
             onOpenClearance={() => {
               setFieldSubTab('CLEARANCE');
               setActiveTab('FIELD');
@@ -1471,6 +1549,12 @@ export function App() {
             points={points}
             spans={spans}
             fences={fences}
+            manualSketches={manualSketches}
+            vectorDrawings={vectorDrawings}
+            technicalSections={technicalSections}
+            highwayOccupations={highwayOccupations}
+            transmissionCrossings={transmissionCrossings}
+            cemigBlocks={cemigBlocks}
             annotations={annotations}
             photos={photos}
             prunings={prunings}
@@ -1536,6 +1620,34 @@ export function App() {
             onDeleteClearance={async (id) => {
               await db.clearances.delete(id);
               setClearances((prev) => prev.filter((c) => c.id !== id));
+            }}
+            onSaveHighwayOccupation={async (rec) => {
+              await db.highwayOccupations.put(rec);
+              setHighwayOccupations((prev) => {
+                const exists = prev.some((r) => r.id === rec.id);
+                return exists
+                  ? prev.map((r) => (r.id === rec.id ? rec : r))
+                  : [rec, ...prev];
+              });
+              showToast(`Ocupação de faixa "${rec.highwayName}" salva!`);
+            }}
+            onDeleteHighwayOccupation={async (id) => {
+              await db.highwayOccupations.delete(id);
+              setHighwayOccupations((prev) => prev.filter((r) => r.id !== id));
+            }}
+            onSaveTransmissionCrossing={async (rec) => {
+              await db.transmissionCrossings.put(rec);
+              setTransmissionCrossings((prev) => {
+                const exists = prev.some((r) => r.id === rec.id);
+                return exists
+                  ? prev.map((r) => (r.id === rec.id ? rec : r))
+                  : [rec, ...prev];
+              });
+              showToast(`Travessia "${rec.ltName}" salva!`);
+            }}
+            onDeleteTransmissionCrossing={async (id) => {
+              await db.transmissionCrossings.delete(id);
+              setTransmissionCrossings((prev) => prev.filter((r) => r.id !== id));
             }}
             onSaveSurveyorProfile={handleSaveSurveyorProfile}
             onExportHavocPackage={() => handleExportHavocPackage(activeProject.id)}

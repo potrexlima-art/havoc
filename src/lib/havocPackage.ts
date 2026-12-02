@@ -12,11 +12,17 @@ import type {
   FenceRecord,
   FieldPhoto,
   GnssTrack,
+  HighwayOccupationRecord,
+  ManualSketchRecord,
   NetworkSpan,
+  PlacedCemigBlock,
   Project,
   PruningRecord,
   ServiceDropRecord,
   SurveyPoint,
+  TechnicalSectionRecord,
+  TransmissionCrossingRecord,
+  VectorDrawingStroke,
 } from '../types/models';
 
 export interface HavocProjectPackage {
@@ -102,6 +108,24 @@ export function parseHavocPackageText(rawText: string): HavocProjectPackage {
       chatMessages: Array.isArray(obj.data.chatMessages)
         ? obj.data.chatMessages
         : [],
+      manualSketches: Array.isArray(obj.data.manualSketches)
+        ? obj.data.manualSketches
+        : [],
+      vectorDrawings: Array.isArray(obj.data.vectorDrawings)
+        ? obj.data.vectorDrawings
+        : [],
+      technicalSections: Array.isArray(obj.data.technicalSections)
+        ? obj.data.technicalSections
+        : [],
+      highwayOccupations: Array.isArray(obj.data.highwayOccupations)
+        ? obj.data.highwayOccupations
+        : [],
+      transmissionCrossings: Array.isArray(obj.data.transmissionCrossings)
+        ? obj.data.transmissionCrossings
+        : [],
+      cemigBlocks: Array.isArray(obj.data.cemigBlocks)
+        ? obj.data.cemigBlocks
+        : [],
     },
   };
 }
@@ -152,6 +176,32 @@ export async function importHavocPackage(
       ...x,
       projectId: targetId,
     }));
+    const manualSketches = (pkg.data.manualSketches ?? []).map((x) => ({
+      ...x,
+      projectId: targetId,
+    }));
+    const vectorDrawings = (pkg.data.vectorDrawings ?? []).map((x) => ({
+      ...x,
+      projectId: targetId,
+    }));
+    const technicalSections = (pkg.data.technicalSections ?? []).map((x) => ({
+      ...x,
+      projectId: targetId,
+    }));
+    const highwayOccupations = (pkg.data.highwayOccupations ?? []).map((x) => ({
+      ...x,
+      projectId: targetId,
+    }));
+    const transmissionCrossings = (pkg.data.transmissionCrossings ?? []).map(
+      (x) => ({
+        ...x,
+        projectId: targetId,
+      }),
+    );
+    const cemigBlocks = (pkg.data.cemigBlocks ?? []).map((x) => ({
+      ...x,
+      projectId: targetId,
+    }));
 
     await db.transaction(
       'rw',
@@ -167,6 +217,12 @@ export async function importHavocPackage(
         db.serviceDrops,
         db.clearances,
         db.chatMessages,
+        db.manualSketches,
+        db.vectorDrawings,
+        db.technicalSections,
+        db.highwayOccupations,
+        db.transmissionCrossings,
+        db.cemigBlocks,
       ],
       async () => {
         await db.projects.put(restoredProject);
@@ -180,6 +236,15 @@ export async function importHavocPackage(
         if (serviceDrops.length) await db.serviceDrops.bulkPut(serviceDrops);
         if (clearances.length) await db.clearances.bulkPut(clearances);
         if (chatMessages.length) await db.chatMessages.bulkPut(chatMessages);
+        if (manualSketches.length) await db.manualSketches.bulkPut(manualSketches);
+        if (vectorDrawings.length) await db.vectorDrawings.bulkPut(vectorDrawings);
+        if (technicalSections.length)
+          await db.technicalSections.bulkPut(technicalSections);
+        if (highwayOccupations.length)
+          await db.highwayOccupations.bulkPut(highwayOccupations);
+        if (transmissionCrossings.length)
+          await db.transmissionCrossings.bulkPut(transmissionCrossings);
+        if (cemigBlocks.length) await db.cemigBlocks.bulkPut(cemigBlocks);
       },
     );
 
@@ -274,6 +339,59 @@ export async function importHavocPackage(
     projectId: newProjectId,
   }));
 
+  const manualSketches: ManualSketchRecord[] = (
+    pkg.data.manualSketches ?? []
+  ).map((sk, i) => ({
+    ...sk,
+    id: `sk-${suffix}-${i}`,
+    projectId: newProjectId,
+    linkedPointId: sk.linkedPointId
+      ? pointIdMap.get(sk.linkedPointId) ?? sk.linkedPointId
+      : undefined,
+  }));
+
+  const vectorDrawings: VectorDrawingStroke[] = (
+    pkg.data.vectorDrawings ?? []
+  ).map((vd, i) => ({
+    ...vd,
+    id: `vd-${suffix}-${i}`,
+    projectId: newProjectId,
+  }));
+
+  const technicalSections: TechnicalSectionRecord[] = (
+    pkg.data.technicalSections ?? []
+  ).map((sec, i) => ({
+    ...sec,
+    id: `sec-${suffix}-${i}`,
+    projectId: newProjectId,
+  }));
+
+  const highwayOccupations: HighwayOccupationRecord[] = (
+    pkg.data.highwayOccupations ?? []
+  ).map((hw, i) => ({
+    ...hw,
+    id: `hw-${suffix}-${i}`,
+    projectId: newProjectId,
+    linkedPointIds: hw.linkedPointIds.map((pid) => pointIdMap.get(pid) ?? pid),
+  }));
+
+  const transmissionCrossings: TransmissionCrossingRecord[] = (
+    pkg.data.transmissionCrossings ?? []
+  ).map((lt, i) => ({
+    ...lt,
+    id: `lt-${suffix}-${i}`,
+    projectId: newProjectId,
+    linkedPointIds: lt.linkedPointIds.map((pid) => pointIdMap.get(pid) ?? pid),
+  }));
+
+  const cemigBlocks: PlacedCemigBlock[] = (pkg.data.cemigBlocks ?? []).map(
+    (blk, i) => ({
+      ...blk,
+      id: `blk-${suffix}-${i}`,
+      projectId: newProjectId,
+    }),
+  );
+
   await db.transaction(
     'rw',
     [
@@ -288,6 +406,12 @@ export async function importHavocPackage(
       db.serviceDrops,
       db.clearances,
       db.chatMessages,
+      db.manualSketches,
+      db.vectorDrawings,
+      db.technicalSections,
+      db.highwayOccupations,
+      db.transmissionCrossings,
+      db.cemigBlocks,
     ],
     async () => {
       await db.projects.put(importedProject);
@@ -301,6 +425,15 @@ export async function importHavocPackage(
       if (serviceDrops.length) await db.serviceDrops.bulkPut(serviceDrops);
       if (clearances.length) await db.clearances.bulkPut(clearances);
       if (chatMessages.length) await db.chatMessages.bulkPut(chatMessages);
+      if (manualSketches.length) await db.manualSketches.bulkPut(manualSketches);
+      if (vectorDrawings.length) await db.vectorDrawings.bulkPut(vectorDrawings);
+      if (technicalSections.length)
+        await db.technicalSections.bulkPut(technicalSections);
+      if (highwayOccupations.length)
+        await db.highwayOccupations.bulkPut(highwayOccupations);
+      if (transmissionCrossings.length)
+        await db.transmissionCrossings.bulkPut(transmissionCrossings);
+      if (cemigBlocks.length) await db.cemigBlocks.bulkPut(cemigBlocks);
     },
   );
 

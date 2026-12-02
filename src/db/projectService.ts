@@ -6,11 +6,17 @@ import type {
   FenceRecord,
   FieldPhoto,
   GnssTrack,
+  HighwayOccupationRecord,
+  ManualSketchRecord,
   NetworkSpan,
+  PlacedCemigBlock,
   Project,
   PruningRecord,
   ServiceDropRecord,
   SurveyPoint,
+  TechnicalSectionRecord,
+  TransmissionCrossingRecord,
+  VectorDrawingStroke,
 } from '../types/models';
 
 export interface ProjectSummary {
@@ -33,12 +39,35 @@ export interface IsolatedProjectData {
   serviceDrops: ServiceDropRecord[];
   clearances: ClearanceRecord[];
   chatMessages: ChatMessage[];
+  manualSketches?: ManualSketchRecord[];
+  vectorDrawings?: VectorDrawingStroke[];
+  technicalSections?: TechnicalSectionRecord[];
+  highwayOccupations?: HighwayOccupationRecord[];
+  transmissionCrossings?: TransmissionCrossingRecord[];
+  cemigBlocks?: PlacedCemigBlock[];
 }
 
 export async function loadIsolatedProjectData(
   projectId: string,
 ): Promise<IsolatedProjectData> {
-  const [pts, sps, fns, anns, phs, trks, pds, sds, cls, msgs] = await Promise.all([
+  const [
+    pts,
+    sps,
+    fns,
+    anns,
+    phs,
+    trks,
+    pds,
+    sds,
+    cls,
+    msgs,
+    sketches,
+    vDrawings,
+    tSections,
+    hwOccs,
+    ltCross,
+    cBlocks,
+  ] = await Promise.all([
     db.points.where('projectId').equals(projectId).toArray(),
     db.spans.where('projectId').equals(projectId).toArray(),
     db.fences.where('projectId').equals(projectId).toArray(),
@@ -49,6 +78,12 @@ export async function loadIsolatedProjectData(
     db.serviceDrops.where('projectId').equals(projectId).toArray(),
     db.clearances.where('projectId').equals(projectId).toArray(),
     db.chatMessages.where('projectId').equals(projectId).sortBy('createdAt'),
+    db.manualSketches.where('projectId').equals(projectId).toArray(),
+    db.vectorDrawings.where('projectId').equals(projectId).toArray(),
+    db.technicalSections.where('projectId').equals(projectId).toArray(),
+    db.highwayOccupations.where('projectId').equals(projectId).toArray(),
+    db.transmissionCrossings.where('projectId').equals(projectId).toArray(),
+    db.cemigBlocks.where('projectId').equals(projectId).toArray(),
   ]);
 
   return {
@@ -62,6 +97,12 @@ export async function loadIsolatedProjectData(
     serviceDrops: sds.filter((x) => x.projectId === projectId),
     clearances: cls.filter((x) => x.projectId === projectId),
     chatMessages: msgs.filter((x) => x.projectId === projectId),
+    manualSketches: sketches.filter((x) => x.projectId === projectId),
+    vectorDrawings: vDrawings.filter((x) => x.projectId === projectId),
+    technicalSections: tSections.filter((x) => x.projectId === projectId),
+    highwayOccupations: hwOccs.filter((x) => x.projectId === projectId),
+    transmissionCrossings: ltCross.filter((x) => x.projectId === projectId),
+    cemigBlocks: cBlocks.filter((x) => x.projectId === projectId),
   };
 }
 
@@ -80,6 +121,12 @@ export async function migrateOrphanRecordsToDefaultService(): Promise<void> {
     db.serviceDrops,
     db.clearances,
     db.chatMessages,
+    db.manualSketches,
+    db.vectorDrawings,
+    db.technicalSections,
+    db.highwayOccupations,
+    db.transmissionCrossings,
+    db.cemigBlocks,
   ] as const;
 
   let hasOrphans = false;
@@ -243,6 +290,59 @@ export async function duplicateProjectWithData(
     };
   });
 
+  const clonedSketches: ManualSketchRecord[] = (data.manualSketches ?? []).map(
+    (sk, i) => ({
+      ...sk,
+      id: `sk-${suffix}-${i}`,
+      projectId: newProjectId,
+      linkedPointId: sk.linkedPointId
+        ? pointIdMap.get(sk.linkedPointId) ?? sk.linkedPointId
+        : undefined,
+    }),
+  );
+
+  const clonedVectorDrawings: VectorDrawingStroke[] = (
+    data.vectorDrawings ?? []
+  ).map((vd, i) => ({
+    ...vd,
+    id: `vd-${suffix}-${i}`,
+    projectId: newProjectId,
+  }));
+
+  const clonedSections: TechnicalSectionRecord[] = (
+    data.technicalSections ?? []
+  ).map((sec, i) => ({
+    ...sec,
+    id: `sec-${suffix}-${i}`,
+    projectId: newProjectId,
+  }));
+
+  const clonedHighways: HighwayOccupationRecord[] = (
+    data.highwayOccupations ?? []
+  ).map((hw, i) => ({
+    ...hw,
+    id: `hw-${suffix}-${i}`,
+    projectId: newProjectId,
+    linkedPointIds: hw.linkedPointIds.map((pid) => pointIdMap.get(pid) ?? pid),
+  }));
+
+  const clonedLtCrossings: TransmissionCrossingRecord[] = (
+    data.transmissionCrossings ?? []
+  ).map((lt, i) => ({
+    ...lt,
+    id: `lt-${suffix}-${i}`,
+    projectId: newProjectId,
+    linkedPointIds: lt.linkedPointIds.map((pid) => pointIdMap.get(pid) ?? pid),
+  }));
+
+  const clonedCemigBlocks: PlacedCemigBlock[] = (data.cemigBlocks ?? []).map(
+    (blk, i) => ({
+      ...blk,
+      id: `blk-${suffix}-${i}`,
+      projectId: newProjectId,
+    }),
+  );
+
   await db.transaction(
     'rw',
     [
@@ -256,6 +356,12 @@ export async function duplicateProjectWithData(
       db.prunings,
       db.serviceDrops,
       db.clearances,
+      db.manualSketches,
+      db.vectorDrawings,
+      db.technicalSections,
+      db.highwayOccupations,
+      db.transmissionCrossings,
+      db.cemigBlocks,
     ],
     async () => {
       await db.projects.put(clonedProject);
@@ -270,6 +376,17 @@ export async function duplicateProjectWithData(
       if (clonedDrops.length) await db.serviceDrops.bulkPut(clonedDrops);
       if (clonedClearances.length)
         await db.clearances.bulkPut(clonedClearances);
+      if (clonedSketches.length) await db.manualSketches.bulkPut(clonedSketches);
+      if (clonedVectorDrawings.length)
+        await db.vectorDrawings.bulkPut(clonedVectorDrawings);
+      if (clonedSections.length)
+        await db.technicalSections.bulkPut(clonedSections);
+      if (clonedHighways.length)
+        await db.highwayOccupations.bulkPut(clonedHighways);
+      if (clonedLtCrossings.length)
+        await db.transmissionCrossings.bulkPut(clonedLtCrossings);
+      if (clonedCemigBlocks.length)
+        await db.cemigBlocks.bulkPut(clonedCemigBlocks);
     },
   );
 
@@ -291,6 +408,12 @@ export async function deleteProjectCascade(projectId: string): Promise<void> {
       db.serviceDrops,
       db.clearances,
       db.chatMessages,
+      db.manualSketches,
+      db.vectorDrawings,
+      db.technicalSections,
+      db.highwayOccupations,
+      db.transmissionCrossings,
+      db.cemigBlocks,
     ],
     async () => {
       await Promise.all([
@@ -304,6 +427,12 @@ export async function deleteProjectCascade(projectId: string): Promise<void> {
         db.serviceDrops.where('projectId').equals(projectId).delete(),
         db.clearances.where('projectId').equals(projectId).delete(),
         db.chatMessages.where('projectId').equals(projectId).delete(),
+        db.manualSketches.where('projectId').equals(projectId).delete(),
+        db.vectorDrawings.where('projectId').equals(projectId).delete(),
+        db.technicalSections.where('projectId').equals(projectId).delete(),
+        db.highwayOccupations.where('projectId').equals(projectId).delete(),
+        db.transmissionCrossings.where('projectId').equals(projectId).delete(),
+        db.cemigBlocks.where('projectId').equals(projectId).delete(),
         db.projects.delete(projectId),
       ]);
     },

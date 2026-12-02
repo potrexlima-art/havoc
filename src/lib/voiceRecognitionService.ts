@@ -8,6 +8,52 @@ export interface HybridVoiceCallbacks {
   onListeningChange?: (listening: boolean) => void;
 }
 
+/**
+ * Dicionário técnico de campo (PT-BR): corrige erros comuns de ASR/ditado
+ * em topografia e redes de distribuição (CEMIG), incluindo comandos de
+ * movimentação em relação ao meio-fio e equipamentos especiais.
+ */
+const FIELD_VOICE_CORRECTIONS: Array<[RegExp, string]> = [
+  [/\bmeio[\s-]?fios?\b/gi, 'meio-fio'],
+  [/\bfora\s+do\s+meio[\s-]?fio\b/gi, 'fora do meio-fio'],
+  [/\b(?:alinhado\s+(?:ao|com\s+o)|no)\s+meio[\s-]?fio\b/gi, 'alinhado ao meio-fio'],
+  [/\b(?:recuar|afastar|puxar|deslocar)\s+(?:para\s+tras\s+)?(\d+(?:[.,]\d+)?)\s*(?:metros?|m)\s*(?:do\s+)?meio[\s-]?fio\b/gi, 'recuar $1m do meio-fio'],
+  [/\b(?:avancar|aproximar)\s+(\d+(?:[.,]\d+)?)\s*(?:metros?|m)\s*(?:do\s+)?meio[\s-]?fio\b/gi, 'avançar $1m do meio-fio'],
+  [/\b(?:fletivo|fretido|fletido|inclinado)\b/gi, 'fletido'],
+  [/\btopo\s+(?:trincado|quebrado|lascado|danificado)\b/gi, 'topo trincado'],
+  [/\bcruzeta\s+(?:deteriorada|podre|ruim|quebrada|danificada)\b/gi, 'cruzeta deteriorada'],
+  [/\bcruzeta\s+(?:boa|ok|normal|integra)\b/gi, 'cruzeta boa'],
+  [/\b(?:encabecada|encabeçada|encabecado|em\s+cabecada)\b/gi, 'encabeçada'],
+  [/\b(?:passante|em\s+passagem|tangente)\b/gi, 'passante'],
+  [/\bchave\s+deslocada\b/gi, 'chave deslocada'],
+  [/\b(?:trafo|transformador)\s+exclusivo\b/gi, 'transformador exclusivo'],
+  [/\b(?:trafo|transformador)\s+normal\b/gi, 'transformador normal'],
+  [/\b(?:medicao|medição)\s+(?:bit|b\.?i\.?t\.?|bete|bitch)\b/gi, 'medição BIT'],
+  [/\bbanco\s+de\s+capacitores?\b/gi, 'banco de capacitores'],
+  [/\b(?:religador|relegador)\b/gi, 'religador'],
+  [/\bchave\s+(?:fusivel|fusível|fuzil)\b/gi, 'chave fusível'],
+  [/\b(?:seccionamento|selecionamento|secionamento)\s+(?:de\s+)?bt\b/gi, 'seccionamento BT'],
+  [/\bpara[\s-]?raios?\s+bt\b/gi, 'para-raios BT'],
+  [/\bpara[\s-]?raios?\s+mt\b/gi, 'para-raios MT'],
+  [/\b(?:nao\s+legivel|não\s+legível|ilegivel|ilegível|apagado)\b/gi, 'ilegível'],
+  [/\b(?:legivel|legível)\b/gi, 'legível'],
+  [/\b(\d+)\s*(?:da\s*n|dan|d\s*a\s*n|quilos?)\b/gi, '$1 daN'],
+  [/\b(\d+(?:[.,]\d+)?)\s*(?:k\s*v\s*a|cavea|cava)\b/gi, '$1 kVA'],
+  [/\b(?:arame\s+farpado|f\s*a\s*f)\b/gi, 'arame farpado'],
+  [/\b(?:arame\s+liso|f\s*a\s*l)\b/gi, 'arame liso'],
+  [/\b(?:duplo\s+t[eê]?|d\s*t)\b/gi, 'duplo T'],
+  [/\b(?:estai|estais|stay|stays)\b/gi, 'estai'],
+];
+
+export function normalizeFieldSpeechTranscript(raw: string): string {
+  let out = raw.trim();
+  if (!out) return '';
+  for (const [pattern, replacement] of FIELD_VOICE_CORRECTIONS) {
+    out = out.replace(pattern, replacement);
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
 export async function startHybridSpeechRecognition(
   callbacks: HybridVoiceCallbacks,
 ): Promise<() => void> {
@@ -29,7 +75,7 @@ export async function startHybridSpeechRecognition(
 
     const emitFinalOnce = (txt: string) => {
       if (finalized) return;
-      const trimmed = txt.trim();
+      const trimmed = normalizeFieldSpeechTranscript(txt);
       if (trimmed) {
         finalized = true;
         onFinal(trimmed);
@@ -62,8 +108,9 @@ export async function startHybridSpeechRecognition(
           if (stopped) return;
           const txt = data.matches?.[0] ?? '';
           if (txt) {
-            latestText = txt;
-            onPartial?.(txt);
+            const norm = normalizeFieldSpeechTranscript(txt);
+            latestText = norm;
+            onPartial?.(norm);
           }
         },
       );
@@ -176,11 +223,12 @@ export async function startHybridSpeechRecognition(
     const item = ev.results[lastIdx];
     const txt = item?.[0]?.transcript ?? '';
     if (!txt) return;
-    latestTranscript = txt;
-    onPartial?.(txt);
+    const norm = normalizeFieldSpeechTranscript(txt);
+    latestTranscript = norm;
+    onPartial?.(norm);
     if (item.isFinal) {
       finalized = true;
-      onFinal(txt.trim());
+      onFinal(norm);
     }
   };
   rec.onerror = (ev) => {

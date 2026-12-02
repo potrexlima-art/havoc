@@ -3,12 +3,18 @@ import type {
   CroquiAnnotation,
   FenceRecord,
   FieldPhoto,
+  HighwayOccupationRecord,
+  ManualSketchRecord,
   NetworkSpan,
+  PlacedCemigBlock,
   PoleStatus,
   Project,
   PruningRecord,
   ServiceDropRecord,
   SurveyPoint,
+  TechnicalSectionRecord,
+  TransmissionCrossingRecord,
+  VectorDrawingStroke,
 } from '../../types/models';
 
 export interface ExportBundle {
@@ -21,6 +27,12 @@ export interface ExportBundle {
   serviceDrops: ServiceDropRecord[];
   clearances?: ClearanceRecord[];
   fences?: FenceRecord[];
+  manualSketches?: ManualSketchRecord[];
+  vectorDrawings?: VectorDrawingStroke[];
+  technicalSections?: TechnicalSectionRecord[];
+  highwayOccupations?: HighwayOccupationRecord[];
+  transmissionCrossings?: TransmissionCrossingRecord[];
+  cemigBlocks?: PlacedCemigBlock[];
 }
 
 export interface MaterialSummaryRow {

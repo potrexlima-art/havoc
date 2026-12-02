@@ -2,28 +2,41 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Building2,
   Camera,
+  Columns,
+  Copy,
   Crosshair,
+  Eraser,
+  FileImage,
   Grid,
+  Layers,
   Link2,
   Map as MapIcon,
   Maximize2,
   Mic,
   Minus,
   MousePointer,
+  PackagePlus,
+  PenTool,
+  Printer,
   RefreshCw,
+  RotateCw,
   Ruler,
   Satellite,
+  Scissors,
   Sparkles,
   Trash2,
   Trees,
   Type,
   Undo2,
+  X,
   Zap,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import {
   CEMIG_COLORS,
+  type CemigBlockCategory,
+  type CemigBlockKind,
   type ClearanceRecord,
   type CroquiAnnotation,
   type CroquiBasemapMode,
@@ -32,14 +45,21 @@ import {
   type FenceType,
   type GnssFixQuality,
   type LiveTelemetry,
+  type ManualSketchRecord,
   type NetworkSpan,
   type NetworkType,
+  type PlacedCemigBlock,
   type PoleStatus,
   type Project,
   type ProjectCroquiSettings,
   type PruningRecord,
   type SatelliteProvider,
   type SurveyPoint,
+  type TechnicalSectionRecord,
+  type VectorDrawingLayer,
+  type VectorDrawingPoint,
+  type VectorDrawingStroke,
+  type VectorDrawingTool,
 } from '../types/models';
 import {
   SATELLITE_PROVIDERS,
@@ -56,6 +76,8 @@ import { sampleElevation, type DemGrid } from '../lib/dem';
 import { computeClearanceFootprintUtm } from '../lib/clearanceTemplates';
 import { latLngToUtm, utmDistanceM, utmToLatLng } from '../lib/coords';
 import {
+  CemigBlockSymbol,
+  CompositePoleAttachments,
   CroquiSymbol,
   CAD_COLORS,
   FenceLegendPreview,
@@ -65,12 +87,28 @@ import {
   TransformerSymbol,
   formatFenceLabel,
   resolveCadStatusColor,
-  resolvePointGuyWireType,
   resolvePoleSymbolColor,
   resolvePoleSymbolKind,
 } from './CroquiSymbols';
+import {
+  CEMIG_BLOCK_CATALOG,
+  CEMIG_BLOCK_CATEGORY_LABELS,
+  findCemigBlockDefinition,
+} from '../lib/cemigBlocksCatalog';
 import { PhotoGalleryEditor } from './PhotoGalleryEditor';
-import { getFencePhotos } from '../lib/photoAttachments';
+import { getFencePhotos, readFileAsDataUrl } from '../lib/photoAttachments';
+import {
+  type CroquiSheetFormat,
+  generateCroquiA4PdfBlob,
+  renderCroquiSvgToA4CanvasPng,
+} from '../lib/exporters/croquiA4Exporter';
+import {
+  generateTechnicalSectionPdfBlob,
+} from '../lib/engineeringProfiles';
+import {
+  buildServiceExportFilename,
+  exportFileNativeOrWeb,
+} from '../lib/exporters/exportFileHelper';
 import {
   CEMIG_BT_CABLE_PRESETS,
   CEMIG_MT_CABLE_PRESETS,
@@ -101,6 +139,7 @@ interface CroquiWorkspaceProps {
   annotations: CroquiAnnotation[];
   prunings: PruningRecord[];
   clearances?: ClearanceRecord[];
+  manualSketches?: ManualSketchRecord[];
   dem?: DemGrid | null;
   telemetry?: LiveTelemetry;
   sunlightMode: boolean;
@@ -143,6 +182,23 @@ interface CroquiWorkspaceProps {
   onCapturePruningAt?: (target: CapturedCoordTarget) => void;
   onCaptureClearanceVertices?: (seed: ClearanceDraftSeed) => void;
   onSaveCroquiSnapshot: (pngDataUrl: string) => void;
+  onAddManualSketch?: (sk: ManualSketchRecord) => Promise<void>;
+  onUpdateManualSketch?: (sk: ManualSketchRecord) => Promise<void>;
+  onDeleteManualSketch?: (id: string) => Promise<void>;
+  vectorDrawings?: VectorDrawingStroke[];
+  technicalSections?: TechnicalSectionRecord[];
+  cemigBlocks?: PlacedCemigBlock[];
+  onAddVectorDrawing?: (stroke: VectorDrawingStroke) => Promise<void>;
+  onDeleteVectorDrawing?: (id: string) => Promise<void>;
+  onAddTechnicalSection?: (sec: TechnicalSectionRecord) => Promise<void>;
+  onDeleteTechnicalSection?: (id: string) => Promise<void>;
+  onAddCemigBlock?: (block: PlacedCemigBlock) => Promise<void>;
+  onUpdateCemigBlock?: (block: PlacedCemigBlock) => Promise<void>;
+  onDeleteCemigBlock?: (id: string) => Promise<void>;
+  onUpdatePointBlockTransform?: (
+    pointId: string,
+    patch: { blockRotationDeg?: number; blockScale?: number },
+  ) => Promise<void>;
   onOpenClearance?: () => void;
 }
 
@@ -152,7 +208,14 @@ type ToolMode =
   | 'ADD_SPAN'
   | 'ADD_FENCE'
   | 'ADD_DIMENSION'
-  | 'ADD_TEXT';
+  | 'ADD_TEXT'
+  | 'ADD_SECTION'
+  | 'DRAW_POLYLINE'
+  | 'DRAW_FREEHAND'
+  | 'DRAW_LINE'
+  | 'DRAW_POLYGON'
+  | 'ERASE_DRAWING'
+  | 'PLACE_BLOCK';
 
 interface ResolvedTile extends SatelliteTileSpec {
   dataUrl: string;
@@ -166,6 +229,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   annotations,
   prunings,
   clearances = [],
+  manualSketches = [],
   dem = null,
   telemetry,
   sunlightMode,
@@ -189,6 +253,20 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   onCapturePruningAt,
   onCaptureClearanceVertices,
   onSaveCroquiSnapshot,
+  onAddManualSketch,
+  onUpdateManualSketch,
+  onDeleteManualSketch,
+  vectorDrawings = [],
+  technicalSections = [],
+  cemigBlocks = [],
+  onAddVectorDrawing,
+  onDeleteVectorDrawing,
+  onAddTechnicalSection,
+  onDeleteTechnicalSection,
+  onAddCemigBlock,
+  onUpdateCemigBlock,
+  onDeleteCemigBlock,
+  onUpdatePointBlockTransform,
   onOpenClearance,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -219,8 +297,71 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     moved: boolean;
   } | null>(null);
   const justDraggedPoleRef = useRef(false);
+  const justDraggedLabelRef = useRef(false);
+  const justManipulatedBlockRef = useRef(false);
+  const blockDragRef = useRef<{
+    active: boolean;
+    blockId: string;
+    startX: number;
+    startY: number;
+    origEasting: number;
+    origNorthing: number;
+    moved: boolean;
+  } | null>(null);
+  const blockRotateRef = useRef<{
+    active: boolean;
+    targetType: 'MANUAL' | 'POLE';
+    targetId: string;
+    centerX: number;
+    centerY: number;
+  } | null>(null);
+  const freehandRef = useRef<{
+    active: boolean;
+    points: VectorDrawingPoint[];
+  } | null>(null);
+  const labelDragRef = useRef<{
+    active: boolean;
+    key: string;
+    startX: number;
+    startY: number;
+    origDx: number;
+    origDy: number;
+    moved: boolean;
+  } | null>(null);
 
   const [tool, setTool] = useState<ToolMode>('SELECT');
+  const [blocksDrawerOpen, setBlocksDrawerOpen] = useState(false);
+  const [blocksCategoryFilter, setBlocksCategoryFilter] = useState<'ALL' | CemigBlockCategory>('ALL');
+  const [placingBlockKind, setPlacingBlockKind] = useState<CemigBlockKind>('TRAFO_TRIFASICO');
+  const [placingBlockStatus, setPlacingBlockStatus] = useState<PoleStatus>('IMPLANTAR');
+  const [selectedBlock, setSelectedBlock] = useState<{
+    type: 'MANUAL' | 'POLE';
+    id: string;
+  } | null>(null);
+  const [draggingBlockPos, setDraggingBlockPos] = useState<{
+    id: string;
+    easting: number;
+    northing: number;
+  } | null>(null);
+  const [rotatingPreviewDeg, setRotatingPreviewDeg] = useState<{
+    type: 'MANUAL' | 'POLE';
+    id: string;
+    deg: number;
+  } | null>(null);
+  const [drawLayer, setDrawLayer] = useState<VectorDrawingLayer>('MEIO_FIO_RUA');
+  const [drawWidth, setDrawWidth] = useState<number>(2.5);
+  const [drawColor, setDrawColor] = useState<string>('#F8FAFC');
+  const [activeDrawPoints, setActiveDrawPoints] = useState<VectorDrawingPoint[]>([]);
+  const [draggingLabel, setDraggingLabel] = useState<{
+    key: string;
+    dx: number;
+    dy: number;
+  } | null>(null);
+  const [sectionVertices, setSectionVertices] = useState<
+    Array<{ easting: number; northing: number }>
+  >([]);
+  const [selectedSection, setSelectedSection] =
+    useState<TechnicalSectionRecord | null>(null);
   const [manualTarget, setManualTarget] = useState<ManualTargetKind>('POLE');
   const [draggingPolePos, setDraggingPolePos] = useState<{
     id: string;
@@ -256,7 +397,26 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   const [fenceTypeDraft, setFenceTypeDraft] = useState<FenceType>('FAF');
   const [fenceWiresDraft, setFenceWiresDraft] = useState<number>(5);
   const [fenceStatusDraft, setFenceStatusDraft] = useState<PoleStatus>('EXISTENTE');
+  const [fenceVertices, setFenceVertices] = useState<
+    Array<{ easting: number; northing: number; pointId?: string }>
+  >([]);
   const [editingFence, setEditingFence] = useState<FenceRecord | null>(null);
+  const [showManualSketches, setShowManualSketches] = useState(true);
+  const [sketchModalOpen, setSketchModalOpen] = useState(false);
+  const [sketchTitleDraft, setSketchTitleDraft] = useState('');
+  const [sketchLinkPointId, setSketchLinkPointId] = useState('');
+  const [sketchLinkSpanId, setSketchLinkSpanId] = useState('');
+  const [sketchNotesDraft, setSketchNotesDraft] = useState('');
+  const sketchFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Dedicated High-Res Multi-Format (A1–A4, 300 DPI) Croqui Export Modal
+  const [a4ModalOpen, setA4ModalOpen] = useState(false);
+  const [a4Format, setA4Format] = useState<CroquiSheetFormat>('A4');
+  const [a4ScalePct, setA4ScalePct] = useState<number>(100);
+  const [a4Orientation, setA4Orientation] = useState<'LANDSCAPE' | 'PORTRAIT'>('LANDSCAPE');
+  const [a4MarginMm, setA4MarginMm] = useState<number>(10);
+  const [a4IncludeStamp, setA4IncludeStamp] = useState<boolean>(true);
+  const [a4Busy, setA4Busy] = useState(false);
   const [editingSpan, setEditingSpan] = useState<NetworkSpan | null>(null);
   const [editSpanStatus, setEditSpanStatus] = useState<PoleStatus>('EXISTENTE');
   const [editSpanNet, setEditSpanNet] = useState<NetworkType>('MT_BT');
@@ -299,6 +459,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     setEditingSpan(null);
     setEditingFence(null);
     setCroquiVertices([]);
+    setActiveDrawPoints([]);
+    setSectionVertices([]);
+    setSelectedSection(null);
+    setSelectedBlock(null);
+    setDraggingBlockPos(null);
+    setRotatingPreviewDeg(null);
   }, [project.id]);
 
   const W = 920;
@@ -467,7 +633,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 
   // Fetch & cache Satellite tiles (Google Hybrid/Sat or Esri) aligned to visible Mercator/UTM bounds
   useEffect(() => {
-    if (basemapMode !== 'SATELLITE') return;
+    if (basemapMode !== 'SATELLITE' && basemapMode !== 'DUAL_SPLIT') return;
     let cancelled = false;
 
     const timer = setTimeout(async () => {
@@ -621,6 +787,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       IMPLANTAR: points.filter((p) => p.status === 'IMPLANTAR').length,
       EXISTENTE: points.filter((p) => p.status === 'EXISTENTE').length,
       RETIRAR: points.filter((p) => p.status === 'RETIRAR').length,
+      DESLOCAR: points.filter((p) => p.status === 'DESLOCAR').length,
       TOTAL_SPAN_M: spans.reduce((acc, s) => acc + s.lengthM, 0),
     }),
     [points, spans],
@@ -710,7 +877,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 
   const handlePoleClick = async (pt: SurveyPoint) => {
     if (tool === 'SELECT') {
-      onSelectPoint(pt);
+      setSelectedBlock({ type: 'POLE', id: pt.id });
       return;
     }
 
@@ -742,27 +909,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     }
 
     if (tool === 'ADD_FENCE') {
-      if (!firstPoint) {
-        setFirstPoint(pt);
-        return;
-      }
-      if (firstPoint.id === pt.id) {
-        setFirstPoint(null);
-        return;
-      }
-      const len = Number(utmDistanceM(firstPoint, pt).toFixed(2));
-      await onAddFence?.({
-        id: `fence-${Date.now()}`,
-        projectId: project.id,
-        fromPointId: firstPoint.id,
-        toPointId: pt.id,
-        fenceType: fenceTypeDraft,
-        wireCount: fenceWiresDraft,
-        status: fenceStatusDraft,
-        lengthM: len,
-        createdAt: new Date().toISOString(),
-      });
-      setFirstPoint(null);
+      setFenceVertices((prev) => [
+        ...prev,
+        { easting: pt.easting, northing: pt.northing, pointId: pt.id },
+      ]);
       return;
     }
 
@@ -792,13 +942,311 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     }
   };
 
+  const fenceDraftTotalLengthM = useMemo(() => {
+    let total = 0;
+    for (let i = 0; i < fenceVertices.length - 1; i++) {
+      total += utmDistanceM(fenceVertices[i], fenceVertices[i + 1]);
+    }
+    return Number(total.toFixed(2));
+  }, [fenceVertices]);
+
+  const handleFinishContinuousFence = async () => {
+    if (fenceVertices.length < 2 || !onAddFence) return;
+    const first = fenceVertices[0];
+    const last = fenceVertices[fenceVertices.length - 1];
+    await onAddFence({
+      id: `fence-${Date.now()}`,
+      projectId: project.id,
+      fromPointId: first.pointId ?? 'FREE_START',
+      toPointId: last.pointId ?? 'FREE_END',
+      vertices: fenceVertices.map((v) => ({
+        easting: Number(v.easting.toFixed(3)),
+        northing: Number(v.northing.toFixed(3)),
+      })),
+      fenceType: fenceTypeDraft,
+      wireCount: fenceWiresDraft,
+      status: fenceStatusDraft,
+      lengthM: fenceDraftTotalLengthM,
+      createdAt: new Date().toISOString(),
+    });
+    setFenceVertices([]);
+  };
+
+  const handleUploadManualSketch = async (file: File) => {
+    if (!onAddManualSketch) return;
+    const dataUrl = await readFileAsDataUrl(file);
+    const linkedPt = points.find((p) => p.id === sketchLinkPointId);
+    const anchorE = linkedPt?.easting ?? proj.cx;
+    const anchorN = linkedPt?.northing ?? proj.cy;
+    await onAddManualSketch({
+      id: `sk-${Date.now()}`,
+      projectId: project.id,
+      title: sketchTitleDraft.trim() || file.name.replace(/\.[^.]+$/, ''),
+      dataUrl,
+      thumbnailDataUrl: dataUrl,
+      linkedPointId: sketchLinkPointId || undefined,
+      linkedSpanId: sketchLinkSpanId || undefined,
+      overlayEnabled: true,
+      opacity: 0.55,
+      anchorEasting: Number(anchorE.toFixed(3)),
+      anchorNorthing: Number(anchorN.toFixed(3)),
+      widthM: 80,
+      heightM: 60,
+      rotationDeg: 0,
+      notes: sketchNotesDraft.trim() || undefined,
+      createdAt: new Date().toISOString(),
+    });
+    setSketchTitleDraft('');
+    setSketchNotesDraft('');
+  };
+
+  const labelOffsets = project.croquiSettings?.labelOffsets ?? {};
+
+  const getEffectiveLabelOffset = (key: string) => {
+    if (draggingLabel && draggingLabel.key === key) {
+      return { dx: draggingLabel.dx, dy: draggingLabel.dy };
+    }
+    return labelOffsets[key] ?? { dx: 0, dy: 0 };
+  };
+
+  const resetAllLabelOffsets = () => {
+    onUpdateProjectCroquiSettings?.({ labelOffsets: {} });
+  };
+
+  const mapStrokeColorForBg = (colorHex: string, lightPaper: boolean) => {
+    const upper = colorHex.toUpperCase();
+    if (lightPaper && (upper === '#F8FAFC' || upper === '#FFFFFF' || upper === '#E2E8F0')) {
+      return '#0F172A';
+    }
+    if (!lightPaper && (upper === '#0F172A' || upper === '#000000' || upper === '#1E293B')) {
+      return '#F8FAFC';
+    }
+    return colorHex;
+  };
+
+  const makeVectorPt = (easting: number, northing: number): VectorDrawingPoint => {
+    const ll = utmToLatLng(easting, northing, project.utmZone, project.utmHemisphere);
+    return {
+      easting: Number(easting.toFixed(3)),
+      northing: Number(northing.toFixed(3)),
+      lat: Number(ll.lat.toFixed(7)),
+      lng: Number(ll.lng.toFixed(7)),
+    };
+  };
+
+  const saveVectorStroke = async (
+    strokeTool: VectorDrawingTool,
+    pts: VectorDrawingPoint[],
+    closed = false,
+  ) => {
+    if (!onAddVectorDrawing || pts.length < 2) return;
+    await onAddVectorDrawing({
+      id: `vdraw-${Date.now()}-${Math.round(Math.random() * 999)}`,
+      projectId: project.id,
+      layer: drawLayer,
+      tool: strokeTool,
+      colorHex: drawColor,
+      strokeWidth: drawWidth,
+      closed,
+      points: pts,
+      createdAt: new Date().toISOString(),
+    });
+  };
+
+  const createTechnicalSection = async (
+    v1: { easting: number; northing: number },
+    v2: { easting: number; northing: number },
+  ) => {
+    const totalLengthM = Number(utmDistanceM(v1, v2).toFixed(2));
+    if (totalLengthM < 1) return;
+    const samples = 16;
+    const sampleElevations: Array<{ distM: number; elevationM: number; label?: string }> = [];
+    for (let i = 0; i <= samples; i++) {
+      const t = i / samples;
+      const e = v1.easting + (v2.easting - v1.easting) * t;
+      const n = v1.northing + (v2.northing - v1.northing) * t;
+      const ll = utmToLatLng(e, n, project.utmZone, project.utmHemisphere);
+      const demZ = sampleElevation(dem, ll.lat, ll.lng);
+      let elev = demZ ?? NaN;
+      let nearestLabel: string | undefined;
+      let bestDist = Infinity;
+      for (const pt of points) {
+        const d = Math.hypot(pt.easting - e, pt.northing - n);
+        if (d < bestDist) {
+          bestDist = d;
+          if (Number.isNaN(elev)) elev = pt.elevation;
+          if (d < Math.max(4, totalLengthM * 0.08)) nearestLabel = pt.code;
+        }
+      }
+      if (Number.isNaN(elev)) elev = telemetry?.elevation ?? 0;
+      sampleElevations.push({
+        distM: Number((totalLengthM * t).toFixed(2)),
+        elevationM: Number(elev.toFixed(2)),
+        label: nearestLabel,
+      });
+    }
+    const idxLetter = String.fromCharCode(65 + (technicalSections.length % 26));
+    const newSec: TechnicalSectionRecord = {
+      id: `sec-${Date.now()}`,
+      projectId: project.id,
+      label: `Corte ${idxLetter}-${idxLetter}'`,
+      startEasting: Number(v1.easting.toFixed(3)),
+      startNorthing: Number(v1.northing.toFixed(3)),
+      endEasting: Number(v2.easting.toFixed(3)),
+      endNorthing: Number(v2.northing.toFixed(3)),
+      lengthM: totalLengthM,
+      corridorWidthM: 20,
+      samples: sampleElevations,
+      createdAt: new Date().toISOString(),
+    };
+    await onAddTechnicalSection?.(newSec);
+    setSelectedSection(newSec);
+  };
+
+  const handleExportDedicatedA4 = async (format: 'PDF' | 'PNG') => {
+    if (!svgRef.current) return;
+    setA4Busy(true);
+    try {
+      const opts = {
+        project,
+        sheetFormat: a4Format,
+        drawingScalePct: a4ScalePct,
+        orientation: a4Orientation,
+        marginMm: a4MarginMm,
+        includeCemigStamp: a4IncludeStamp,
+        dpi: 300,
+        scaleLabel: `${a4ScalePct}% • Zoom ${Math.round(zoom * 100)}%`,
+        sheetLabel: '01/01',
+        pointsCount: points.length,
+        spansCount: spans.length,
+        totalSpanM: counts.TOTAL_SPAN_M,
+        fencesCount: fences.length,
+        pruningsCount: prunings.length,
+      };
+      const { pngDataUrl } = await renderCroquiSvgToA4CanvasPng(
+        svgRef.current,
+        opts,
+      );
+      if (format === 'PDF') {
+        const pdfBlob = generateCroquiA4PdfBlob(pngDataUrl, opts);
+        const filename = buildServiceExportFilename(
+          project.name,
+          `croqui_${a4Format}_300dpi`,
+          'pdf',
+        );
+        await exportFileNativeOrWeb({
+          filename,
+          blob: pdfBlob,
+          mimeType: 'application/pdf',
+          dialogTitle: `Exportar Croqui ${a4Format} 300 DPI (${filename})`,
+        });
+        setSnapshotStatus(`Croqui ${a4Format} 300 DPI (${filename}) exportado!`);
+      } else {
+        const res = await fetch(pngDataUrl);
+        const blob = await res.blob();
+        const filename = buildServiceExportFilename(
+          project.name,
+          `croqui_${a4Format}_300dpi`,
+          'png',
+        );
+        await exportFileNativeOrWeb({
+          filename,
+          blob,
+          mimeType: 'image/png',
+          dialogTitle: `Exportar Imagem ${a4Format} 300 DPI (${filename})`,
+        });
+        setSnapshotStatus(`Imagem ${a4Format} 300 DPI (${filename}) exportada!`);
+      }
+      setTimeout(() => setSnapshotStatus(''), 4000);
+      setA4ModalOpen(false);
+    } catch (err) {
+      setSnapshotStatus(
+        `Erro ${a4Format}: ${err instanceof Error ? err.message : 'desconhecido'}`,
+      );
+    } finally {
+      setA4Busy(false);
+    }
+  };
+
   const handleSvgBackgroundClick = async (e: React.MouseEvent<SVGSVGElement>) => {
-    if (dragRef.current?.moved) return;
-    if (tool !== 'ADD_TEXT' || !svgRef.current) return;
+    if (dragRef.current?.moved || justDraggedLabelRef.current || justManipulatedBlockRef.current) return;
+    if (!svgRef.current) return;
     const rect = svgRef.current.getBoundingClientRect();
     const svgX = ((e.clientX - rect.left) / rect.width) * W;
     const svgY = ((e.clientY - rect.top) / rect.height) * H;
+    if (svgX > DRAW_W) return;
     const utm = proj.toUtm(svgX, svgY);
+
+    if (tool === 'PLACE_BLOCK' && onAddCemigBlock) {
+      const def = findCemigBlockDefinition(placingBlockKind);
+      const ll = utmToLatLng(utm.easting, utm.northing, project.utmZone, project.utmHemisphere);
+      const now = new Date().toISOString();
+      const newBlock: PlacedCemigBlock = {
+        id: `cblk-${Date.now()}-${Math.round(Math.random() * 999)}`,
+        projectId: project.id,
+        kind: placingBlockKind,
+        status: placingBlockStatus,
+        label: def.defaultLabel,
+        easting: Number(utm.easting.toFixed(3)),
+        northing: Number(utm.northing.toFixed(3)),
+        lat: Number(ll.lat.toFixed(7)),
+        lng: Number(ll.lng.toFixed(7)),
+        rotationDeg: 0,
+        scale: 1,
+        kva: def.defaultKva,
+        powerW: def.defaultPowerW,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await onAddCemigBlock(newBlock);
+      setSelectedBlock({ type: 'MANUAL', id: newBlock.id });
+      return;
+    }
+
+    if (tool === 'SELECT') {
+      setSelectedBlock(null);
+    }
+
+    if (tool === 'ADD_FENCE') {
+      setFenceVertices((prev) => [
+        ...prev,
+        { easting: utm.easting, northing: utm.northing },
+      ]);
+      return;
+    }
+
+    if (tool === 'ADD_SECTION') {
+      if (sectionVertices.length === 0) {
+        setSectionVertices([{ easting: utm.easting, northing: utm.northing }]);
+      } else {
+        const start = sectionVertices[0];
+        setSectionVertices([]);
+        await createTechnicalSection(start, utm);
+        setTool('SELECT');
+      }
+      return;
+    }
+
+    if (tool === 'DRAW_LINE') {
+      if (activeDrawPoints.length === 0) {
+        setActiveDrawPoints([makeVectorPt(utm.easting, utm.northing)]);
+      } else {
+        const nextPts = [...activeDrawPoints, makeVectorPt(utm.easting, utm.northing)];
+        setActiveDrawPoints([]);
+        await saveVectorStroke('LINE', nextPts, false);
+      }
+      return;
+    }
+
+    if (tool === 'DRAW_POLYLINE' || tool === 'DRAW_POLYGON') {
+      setActiveDrawPoints((prev) => [
+        ...prev,
+        makeVectorPt(utm.easting, utm.northing),
+      ]);
+      return;
+    }
+
+    if (tool !== 'ADD_TEXT') return;
     const label = textInput.trim() || 'Rua / Referência';
     await onAddAnnotation({
       id: `ann-${Date.now()}`,
@@ -807,7 +1255,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       lat: utm.easting,
       lng: utm.northing,
       text: label,
-      colorHex: sunlightMode && basemapMode !== 'SATELLITE' ? '#0F172A' : '#F8FAFC',
+      colorHex:
+        basemapMode === 'CAD_CLEAN' || (sunlightMode && basemapMode !== 'SATELLITE' && basemapMode !== 'DUAL_SPLIT')
+          ? '#0F172A'
+          : '#F8FAFC',
       createdAt: new Date().toISOString(),
     });
     setTextInput('');
@@ -815,6 +1266,21 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (tool === 'DRAW_FREEHAND' && svgRef.current) {
+      const rect = svgRef.current.getBoundingClientRect();
+      const svgX = ((e.clientX - rect.left) / rect.width) * W;
+      const svgY = ((e.clientY - rect.top) / rect.height) * H;
+      if (svgX <= DRAW_W) {
+        const utm = proj.toUtm(svgX, svgY);
+        const pt = makeVectorPt(utm.easting, utm.northing);
+        freehandRef.current = {
+          active: true,
+          points: [pt],
+        };
+        setActiveDrawPoints([pt]);
+      }
+      return;
+    }
     if (tool !== 'SELECT' && tool !== 'MANUAL_CROSSHAIR') return;
     dragRef.current = {
       active: true,
@@ -829,6 +1295,77 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!svgRef.current) return;
     const rect = svgRef.current.getBoundingClientRect();
+
+    if (blockRotateRef.current?.active) {
+      const svgX = ((e.clientX - rect.left) / rect.width) * W;
+      const svgY = ((e.clientY - rect.top) / rect.height) * H;
+      const rawDeg =
+        (Math.atan2(
+          svgY - blockRotateRef.current.centerY,
+          svgX - blockRotateRef.current.centerX,
+        ) *
+          180) /
+          Math.PI +
+        90;
+      const normDeg = Math.round(((rawDeg % 360) + 360) % 360);
+      setRotatingPreviewDeg({
+        type: blockRotateRef.current.targetType,
+        id: blockRotateRef.current.targetId,
+        deg: normDeg,
+      });
+      return;
+    }
+
+    if (blockDragRef.current?.active) {
+      const dxPx = e.clientX - blockDragRef.current.startX;
+      const dyPx = e.clientY - blockDragRef.current.startY;
+      if (Math.hypot(dxPx, dyPx) > 2) {
+        blockDragRef.current.moved = true;
+      }
+      const dxSvg = (dxPx / rect.width) * W;
+      const dySvg = (dyPx / rect.height) * H;
+      setDraggingBlockPos({
+        id: blockDragRef.current.blockId,
+        easting: Number(
+          (blockDragRef.current.origEasting + dxSvg / proj.scalePxPerM).toFixed(3),
+        ),
+        northing: Number(
+          (blockDragRef.current.origNorthing - dySvg / proj.scalePxPerM).toFixed(3),
+        ),
+      });
+      return;
+    }
+
+    if (freehandRef.current?.active) {
+      const svgX = ((e.clientX - rect.left) / rect.width) * W;
+      const svgY = ((e.clientY - rect.top) / rect.height) * H;
+      if (svgX <= DRAW_W) {
+        const utm = proj.toUtm(svgX, svgY);
+        const pts = freehandRef.current.points;
+        const last = pts[pts.length - 1];
+        if (!last || Math.hypot(utm.easting - last.easting, utm.northing - last.northing) >= 0.45) {
+          pts.push(makeVectorPt(utm.easting, utm.northing));
+          setActiveDrawPoints([...pts]);
+        }
+      }
+      return;
+    }
+
+    if (labelDragRef.current?.active) {
+      const dxPx = e.clientX - labelDragRef.current.startX;
+      const dyPx = e.clientY - labelDragRef.current.startY;
+      if (Math.hypot(dxPx, dyPx) > 2) {
+        labelDragRef.current.moved = true;
+      }
+      const dxSvg = (dxPx / rect.width) * W;
+      const dySvg = (dyPx / rect.height) * H;
+      setDraggingLabel({
+        key: labelDragRef.current.key,
+        dx: Number((labelDragRef.current.origDx + dxSvg).toFixed(1)),
+        dy: Number((labelDragRef.current.origDy + dySvg).toFixed(1)),
+      });
+      return;
+    }
 
     if (poleDragRef.current?.active) {
       const dxPx = e.clientX - poleDragRef.current.startX;
@@ -885,6 +1422,103 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   };
 
   const handlePointerUp = () => {
+    if (blockRotateRef.current?.active) {
+      const activeRot = blockRotateRef.current;
+      blockRotateRef.current = null;
+      if (
+        rotatingPreviewDeg &&
+        rotatingPreviewDeg.type === activeRot.targetType &&
+        rotatingPreviewDeg.id === activeRot.targetId
+      ) {
+        justManipulatedBlockRef.current = true;
+        setTimeout(() => {
+          justManipulatedBlockRef.current = false;
+        }, 60);
+        if (activeRot.targetType === 'MANUAL') {
+          const blk = cemigBlocks.find((b) => b.id === activeRot.targetId);
+          if (blk && onUpdateCemigBlock) {
+            void onUpdateCemigBlock({
+              ...blk,
+              rotationDeg: rotatingPreviewDeg.deg,
+              updatedAt: new Date().toISOString(),
+            });
+          }
+        } else if (onUpdatePointBlockTransform) {
+          void onUpdatePointBlockTransform(activeRot.targetId, {
+            blockRotationDeg: rotatingPreviewDeg.deg,
+          });
+        }
+      }
+      setRotatingPreviewDeg(null);
+      return;
+    }
+
+    if (blockDragRef.current?.active) {
+      const activeBlkDrag = blockDragRef.current;
+      blockDragRef.current = null;
+      if (
+        activeBlkDrag.moved &&
+        draggingBlockPos &&
+        draggingBlockPos.id === activeBlkDrag.blockId
+      ) {
+        const blk = cemigBlocks.find((b) => b.id === activeBlkDrag.blockId);
+        if (blk && onUpdateCemigBlock) {
+          const ll = utmToLatLng(
+            draggingBlockPos.easting,
+            draggingBlockPos.northing,
+            project.utmZone,
+            project.utmHemisphere,
+          );
+          justManipulatedBlockRef.current = true;
+          setTimeout(() => {
+            justManipulatedBlockRef.current = false;
+          }, 60);
+          void onUpdateCemigBlock({
+            ...blk,
+            easting: draggingBlockPos.easting,
+            northing: draggingBlockPos.northing,
+            lat: Number(ll.lat.toFixed(7)),
+            lng: Number(ll.lng.toFixed(7)),
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+      setDraggingBlockPos(null);
+      return;
+    }
+
+    if (freehandRef.current?.active) {
+      const finishedPts = freehandRef.current.points;
+      freehandRef.current = null;
+      setActiveDrawPoints([]);
+      if (finishedPts.length >= 2) {
+        void saveVectorStroke('FREEHAND', finishedPts, false);
+      }
+      return;
+    }
+
+    if (labelDragRef.current?.active) {
+      const activeLbl = labelDragRef.current;
+      labelDragRef.current = null;
+      if (activeLbl.moved && draggingLabel && draggingLabel.key === activeLbl.key) {
+        justDraggedLabelRef.current = true;
+        setTimeout(() => {
+          justDraggedLabelRef.current = false;
+        }, 60);
+        onUpdateProjectCroquiSettings?.({
+          labelOffsets: {
+            ...(project.croquiSettings?.labelOffsets ?? {}),
+            [activeLbl.key]: {
+              dx: draggingLabel.dx,
+              dy: draggingLabel.dy,
+            },
+          },
+        });
+      }
+      setDraggingLabel(null);
+      return;
+    }
+
     if (poleDragRef.current?.active) {
       const activeDrag = poleDragRef.current;
       poleDragRef.current = null;
@@ -1037,25 +1671,32 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     }
   };
 
+  const isSatView = basemapMode === 'SATELLITE' || basemapMode === 'DUAL_SPLIT';
+  const isLightPaper =
+    basemapMode === 'CAD_CLEAN' || (sunlightMode && !isSatView);
+
   const boardBg =
-    basemapMode === 'SATELLITE'
-      ? '#090D16'
-      : sunlightMode
-        ? '#F8FAFC'
-        : '#0B1120';
-  const gridStroke =
-    basemapMode === 'SATELLITE'
-      ? 'rgba(226, 232, 240, 0.25)'
-      : sunlightMode
-        ? '#CBD5E1'
-        : '#1E293B';
-  const textMain = sunlightMode ? '#0F172A' : '#F8FAFC';
+    basemapMode === 'CAD_CLEAN'
+      ? '#FFFFFF'
+      : isSatView
+        ? '#090D16'
+        : isLightPaper
+          ? '#F8FAFC'
+          : '#0B1120';
+  const gridStroke = isSatView
+    ? 'rgba(226, 232, 240, 0.25)'
+    : isLightPaper
+      ? '#CBD5E1'
+      : '#1E293B';
+  const textMain = isLightPaper ? '#0F172A' : '#F8FAFC';
   const labelBoxBg =
-    basemapMode === 'SATELLITE'
-      ? 'rgba(9, 13, 24, 0.86)'
-      : sunlightMode
-        ? 'rgba(248, 250, 252, 0.92)'
-        : 'rgba(11, 17, 32, 0.9)';
+    basemapMode === 'CAD_CLEAN'
+      ? 'rgba(255, 255, 255, 0.96)'
+      : isSatView
+        ? 'rgba(9, 13, 24, 0.86)'
+        : isLightPaper
+          ? 'rgba(248, 250, 252, 0.92)'
+          : 'rgba(11, 17, 32, 0.9)';
 
   // Compute UTM coordinate grid lines aligned to real meters (every 25m or 50m)
   const gridStepM = proj.scalePxPerM > 3 ? 20 : proj.scalePxPerM > 1.2 ? 40 : 80;
@@ -1087,6 +1728,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               ['MANUAL_CROSSHAIR', Crosshair, 'Mira Satélite'],
               ['ADD_SPAN', Link2, 'Desenhar Vão'],
               ['ADD_FENCE', Minus, 'Cerca FAF/FAL'],
+              ['DRAW_POLYLINE', PenTool, 'Traçar Rua'],
+              ['DRAW_FREEHAND', Sparkles, 'Caneta Livre'],
+              ['DRAW_LINE', Minus, 'Linha'],
+              ['DRAW_POLYGON', Layers, 'Quadra/Lote'],
+              ['ERASE_DRAWING', Eraser, 'Borracha'],
+              ['ADD_SECTION', Scissors, 'Corte Técnico'],
               ['ADD_DIMENSION', Ruler, 'Cotar'],
               ['ADD_TEXT', Type, 'Texto'],
             ] as const
@@ -1097,12 +1744,16 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               onClick={() => {
                 setTool(id);
                 setFirstPoint(null);
+                setActiveDrawPoints([]);
+                setSectionVertices([]);
                 if (id === 'MANUAL_CROSSHAIR') {
-                  if (basemapMode === 'PURE_GRID') setBasemapMode('SATELLITE');
+                  if (basemapMode === 'PURE_GRID' || basemapMode === 'CAD_CLEAN') {
+                    setBasemapMode('SATELLITE');
+                  }
                   setZoom((z) => Math.max(z, 2.5));
                 }
               }}
-              className={`px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 border ${
+              className={`px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 border shrink-0 ${
                 tool === id
                   ? 'bg-amber-500 text-slate-950 border-amber-400'
                   : 'border-slate-700 opacity-80'
@@ -1113,10 +1764,36 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
             </button>
           ))}
 
+          {Object.keys(labelOffsets).length > 0 && (
+            <button
+              type="button"
+              onClick={resetAllLabelOffsets}
+              className="px-2 py-1.5 rounded-lg text-[11px] font-bold border border-amber-500/40 text-amber-300 flex items-center gap-1 shrink-0"
+              title="Restaurar posição automática de todos os rótulos arrastados"
+            >
+              <RefreshCw className="w-3 h-3" />
+              Resetar Rótulos
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setBlocksDrawerOpen((v) => !v)}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border flex items-center gap-1 shrink-0 ${
+              blocksDrawerOpen || tool === 'PLACE_BLOCK'
+                ? 'bg-amber-500 text-slate-950 border-amber-400'
+                : 'border-amber-500/40 text-amber-300'
+            }`}
+            title="Abrir biblioteca interativa de Blocos Técnicos CEMIG"
+          >
+            <PackagePlus className="w-3.5 h-3.5" />
+            <span>Blocos CEMIG ({cemigBlocks.length})</span>
+          </button>
+
           <button
             type="button"
             onClick={handleAutoConnectSequence}
-            className="px-2.5 py-1.5 rounded-lg text-xs font-bold border border-sky-500/40 text-sky-400 flex items-center gap-1"
+            className="px-2.5 py-1.5 rounded-lg text-xs font-bold border border-sky-500/40 text-sky-400 flex items-center gap-1 shrink-0"
           >
             <Sparkles className="w-3.5 h-3.5" />
             Auto-Ligar Rede
@@ -1182,11 +1859,33 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 
           <button
             type="button"
+            onClick={() => setSketchModalOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-300 text-xs font-bold flex items-center gap-1"
+            title="Importar, vincular e sobrepor esboço/croqui feito à mão"
+          >
+            <FileImage className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">
+              Croqui Manual ({manualSketches.length})
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setA4ModalOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-black flex items-center gap-1 shadow"
+            title="Exportar Prancha A1–A4 em 300 DPI com Carimbo CEMIG"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>Prancha A1–A4</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => renderCroquiToPng(true)}
             className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 text-xs font-bold flex items-center gap-1"
           >
             <Camera className="w-3.5 h-3.5" />
-            Capturar p/ Relatório
+            <span className="hidden md:inline">Capturar p/ Relatório</span>
           </button>
         </div>
       </div>
@@ -1205,8 +1904,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
           </span>
           {(
             [
-              ['SATELLITE', Satellite, 'Satélite Real'],
-              ['STREETS_CAD', MapIcon, 'Ruas e Quadras (CAD)'],
+              ['SATELLITE', Satellite, 'Satélite Decalque'],
+              ['DUAL_SPLIT', Columns, 'Prancha Dupla (Sat + CAD)'],
+              ['CAD_CLEAN', FileImage, 'CAD Branco Limpo'],
+              ['STREETS_CAD', MapIcon, 'Ruas e Quadras (OSM)'],
               ['PURE_GRID', Grid, 'Grade Técnica Pura'],
             ] as const
           ).map(([id, Icon, label]) => (
@@ -1230,7 +1931,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         </div>
 
         <div className="flex flex-nowrap sm:flex-wrap items-center gap-3 shrink-0">
-          {basemapMode === 'SATELLITE' && (
+          {isSatView && (
             <div className="flex items-center gap-2 text-[11px]">
               {onUpdateSatelliteProvider && (
                 <div className="flex items-center gap-1">
@@ -1339,14 +2040,33 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
             />
             Malha UTM
           </label>
+
+          {manualSketches.length > 0 && (
+            <label className="text-[11px] flex items-center gap-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showManualSketches}
+                onChange={(e) => setShowManualSketches(e.target.checked)}
+                className="accent-sky-400"
+              />
+              Croqui Manual ({manualSketches.length})
+            </label>
+          )}
         </div>
       </div>
 
-      {/* Contextual sub-bar for span / fence / text / crosshair */}
+      {/* Contextual sub-bar for span / fence / draw / section / block / text / crosshair */}
       {(tool === 'ADD_SPAN' ||
         tool === 'ADD_FENCE' ||
         tool === 'ADD_DIMENSION' ||
         tool === 'ADD_TEXT' ||
+        tool === 'ADD_SECTION' ||
+        tool === 'DRAW_POLYLINE' ||
+        tool === 'DRAW_FREEHAND' ||
+        tool === 'DRAW_LINE' ||
+        tool === 'DRAW_POLYGON' ||
+        tool === 'ERASE_DRAWING' ||
+        tool === 'PLACE_BLOCK' ||
         tool === 'MANUAL_CROSSHAIR') && (
         <div className="px-3 py-1.5 bg-amber-500/10 border-b border-amber-500/30 flex flex-wrap items-center gap-2 text-xs">
           {tool === 'ADD_SPAN' && (
@@ -1408,9 +2128,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
           {tool === 'ADD_FENCE' && (
             <>
               <span className="font-bold text-amber-400">
-                {firstPoint
-                  ? `Cerca de ${firstPoint.code} → Clique no 2º ponto`
-                  : 'Clique em dois pontos para lançar Cerca (FAF / FAL)'}
+                {fenceVertices.length === 0
+                  ? 'Traçar Cerca: clique nos pontos ou atrás da linha de postes'
+                  : `${fenceVertices.length} vértice(s) • Extensão linear: ${fenceDraftTotalLengthM.toFixed(1)} m`}
               </span>
               <select
                 value={fenceTypeDraft}
@@ -1441,6 +2161,25 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                 <option value="IMPLANTAR">Vermelho (Implantar)</option>
                 <option value="RETIRAR">Verde (Retirar)</option>
               </select>
+              {fenceVertices.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setFenceVertices((prev) => prev.slice(0, -1))}
+                  className="px-2 py-1 rounded border border-slate-600 text-[11px] font-bold flex items-center gap-1"
+                >
+                  <Undo2 className="w-3 h-3" />
+                  Desfazer
+                </button>
+              )}
+              {fenceVertices.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => void handleFinishContinuousFence()}
+                  className="px-2.5 py-1 rounded bg-emerald-500 text-slate-950 font-black text-[11px]"
+                >
+                  Finalizar Cerca ({fenceDraftTotalLengthM.toFixed(1)}m)
+                </button>
+              )}
             </>
           )}
           {tool === 'ADD_DIMENSION' && (
@@ -1461,6 +2200,117 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               />
               <span className="opacity-75">Clique na prancha para posicionar</span>
             </>
+          )}
+          {(tool === 'DRAW_POLYLINE' ||
+            tool === 'DRAW_FREEHAND' ||
+            tool === 'DRAW_LINE' ||
+            tool === 'DRAW_POLYGON' ||
+            tool === 'ERASE_DRAWING') && (
+            <div className="w-full flex flex-wrap items-center gap-2">
+              <span className="font-black text-sky-400">
+                {tool === 'ERASE_DRAWING'
+                  ? 'Clique sobre qualquer traço desenhado para apagar'
+                  : tool === 'DRAW_FREEHAND'
+                    ? 'Arraste o dedo/mouse sobre o satélite para desenhar'
+                    : tool === 'DRAW_LINE'
+                      ? activeDrawPoints.length === 0
+                        ? 'Clique no início da linha'
+                        : 'Clique no fim da linha'
+                      : `Vértices: ${activeDrawPoints.length} • Clique para marcar vértices`}
+              </span>
+              {tool !== 'ERASE_DRAWING' && (
+                <>
+                  <select
+                    value={drawLayer}
+                    onChange={(e) => setDrawLayer(e.target.value as VectorDrawingLayer)}
+                    className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs"
+                  >
+                    <option value="MEIO_FIO_RUA">Camada: Vias / Meio-Fio (DXF VIAS_MEIO_FIO)</option>
+                    <option value="EDIFICACAO_LOTE">Camada: Edificação / Lote (DXF EDIFICACAO_LOTE)</option>
+                    <option value="CERCA_DIVISA">Camada: Divisas / Calçada (DXF DIVISAS_DESENHO)</option>
+                    <option value="ANOTACAO">Camada: Anotação Livre</option>
+                  </select>
+                  <select
+                    value={drawWidth}
+                    onChange={(e) => setDrawWidth(Number(e.target.value))}
+                    className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs"
+                  >
+                    <option value={1.5}>Espessura 1.5px</option>
+                    <option value={2.5}>Espessura 2.5px</option>
+                    <option value={4}>Espessura 4px</option>
+                    <option value={6}>Espessura 6px</option>
+                  </select>
+                  <div className="flex items-center gap-1">
+                    {['#F8FAFC', '#FACC15', '#38BDF8', '#F97316', '#0F172A'].map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => setDrawColor(c)}
+                        className={`w-5 h-5 rounded-full border-2 ${
+                          drawColor === c ? 'border-emerald-400 scale-110' : 'border-slate-600'
+                        }`}
+                        style={{ backgroundColor: c }}
+                        title={`Cor ${c}`}
+                      />
+                    ))}
+                  </div>
+                </>
+              )}
+              {(tool === 'DRAW_POLYLINE' || tool === 'DRAW_POLYGON') &&
+                activeDrawPoints.length >= 2 && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const pts = activeDrawPoints;
+                      setActiveDrawPoints([]);
+                      await saveVectorStroke(
+                        tool === 'DRAW_POLYGON' ? 'POLYGON' : 'POLYLINE',
+                        pts,
+                        tool === 'DRAW_POLYGON',
+                      );
+                    }}
+                    className="px-2.5 py-1 rounded bg-emerald-500 text-slate-950 font-black text-[11px]"
+                  >
+                    Concluir {tool === 'DRAW_POLYGON' ? 'Polígono' : 'Rua'} ({activeDrawPoints.length} pts)
+                  </button>
+                )}
+              {vectorDrawings.length > 0 && onDeleteVectorDrawing && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const last = vectorDrawings[vectorDrawings.length - 1];
+                    if (last) void onDeleteVectorDrawing(last.id);
+                  }}
+                  className="px-2 py-1 rounded border border-slate-600 text-[11px] font-bold flex items-center gap-1 ml-auto"
+                >
+                  <Undo2 className="w-3 h-3" />
+                  Desfazer Último ({vectorDrawings.length})
+                </button>
+              )}
+            </div>
+          )}
+          {tool === 'ADD_SECTION' && (
+            <div className="w-full flex flex-wrap items-center gap-2">
+              <span className="font-bold text-purple-300">
+                {sectionVertices.length === 0
+                  ? 'Clique no ponto A da seção transversal / corte técnico'
+                  : 'Clique no ponto B para gerar o Perfil Altimétrico do Corte'}
+              </span>
+              {technicalSections.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1 ml-auto">
+                  {technicalSections.map((sec) => (
+                    <button
+                      key={sec.id}
+                      type="button"
+                      onClick={() => setSelectedSection(sec)}
+                      className="px-2 py-0.5 rounded bg-purple-500/20 border border-purple-500/40 text-purple-200 text-[11px] font-bold"
+                    >
+                      {sec.label} ({sec.lengthM.toFixed(1)}m)
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
           {tool === 'MANUAL_CROSSHAIR' && (
             <div className="w-full flex flex-wrap items-center justify-between gap-2">
@@ -1559,23 +2409,387 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         </div>
       )}
 
+      {/* Collapsible CEMIG Blocks Palette Drawer */}
+      {blocksDrawerOpen && (
+        <div className="shrink-0 border-b border-slate-700 bg-slate-900/95 text-slate-100 p-2.5 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-black text-amber-400 flex items-center gap-1 mr-1">
+                <PackagePlus className="w-4 h-4" />
+                Biblioteca CEMIG:
+              </span>
+              {(
+                [
+                  ['ALL', 'Todos'],
+                  ['POSTES', CEMIG_BLOCK_CATEGORY_LABELS.POSTES],
+                  ['TRAFOS', CEMIG_BLOCK_CATEGORY_LABELS.TRAFOS],
+                  ['PROTECAO', CEMIG_BLOCK_CATEGORY_LABELS.PROTECAO],
+                  ['MANOBRA_IP', CEMIG_BLOCK_CATEGORY_LABELS.MANOBRA_IP],
+                  ['REFERENCIAS', CEMIG_BLOCK_CATEGORY_LABELS.REFERENCIAS],
+                ] as const
+              ).map(([cat, lbl]) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setBlocksCategoryFilter(cat)}
+                  className={`px-2 py-0.5 rounded-lg text-[11px] font-bold border ${
+                    blocksCategoryFilter === cat
+                      ? 'bg-sky-500 text-slate-950 border-sky-400'
+                      : 'border-slate-700 opacity-75'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] font-bold opacity-70">Cor/Status:</span>
+              {(['IMPLANTAR', 'EXISTENTE', 'RETIRAR', 'DESLOCAR'] as PoleStatus[]).map(
+                (st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setPlacingBlockStatus(st)}
+                    style={{
+                      borderColor:
+                        placingBlockStatus === st ? CEMIG_COLORS[st].hex : undefined,
+                      backgroundColor:
+                        placingBlockStatus === st
+                          ? `${CEMIG_COLORS[st].hex}30`
+                          : undefined,
+                    }}
+                    className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                      placingBlockStatus === st ? '' : 'border-slate-700 opacity-70'
+                    }`}
+                  >
+                    {st}
+                  </button>
+                ),
+              )}
+              <button
+                type="button"
+                onClick={() => setBlocksDrawerOpen(false)}
+                className="p-1 rounded border border-slate-700 ml-1"
+                title="Fechar biblioteca"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex gap-2 overflow-x-auto pb-1 havoc-scroll">
+            {CEMIG_BLOCK_CATALOG.filter(
+              (b) =>
+                blocksCategoryFilter === 'ALL' ||
+                b.category === blocksCategoryFilter,
+            ).map((def) => {
+              const active =
+                tool === 'PLACE_BLOCK' && placingBlockKind === def.kind;
+              return (
+                <button
+                  key={def.kind}
+                  type="button"
+                  onClick={() => {
+                    setPlacingBlockKind(def.kind);
+                    setPlacingBlockStatus(def.defaultStatus);
+                    setTool('PLACE_BLOCK');
+                  }}
+                  className={`shrink-0 w-24 rounded-xl border p-1.5 flex flex-col items-center gap-1 transition ${
+                    active
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                      : 'border-slate-700 bg-slate-950/70 hover:border-sky-400'
+                  }`}
+                >
+                  <svg viewBox="-26 -24 52 46" className="w-12 h-10 overflow-visible">
+                    <CemigBlockSymbol
+                      kind={def.kind}
+                      status={active ? placingBlockStatus : def.defaultStatus}
+                      kva={def.defaultKva}
+                      powerW={def.defaultPowerW}
+                      scale={0.9}
+                    />
+                  </svg>
+                  <span className="text-[10px] font-bold text-center leading-tight line-clamp-1">
+                    {def.shortLabel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {tool === 'PLACE_BLOCK' && (
+            <div className="flex items-center justify-between text-[11px] bg-amber-500/15 border border-amber-500/40 rounded-lg px-2.5 py-1">
+              <span className="font-bold text-amber-300">
+                Modo Carimbo Ativo: {findCemigBlockDefinition(placingBlockKind).name} ({placingBlockStatus}) — Toque na prancha para inserir
+              </span>
+              <button
+                type="button"
+                onClick={() => setTool('SELECT')}
+                className="px-2 py-0.5 rounded bg-slate-800 border border-slate-600 font-bold text-slate-200"
+              >
+                Concluir (Mover/Girar)
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Selected Block Direct Manipulation Bar (Move / Rotate / Scale / Duplicate / Delete) */}
+      {selectedBlock &&
+        (() => {
+          const isManual = selectedBlock.type === 'MANUAL';
+          const manualBlk = isManual
+            ? cemigBlocks.find((b) => b.id === selectedBlock.id)
+            : undefined;
+          const polePt = !isManual
+            ? points.find((p) => p.id === selectedBlock.id)
+            : undefined;
+          if (!manualBlk && !polePt) return null;
+
+          const curDeg =
+            rotatingPreviewDeg &&
+            rotatingPreviewDeg.type === selectedBlock.type &&
+            rotatingPreviewDeg.id === selectedBlock.id
+              ? rotatingPreviewDeg.deg
+              : isManual
+                ? manualBlk!.rotationDeg
+                : polePt!.blockRotationDeg ?? 0;
+          const curScale = isManual
+            ? manualBlk!.scale
+            : polePt!.blockScale ?? 1;
+
+          const applyDeg = (nextDeg: number) => {
+            const norm = ((Math.round(nextDeg) % 360) + 360) % 360;
+            if (isManual && manualBlk && onUpdateCemigBlock) {
+              void onUpdateCemigBlock({
+                ...manualBlk,
+                rotationDeg: norm,
+                updatedAt: new Date().toISOString(),
+              });
+            } else if (polePt && onUpdatePointBlockTransform) {
+              void onUpdatePointBlockTransform(polePt.id, {
+                blockRotationDeg: norm,
+              });
+            }
+          };
+
+          const applyScale = (nextScale: number) => {
+            const clamped = Math.max(0.6, Math.min(2.2, Number(nextScale.toFixed(2))));
+            if (isManual && manualBlk && onUpdateCemigBlock) {
+              void onUpdateCemigBlock({
+                ...manualBlk,
+                scale: clamped,
+                updatedAt: new Date().toISOString(),
+              });
+            } else if (polePt && onUpdatePointBlockTransform) {
+              void onUpdatePointBlockTransform(polePt.id, {
+                blockScale: clamped,
+              });
+            }
+          };
+
+          return (
+            <div className="shrink-0 border-b border-amber-500/40 bg-slate-900 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-100">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-black text-amber-400 flex items-center gap-1">
+                  <RotateCw className="w-3.5 h-3.5" />
+                  {isManual
+                    ? findCemigBlockDefinition(manualBlk!.kind).shortLabel
+                    : `Poste ${polePt!.code}`}
+                </span>
+                <span className="font-mono text-[11px] bg-slate-800 px-1.5 py-0.5 rounded">
+                  {curDeg}° • {Math.round(curScale * 100)}%
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={359}
+                  value={curDeg}
+                  onChange={(e) => applyDeg(Number(e.target.value))}
+                  className="w-24 accent-amber-500"
+                  title="Ângulo de rotação em graus"
+                />
+                <div className="flex items-center gap-1">
+                  {([-90, -45, -15, 15, 45, 90] as const).map((delta) => (
+                    <button
+                      key={delta}
+                      type="button"
+                      onClick={() => applyDeg(curDeg + delta)}
+                      className="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-950 font-mono text-[10px] hover:border-amber-400"
+                    >
+                      {delta > 0 ? `+${delta}°` : `${delta}°`}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => applyDeg(0)}
+                    className="px-1.5 py-0.5 rounded border border-slate-700 font-mono text-[10px]"
+                  >
+                    0°
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1 border-l border-slate-700 pl-2">
+                  <button
+                    type="button"
+                    onClick={() => applyScale(curScale - 0.15)}
+                    className="px-1.5 py-0.5 rounded border border-slate-700 font-bold text-[11px]"
+                    title="Reduzir bloco"
+                  >
+                    A-
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyScale(1)}
+                    className="px-1.5 py-0.5 rounded border border-slate-700 font-mono text-[10px]"
+                  >
+                    1:1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyScale(curScale + 0.15)}
+                    className="px-1.5 py-0.5 rounded border border-slate-700 font-bold text-[11px]"
+                    title="Ampliar bloco"
+                  >
+                    A+
+                  </button>
+                </div>
+
+                {isManual && manualBlk && onUpdateCemigBlock && (
+                  <div className="flex items-center gap-1 border-l border-slate-700 pl-2">
+                    <input
+                      type="text"
+                      value={manualBlk.label ?? ''}
+                      onChange={(e) =>
+                        void onUpdateCemigBlock({
+                          ...manualBlk,
+                          label: e.target.value,
+                          updatedAt: new Date().toISOString(),
+                        })
+                      }
+                      placeholder="Etiqueta..."
+                      className="w-24 rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[11px]"
+                    />
+                    <select
+                      value={manualBlk.status}
+                      onChange={(e) =>
+                        void onUpdateCemigBlock({
+                          ...manualBlk,
+                          status: e.target.value as PoleStatus,
+                          updatedAt: new Date().toISOString(),
+                        })
+                      }
+                      className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[10px] font-bold"
+                    >
+                      <option value="IMPLANTAR">IMPLANTAR</option>
+                      <option value="EXISTENTE">EXISTENTE</option>
+                      <option value="RETIRAR">RETIRAR</option>
+                      <option value="DESLOCAR">DESLOCAR</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {!isManual && polePt && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectPoint(polePt)}
+                    className="px-2.5 py-1 rounded-lg bg-sky-500 text-slate-950 font-black text-[11px]"
+                  >
+                    Editar Ficha do Poste
+                  </button>
+                )}
+                {isManual && manualBlk && onAddCemigBlock && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const now = new Date().toISOString();
+                      const nextE = manualBlk.easting + 4;
+                      const nextN = manualBlk.northing - 4;
+                      const ll = utmToLatLng(
+                        nextE,
+                        nextN,
+                        project.utmZone,
+                        project.utmHemisphere,
+                      );
+                      void onAddCemigBlock({
+                        ...manualBlk,
+                        id: `cblk-${Date.now()}`,
+                        easting: Number(nextE.toFixed(3)),
+                        northing: Number(nextN.toFixed(3)),
+                        lat: Number(ll.lat.toFixed(7)),
+                        lng: Number(ll.lng.toFixed(7)),
+                        createdAt: now,
+                        updatedAt: now,
+                      });
+                    }}
+                    className="px-2 py-1 rounded-lg border border-sky-500/40 text-sky-300 font-bold flex items-center gap-1"
+                  >
+                    <Copy className="w-3 h-3" />
+                    Duplicar
+                  </button>
+                )}
+                {isManual && manualBlk && onDeleteCemigBlock && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onDeleteCemigBlock(manualBlk.id);
+                      setSelectedBlock(null);
+                    }}
+                    className="px-2 py-1 rounded-lg border border-rose-500/40 text-rose-400 font-bold flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    Excluir
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedBlock(null)}
+                  className="p-1 rounded border border-slate-700"
+                  title="Desselecionar"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
       {/* Interactive Georeferenced SVG Croqui Sheet */}
-      <div className="flex-1 overflow-hidden p-2 flex items-center justify-center bg-slate-950">
-        <svg
-          ref={svgRef}
-          viewBox={`0 0 ${W} ${H}`}
-          onClick={handleSvgBackgroundClick}
-          onDoubleClick={handleSvgDoubleClick}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerLeave={handlePointerUp}
-          onWheel={handleWheel}
-          className={`w-full h-full max-w-[1160px] rounded-xl border border-slate-700 shadow-2xl select-none touch-none ${
-            tool === 'SELECT' ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'
+      <div
+        className={`flex-1 overflow-auto p-2 bg-slate-950 ${
+          basemapMode === 'DUAL_SPLIT'
+            ? 'grid grid-cols-1 lg:grid-cols-2 gap-2 items-stretch'
+            : 'flex items-center justify-center overflow-hidden'
+        }`}
+      >
+        <div
+          className={`flex flex-col ${
+            basemapMode === 'DUAL_SPLIT' ? 'min-h-[320px]' : 'w-full h-full items-center justify-center'
           }`}
-          style={{ background: boardBg }}
         >
+          {basemapMode === 'DUAL_SPLIT' && (
+            <div className="text-[10px] font-black uppercase tracking-wider text-sky-300 mb-1 flex items-center justify-between px-1">
+              <span>1. Base Satélite (Decalque Vetorial)</span>
+              <span className="opacity-75">Desenhe ruas/lotes aqui →</span>
+            </div>
+          )}
+          <svg
+            ref={svgRef}
+            viewBox={`0 0 ${W} ${H}`}
+            onClick={handleSvgBackgroundClick}
+            onDoubleClick={handleSvgDoubleClick}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerLeave={handlePointerUp}
+            onWheel={handleWheel}
+            className={`w-full h-full max-w-[1160px] rounded-xl border border-slate-700 shadow-2xl select-none touch-none ${
+              tool === 'SELECT' ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'
+            }`}
+            style={{ background: boardBg }}
+          >
           <defs>
             <clipPath id="croqui-draw-area">
               <rect x={0} y={0} width={DRAW_W} height={H} />
@@ -1584,7 +2798,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 
           <g clipPath="url(#croqui-draw-area)">
             {/* MODE 1: SATELLITE IMAGERY (1:1 Web Mercator Aligned) */}
-            {basemapMode === 'SATELLITE' &&
+            {isSatView &&
               satTiles.map((tile) => {
                 const nw = proj.mercToSvg(tile.nwMx, tile.nwMy);
                 const se = proj.mercToSvg(tile.seMx, tile.seMy);
@@ -1772,6 +2986,150 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               </g>
             )}
 
+            {/* User-Drawn Vector Strokes (Streets, Curbs, Lots, Dividers) */}
+            {vectorDrawings.map((stroke) => {
+              if (stroke.points.length < 2) return null;
+              const ptsSvg = stroke.points.map((p) => proj.toSvg(p.easting, p.northing));
+              const d = ptsSvg
+                .map((s, idx) => `${idx === 0 ? 'M' : 'L'} ${s.x.toFixed(1)} ${s.y.toFixed(1)}`)
+                .join(' ');
+              const pathD = stroke.closed ? `${d} Z` : d;
+              const col = mapStrokeColorForBg(stroke.colorHex, isLightPaper);
+              return (
+                <g
+                  key={stroke.id}
+                  onClick={(ev) => {
+                    if (tool === 'ERASE_DRAWING' && onDeleteVectorDrawing) {
+                      ev.stopPropagation();
+                      void onDeleteVectorDrawing(stroke.id);
+                    }
+                  }}
+                  className={tool === 'ERASE_DRAWING' ? 'cursor-pointer' : undefined}
+                >
+                  {tool === 'ERASE_DRAWING' && (
+                    <path
+                      d={pathD}
+                      fill="none"
+                      stroke="transparent"
+                      strokeWidth={Math.max(14, stroke.strokeWidth + 8)}
+                    />
+                  )}
+                  <path
+                    d={pathD}
+                    fill={stroke.closed ? `${col}18` : 'none'}
+                    stroke={col}
+                    strokeWidth={stroke.strokeWidth}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeDasharray={stroke.layer === 'CERCA_DIVISA' ? '6 4' : undefined}
+                  />
+                </g>
+              );
+            })}
+
+            {/* Live Active Vector Drawing Draft */}
+            {activeDrawPoints.length > 0 && (
+              <g data-havoc-ui-only="true" pointerEvents="none">
+                {activeDrawPoints.length >= 2 && (
+                  <path
+                    d={activeDrawPoints
+                      .map((p, idx) => {
+                        const s = proj.toSvg(p.easting, p.northing);
+                        return `${idx === 0 ? 'M' : 'L'} ${s.x.toFixed(1)} ${s.y.toFixed(1)}`;
+                      })
+                      .join(' ')}
+                    fill={tool === 'DRAW_POLYGON' ? `${drawColor}22` : 'none'}
+                    stroke={mapStrokeColorForBg(drawColor, isLightPaper)}
+                    strokeWidth={drawWidth}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeDasharray="4 3"
+                  />
+                )}
+                {activeDrawPoints.map((p, idx) => {
+                  const s = proj.toSvg(p.easting, p.northing);
+                  return (
+                    <circle
+                      key={`dp-${idx}`}
+                      cx={s.x}
+                      cy={s.y}
+                      r={3.5}
+                      fill="#38BDF8"
+                      stroke="#0F172A"
+                      strokeWidth={1}
+                    />
+                  );
+                })}
+              </g>
+            )}
+
+            {/* Saved Technical Cross-Section Cut Lines */}
+            {technicalSections.map((sec) => {
+              const s1 = proj.toSvg(sec.startEasting, sec.startNorthing);
+              const s2 = proj.toSvg(sec.endEasting, sec.endNorthing);
+              const mx = (s1.x + s2.x) / 2;
+              const my = (s1.y + s2.y) / 2;
+              const letter = sec.label.replace('Corte ', '');
+              return (
+                <g
+                  key={sec.id}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    setSelectedSection(sec);
+                  }}
+                  className="cursor-pointer"
+                >
+                  <line
+                    x1={s1.x}
+                    y1={s1.y}
+                    x2={s2.x}
+                    y2={s2.y}
+                    stroke="#A855F7"
+                    strokeWidth={2}
+                    strokeDasharray="7 3 2 3"
+                  />
+                  <circle cx={s1.x} cy={s1.y} r={5} fill="#A855F7" stroke="#FFF" strokeWidth={1.2} />
+                  <circle cx={s2.x} cy={s2.y} r={5} fill="#A855F7" stroke="#FFF" strokeWidth={1.2} />
+                  <rect
+                    x={mx - 34}
+                    y={my - 9}
+                    width={68}
+                    height={15}
+                    rx={3}
+                    fill={labelBoxBg}
+                    stroke="#A855F7"
+                    strokeWidth={0.9}
+                  />
+                  <text
+                    x={mx}
+                    y={my + 1.5}
+                    textAnchor="middle"
+                    fontSize={8}
+                    fontWeight="900"
+                    fill="#C084FC"
+                  >
+                    {letter} ({sec.lengthM.toFixed(0)}m)
+                  </text>
+                </g>
+              );
+            })}
+
+            {sectionVertices.map((sv, idx) => {
+              const s = proj.toSvg(sv.easting, sv.northing);
+              return (
+                <circle
+                  key={`sv-${idx}`}
+                  data-havoc-ui-only="true"
+                  cx={s.x}
+                  cy={s.y}
+                  r={6}
+                  fill="#A855F7"
+                  stroke="#FFFFFF"
+                  strokeWidth={1.5}
+                />
+              );
+            })}
+
             {/* Network Spans + Anti-Overlap Cable Labels (Clickable to Edit) */}
             {spans.map((sp) => {
               const a = pointMap.get(sp.fromPointId);
@@ -1796,12 +3154,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               const layout = labelLayouts.spanLayouts.get(sp.id);
               const isMovingSpan =
                 draggingPolePos?.id === a.id || draggingPolePos?.id === b.id;
-              const lx = isMovingSpan
-                ? (p1.x + p2.x) / 2
-                : layout?.x ?? (p1.x + p2.x) / 2;
-              const ly = isMovingSpan
-                ? (p1.y + p2.y) / 2
-                : layout?.y ?? (p1.y + p2.y) / 2;
+              const spanDragOff = getEffectiveLabelOffset(`span:${sp.id}`);
+              const lx =
+                (isMovingSpan
+                  ? (p1.x + p2.x) / 2
+                  : layout?.x ?? (p1.x + p2.x) / 2) + spanDragOff.dx;
+              const ly =
+                (isMovingSpan
+                  ? (p1.y + p2.y) / 2
+                  : layout?.y ?? (p1.y + p2.y) / 2) + spanDragOff.dy;
               const angle = layout?.angleDeg ?? 0;
               const liveLengthM = isMovingSpan
                 ? Number(utmDistanceM(effA, effB).toFixed(2))
@@ -1850,7 +3211,29 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     strokeWidth={3.5}
                     strokeDasharray={sp.status === 'RETIRAR' ? '7 5' : undefined}
                   />
-                  <g transform={`translate(${lx},${ly}) rotate(${angle})`}>
+                  <g
+                    transform={`translate(${lx},${ly}) rotate(${angle})`}
+                    onPointerDown={(ev) => {
+                      if (tool !== 'SELECT' || !onUpdateProjectCroquiSettings) return;
+                      ev.stopPropagation();
+                      const key = `span:${sp.id}`;
+                      const cur = labelOffsets[key] ?? { dx: 0, dy: 0 };
+                      labelDragRef.current = {
+                        active: true,
+                        key,
+                        startX: ev.clientX,
+                        startY: ev.clientY,
+                        origDx: cur.dx,
+                        origDy: cur.dy,
+                        moved: false,
+                      };
+                    }}
+                    className={
+                      tool === 'SELECT' && onUpdateProjectCroquiSettings
+                        ? 'cursor-grab active:cursor-grabbing'
+                        : 'cursor-pointer'
+                    }
+                  >
                     <rect
                       x={-boxW / 2}
                       y={-8}
@@ -1876,8 +3259,60 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               );
             })}
 
-            {/* CEMIG Fences (FAF / FAL) between surveyed points */}
+            {/* Calibrated Hand-Drawn Manual Sketch Overlay Layer */}
+            {showManualSketches &&
+              manualSketches
+                .filter((sk) => sk.overlayEnabled && sk.dataUrl)
+                .map((sk) => {
+                  const center = proj.toSvg(sk.anchorEasting, sk.anchorNorthing);
+                  const wPx = Math.max(40, sk.widthM * proj.scalePxPerM);
+                  const hPx = Math.max(30, sk.heightM * proj.scalePxPerM);
+                  return (
+                    <g
+                      key={sk.id}
+                      transform={`translate(${center.x},${center.y}) rotate(${sk.rotationDeg})`}
+                      opacity={sk.opacity}
+                    >
+                      <image
+                        href={sk.dataUrl}
+                        x={-wPx / 2}
+                        y={-hPx / 2}
+                        width={wPx}
+                        height={hPx}
+                        preserveAspectRatio="xMidYMid meet"
+                      />
+                    </g>
+                  );
+                })}
+
+            {/* CEMIG Fences (FAF / FAL) — point-to-point AND continuous multi-vertex */}
             {fences.map((fn) => {
+              if (fn.vertices && fn.vertices.length >= 2) {
+                const segs = fn.vertices.slice(0, -1).map((v1, idx) => {
+                  const v2 = fn.vertices![idx + 1];
+                  const p1 = proj.toSvg(v1.easting, v1.northing);
+                  const p2 = proj.toSvg(v2.easting, v2.northing);
+                  return (
+                    <FenceSegmentSvg
+                      key={`${fn.id}-seg-${idx}`}
+                      x1={p1.x}
+                      y1={p1.y}
+                      x2={p2.x}
+                      y2={p2.y}
+                      fenceType={fn.fenceType}
+                      wireCount={fn.wireCount}
+                      status={fn.status}
+                      labelBoxBg={labelBoxBg}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        setEditingFence(fn);
+                      }}
+                    />
+                  );
+                });
+                return <g key={fn.id}>{segs}</g>;
+              }
+
               const a = pointMap.get(fn.fromPointId);
               const b = pointMap.get(fn.toPointId);
               if (!a || !b) return null;
@@ -1909,6 +3344,40 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                 />
               );
             })}
+
+            {/* Live Continuous Fence Drawing Preview */}
+            {tool === 'ADD_FENCE' && fenceVertices.length > 0 && (
+              <g data-havoc-ui-only="true">
+                {fenceVertices.length >= 2 && (
+                  <polyline
+                    points={fenceVertices
+                      .map((v) => {
+                        const s = proj.toSvg(v.easting, v.northing);
+                        return `${s.x.toFixed(1)},${s.y.toFixed(1)}`;
+                      })
+                      .join(' ')}
+                    fill="none"
+                    stroke="#F59E0B"
+                    strokeWidth={2.5}
+                    strokeDasharray="6 4"
+                  />
+                )}
+                {fenceVertices.map((v, idx) => {
+                  const s = proj.toSvg(v.easting, v.northing);
+                  return (
+                    <circle
+                      key={`fv-${idx}`}
+                      cx={s.x}
+                      cy={s.y}
+                      r={4.5}
+                      fill="#F59E0B"
+                      stroke="#090D16"
+                      strokeWidth={1.5}
+                    />
+                  );
+                })}
+              </g>
+            )}
 
             {/* Croqui Annotations */}
             {annotations.map((ann) => {
@@ -1983,8 +3452,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               const color = resolvePoleSymbolColor(symKind);
               const isSelected = firstPoint?.id === pt.id;
               const layout = labelLayouts.poleLayouts.get(pt.id);
-              const lx = layout?.dx ?? 13;
-              const ly = layout?.dy ?? -12;
+              const poleDragOff = getEffectiveLabelOffset(`pole:${pt.id}`);
+              const lx = (layout?.dx ?? 13) + poleDragOff.dx;
+              const ly = (layout?.dy ?? -12) + poleDragOff.dy;
+              const hasCustomOffset = poleDragOff.dx !== 0 || poleDragOff.dy !== 0;
 
               return (
                 <g
@@ -2005,23 +3476,75 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   }}
                   onClick={(ev) => {
                     ev.stopPropagation();
-                    if (justDraggedPoleRef.current) return;
+                    if (justDraggedPoleRef.current || justManipulatedBlockRef.current) return;
                     handlePoleClick(pt);
+                  }}
+                  onDoubleClick={(ev) => {
+                    ev.stopPropagation();
+                    onSelectPoint(pt);
                   }}
                   className={tool === 'SELECT' && onMovePoint ? 'cursor-move' : 'cursor-pointer'}
                 >
-                  {(isSelected || isDraggingThis) && (
+                  {(isSelected ||
+                    isDraggingThis ||
+                    (selectedBlock?.type === 'POLE' && selectedBlock.id === pt.id)) && (
                     <circle
-                      r={16}
+                      r={18}
                       fill="none"
                       stroke={isDraggingThis ? '#FACC15' : '#F59E0B'}
-                      strokeWidth={2.5}
-                      strokeDasharray={isDraggingThis ? '3 2' : undefined}
+                      strokeWidth={2.3}
+                      strokeDasharray={isDraggingThis ? '3 2' : '4 2'}
                     />
                   )}
 
-                  {/* Leader line if label was offset away to avoid collision */}
-                  {layout?.needsLeader && (
+                  {/* Interactive Rotation Knob Handle when this Pole block is selected */}
+                  {selectedBlock?.type === 'POLE' &&
+                    selectedBlock.id === pt.id &&
+                    (() => {
+                      const deg =
+                        rotatingPreviewDeg?.type === 'POLE' &&
+                        rotatingPreviewDeg.id === pt.id
+                          ? rotatingPreviewDeg.deg
+                          : pt.blockRotationDeg ?? 0;
+                      const rad = ((deg - 90) * Math.PI) / 180;
+                      const hx = Math.cos(rad) * 28;
+                      const hy = Math.sin(rad) * 28;
+                      return (
+                        <g data-havoc-ui-only="true">
+                          <line
+                            x1={0}
+                            y1={0}
+                            x2={hx}
+                            y2={hy}
+                            stroke="#FACC15"
+                            strokeWidth={1.3}
+                            strokeDasharray="2 2"
+                          />
+                          <circle
+                            cx={hx}
+                            cy={hy}
+                            r={6}
+                            fill="#F59E0B"
+                            stroke="#0F172A"
+                            strokeWidth={1.5}
+                            className="cursor-grab active:cursor-grabbing"
+                            onPointerDown={(ev) => {
+                              ev.stopPropagation();
+                              blockRotateRef.current = {
+                                active: true,
+                                targetType: 'POLE',
+                                targetId: pt.id,
+                                centerX: x,
+                                centerY: y,
+                              };
+                            }}
+                          />
+                        </g>
+                      );
+                    })()}
+
+                  {/* Leader line if label was offset away to avoid collision or dragged */}
+                  {(layout?.needsLeader || hasCustomOffset) && (
                     <line
                       x1={0}
                       y1={0}
@@ -2034,65 +3557,47 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     />
                   )}
 
-                  {/* Luminaire Arm Indicator (ND 4.5) */}
-                  {pt.luminaireType && (
-                    <g>
-                      <line
-                        x1={0}
-                        y1={0}
-                        x2={14}
-                        y2={-12}
-                        stroke={color}
-                        strokeWidth={1.8}
-                      />
-                      <circle cx={15} cy={-13} r={2.8} fill="#FACC15" />
-                    </g>
-                  )}
-
-                  {/* Exact Vector Pole Symbol (Madeira / DT / Circular / Remover / Novo) */}
+                  {/* Exact Vector Pole Symbol (Madeira / DT / Circular / Remover / Novo / Deslocar) */}
                   <CroquiSymbol kind={symKind} />
 
-                  {/* Estai Vector Block (Âncora/Solo vs Subsolo/Passeio) */}
-                  {(() => {
-                    const gwType = resolvePointGuyWireType(pt);
-                    if (!gwType) return null;
-                    return (
-                      <g transform="translate(0, 0)">
-                        <GuyWireSymbol
-                          type={gwType}
-                          color={resolveCadStatusColor(pt.status)}
-                          angleDeg={pt.guyWireAzimuthDeg ?? 45}
-                          scale={0.85}
-                        />
-                      </g>
-                    );
-                  })()}
+                  {/* Automatic Composite CEMIG Equipment Block (Trafo, PR-MT/BT, Terra, Chaves, Religador, BIT, Secc.BT, Estai, LED IP) */}
+                  <CompositePoleAttachments
+                    pt={
+                      rotatingPreviewDeg?.type === 'POLE' &&
+                      rotatingPreviewDeg.id === pt.id
+                        ? { ...pt, blockRotationDeg: rotatingPreviewDeg.deg }
+                        : pt
+                    }
+                    color={color}
+                  />
 
-                  {/* Transformer Vector Block (▼ + kVA + Para-raios) */}
-                  {pt.transformerKva && (
-                    <g transform="translate(-14, 10)">
-                      <TransformerSymbol
-                        kva={pt.transformerKva}
-                        color={resolveCadStatusColor(pt.status)}
-                        hasSurgeArrester={pt.hasSurgeArrester !== false}
-                        scale={0.88}
-                      />
-                    </g>
-                  )}
-
-                  {/* Switch Vector Block (Chave Faca / Fusível / Câmara de Extinção + '+') */}
-                  {pt.switchType && (
-                    <g transform="translate(9, -12)">
-                      <SwitchSymbol
-                        type={pt.switchType}
-                        color={resolveCadStatusColor(pt.status)}
-                        scale={0.82}
-                      />
-                    </g>
-                  )}
-
-                  {/* Offset Callout Box */}
-                  <g transform={`translate(${lx},${ly})`}>
+                  {/* Offset Callout Box (Draggable) */}
+                  <g
+                    transform={`translate(${lx},${ly})`}
+                    onPointerDown={(ev) => {
+                      if (tool !== 'SELECT' || !onUpdateProjectCroquiSettings) return;
+                      ev.stopPropagation();
+                      const key = `pole:${pt.id}`;
+                      const cur = labelOffsets[key] ?? { dx: 0, dy: 0 };
+                      labelDragRef.current = {
+                        active: true,
+                        key,
+                        startX: ev.clientX,
+                        startY: ev.clientY,
+                        origDx: cur.dx,
+                        origDy: cur.dy,
+                        moved: false,
+                      };
+                    }}
+                    onClick={(ev) => {
+                      if (justDraggedLabelRef.current) ev.stopPropagation();
+                    }}
+                    className={
+                      tool === 'SELECT' && onUpdateProjectCroquiSettings
+                        ? 'cursor-grab active:cursor-grabbing'
+                        : undefined
+                    }
+                  >
                     <rect
                       x={0}
                       y={0}
@@ -2240,6 +3745,110 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   </g>
                 );
               })}
+
+            {/* Stamped Manual CEMIG Library Blocks (Movable / Rotatable / Scalable) */}
+            {cemigBlocks.map((blk) => {
+              const isDraggingThis = draggingBlockPos?.id === blk.id;
+              const effE = isDraggingThis ? draggingBlockPos.easting : blk.easting;
+              const effN = isDraggingThis ? draggingBlockPos.northing : blk.northing;
+              const { x, y } = proj.toSvg(effE, effN);
+              const effRot =
+                rotatingPreviewDeg?.type === 'MANUAL' &&
+                rotatingPreviewDeg.id === blk.id
+                  ? rotatingPreviewDeg.deg
+                  : blk.rotationDeg;
+              const isBlkSel =
+                selectedBlock?.type === 'MANUAL' && selectedBlock.id === blk.id;
+              const rad = ((effRot - 90) * Math.PI) / 180;
+              const handleR = Math.max(24, 24 * blk.scale);
+              const hx = Math.cos(rad) * handleR;
+              const hy = Math.sin(rad) * handleR;
+
+              return (
+                <g
+                  key={blk.id}
+                  transform={`translate(${x}, ${y})`}
+                  onPointerDown={(ev) => {
+                    if (tool !== 'SELECT') return;
+                    ev.stopPropagation();
+                    blockDragRef.current = {
+                      active: true,
+                      blockId: blk.id,
+                      startX: ev.clientX,
+                      startY: ev.clientY,
+                      origEasting: blk.easting,
+                      origNorthing: blk.northing,
+                      moved: false,
+                    };
+                  }}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    if (justManipulatedBlockRef.current) return;
+                    if (tool === 'ERASE_DRAWING' && onDeleteCemigBlock) {
+                      void onDeleteCemigBlock(blk.id);
+                      return;
+                    }
+                    setTool('SELECT');
+                    setSelectedBlock({ type: 'MANUAL', id: blk.id });
+                  }}
+                  className="cursor-move"
+                >
+                  <circle r={Math.max(14, 14 * blk.scale)} fill="transparent" />
+                  <g transform={`rotate(${effRot})`}>
+                    <CemigBlockSymbol
+                      kind={blk.kind}
+                      status={blk.status}
+                      label={blk.label}
+                      kva={blk.kva}
+                      powerW={blk.powerW}
+                      scale={blk.scale}
+                    />
+                  </g>
+                  {isBlkSel && (
+                    <g data-havoc-ui-only="true">
+                      <rect
+                        x={-18 * blk.scale}
+                        y={-18 * blk.scale}
+                        width={36 * blk.scale}
+                        height={36 * blk.scale}
+                        rx={6}
+                        fill="none"
+                        stroke="#FACC15"
+                        strokeWidth={1.6}
+                        strokeDasharray="4 2"
+                      />
+                      <line
+                        x1={0}
+                        y1={0}
+                        x2={hx}
+                        y2={hy}
+                        stroke="#FACC15"
+                        strokeWidth={1.3}
+                      />
+                      <circle
+                        cx={hx}
+                        cy={hy}
+                        r={6}
+                        fill="#F59E0B"
+                        stroke="#0F172A"
+                        strokeWidth={1.5}
+                        className="cursor-grab active:cursor-grabbing"
+                        onPointerDown={(ev) => {
+                          ev.stopPropagation();
+                          blockRotateRef.current = {
+                            active: true,
+                            targetType: 'MANUAL',
+                            targetId: blk.id,
+                            centerX: x,
+                            centerY: y,
+                          };
+                        }}
+                      />
+                    </g>
+                  )}
+                </g>
+              );
+            })}
 
             {/* Building Clearance Footprints (Afastamento Predial CEMIG) */}
             {showClearances &&
@@ -2393,7 +4002,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                 textAnchor="middle"
                 fontSize={10}
                 fontWeight="900"
-                fill={basemapMode === 'SATELLITE' ? '#F8FAFC' : textMain}
+                fill={isSatView ? '#F8FAFC' : textMain}
               >
                 N
               </text>
@@ -2407,7 +4016,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               y={0}
               width={LEGEND_W}
               height={H}
-              fill={sunlightMode ? '#E2E8F0' : '#0F172A'}
+              fill={isLightPaper ? '#F1F5F9' : '#0F172A'}
               stroke="#334155"
               strokeWidth={1.5}
             />
@@ -2427,13 +4036,17 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               SIRGAS 2000 UTM {project.utmZone}
               {project.utmHemisphere}
             </text>
-            <text x={12} y={66} fontSize={8} fill="#38BDF8">
+            <text x={12} y={66} fontSize={8} fill="#0284C7">
               Fundo:{' '}
               {basemapMode === 'SATELLITE'
-                ? 'Satélite Esri'
-                : basemapMode === 'STREETS_CAD'
-                  ? 'Ruas / Quadras CAD'
-                  : 'Grade Técnica'}
+                ? 'Satélite Decalque'
+                : basemapMode === 'DUAL_SPLIT'
+                  ? 'Prancha Dupla (Sat+CAD)'
+                  : basemapMode === 'CAD_CLEAN'
+                    ? 'CAD Branco Limpo'
+                    : basemapMode === 'STREETS_CAD'
+                      ? 'Ruas / Quadras OSM'
+                      : 'Grade Técnica'}
             </text>
 
             <line x1={10} y1={76} x2={180} y2={76} stroke="#334155" />
@@ -2442,19 +4055,24 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               CONVENÇÃO DE CORES
             </text>
 
-            <circle cx={20} cy={114} r={6} fill="#EF4444" />
-            <text x={34} y={118} fontSize={9.5} fontWeight="bold" fill="#EF4444">
+            <circle cx={20} cy={110} r={5.5} fill="#EF4444" />
+            <text x={34} y={114} fontSize={9.2} fontWeight="bold" fill="#EF4444">
               VERMELHO: Implantar ({counts.IMPLANTAR})
             </text>
 
-            <circle cx={20} cy={136} r={6} fill="#2563EB" />
-            <text x={34} y={140} fontSize={9.5} fontWeight="bold" fill="#3B82F6">
+            <circle cx={20} cy={127} r={5.5} fill="#2563EB" />
+            <text x={34} y={131} fontSize={9.2} fontWeight="bold" fill="#3B82F6">
               AZUL: Existente ({counts.EXISTENTE})
             </text>
 
-            <circle cx={20} cy={158} r={6} fill="#16A34A" />
-            <text x={34} y={162} fontSize={9.5} fontWeight="bold" fill="#22C55E">
+            <circle cx={20} cy={144} r={5.5} fill="#16A34A" />
+            <text x={34} y={148} fontSize={9.2} fontWeight="bold" fill="#22C55E">
               VERDE: Retirar ({counts.RETIRAR})
+            </text>
+
+            <circle cx={20} cy={161} r={5.5} fill="#F59E0B" />
+            <text x={34} y={165} fontSize={9.2} fontWeight="bold" fill="#F59E0B">
+              LARANJA: Deslocar ({counts.DESLOCAR})
             </text>
 
             <line x1={10} y1={178} x2={180} y2={178} stroke="#334155" />
@@ -2598,6 +4216,219 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
             )}
           </g>
         </svg>
+        </div>
+
+        {/* Synchronized Clean White CAD Board Mirror (Prancha Dupla) */}
+        {basemapMode === 'DUAL_SPLIT' && (
+          <div className="flex flex-col min-h-[320px]">
+            <div className="text-[10px] font-black uppercase tracking-wider text-emerald-300 mb-1 flex items-center justify-between px-1">
+              <span>2. Espelho Croqui CAD Limpo (Fundo Branco)</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setBasemapMode('CAD_CLEAN');
+                  onUpdateProjectCroquiSettings?.({ basemapMode: 'CAD_CLEAN' });
+                }}
+                className="px-2 py-0.5 rounded bg-emerald-500 text-slate-950 font-black normal-case"
+              >
+                Exportar em Modo CAD Limpo
+              </button>
+            </div>
+            <svg
+              viewBox={`0 0 ${W} ${H}`}
+              className="w-full h-full max-w-[1160px] rounded-xl border border-slate-500 shadow-2xl select-none"
+              style={{ background: '#FFFFFF' }}
+            >
+              <defs>
+                <clipPath id="croqui-draw-area-mirror">
+                  <rect x={0} y={0} width={DRAW_W} height={H} />
+                </clipPath>
+              </defs>
+              <g clipPath="url(#croqui-draw-area-mirror)">
+                {showGrid && (
+                  <g>
+                    {gridEastings.map((e) => {
+                      const s = proj.toSvg(e, proj.cy);
+                      return (
+                        <line
+                          key={`mg-e-${e}`}
+                          x1={s.x}
+                          y1={0}
+                          x2={s.x}
+                          y2={H}
+                          stroke="#E2E8F0"
+                          strokeWidth={0.7}
+                          strokeDasharray="4 4"
+                        />
+                      );
+                    })}
+                    {gridNorthings.map((n) => {
+                      const s = proj.toSvg(proj.cx, n);
+                      return (
+                        <line
+                          key={`mg-n-${n}`}
+                          x1={0}
+                          y1={s.y}
+                          x2={DRAW_W}
+                          y2={s.y}
+                          stroke="#E2E8F0"
+                          strokeWidth={0.7}
+                          strokeDasharray="4 4"
+                        />
+                      );
+                    })}
+                  </g>
+                )}
+
+                {vectorDrawings.map((stroke) => {
+                  if (stroke.points.length < 2) return null;
+                  const ptsSvg = stroke.points.map((p) => proj.toSvg(p.easting, p.northing));
+                  const d = ptsSvg
+                    .map((s, idx) => `${idx === 0 ? 'M' : 'L'} ${s.x.toFixed(1)} ${s.y.toFixed(1)}`)
+                    .join(' ');
+                  const col = mapStrokeColorForBg(stroke.colorHex, true);
+                  return (
+                    <path
+                      key={`m-vd-${stroke.id}`}
+                      d={stroke.closed ? `${d} Z` : d}
+                      fill={stroke.closed ? `${col}15` : 'none'}
+                      stroke={col}
+                      strokeWidth={stroke.strokeWidth}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeDasharray={stroke.layer === 'CERCA_DIVISA' ? '6 4' : undefined}
+                    />
+                  );
+                })}
+
+                {spans.map((sp) => {
+                  const a = pointMap.get(sp.fromPointId);
+                  const b = pointMap.get(sp.toPointId);
+                  if (!a || !b) return null;
+                  const p1 = proj.toSvg(a.easting, a.northing);
+                  const p2 = proj.toSvg(b.easting, b.northing);
+                  const col = resolveCadStatusColor(sp.status);
+                  const layout = labelLayouts.spanLayouts.get(sp.id);
+                  const off = getEffectiveLabelOffset(`span:${sp.id}`);
+                  const lx = (layout?.x ?? (p1.x + p2.x) / 2) + off.dx;
+                  const ly = (layout?.y ?? (p1.y + p2.y) / 2) + off.dy;
+                  return (
+                    <g key={`m-sp-${sp.id}`}>
+                      <line
+                        x1={p1.x}
+                        y1={p1.y}
+                        x2={p2.x}
+                        y2={p2.y}
+                        stroke={col}
+                        strokeWidth={3}
+                        strokeDasharray={sp.status === 'RETIRAR' ? '7 5' : undefined}
+                      />
+                      <text
+                        x={lx}
+                        y={ly}
+                        textAnchor="middle"
+                        fontSize={8}
+                        fontWeight="bold"
+                        fill={col}
+                      >
+                        {sp.lengthM.toFixed(1)}m
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {fences.map((fc) => {
+                  const pa = fc.fromPointId ? pointMap.get(fc.fromPointId) : undefined;
+                  const pb = fc.toPointId ? pointMap.get(fc.toPointId) : undefined;
+                  const verts =
+                    fc.vertices && fc.vertices.length >= 2
+                      ? fc.vertices
+                      : pa && pb
+                        ? [
+                            { easting: pa.easting, northing: pa.northing },
+                            { easting: pb.easting, northing: pb.northing },
+                          ]
+                        : [];
+                  if (verts.length < 2) return null;
+                  const svgPts = verts.map((v) => proj.toSvg(v.easting, v.northing));
+                  return (
+                    <g key={`m-fc-${fc.id}`}>
+                      {svgPts.slice(0, -1).map((p1, segIdx) => {
+                        const p2 = svgPts[segIdx + 1];
+                        return (
+                          <FenceSegmentSvg
+                            key={`m-fc-${fc.id}-${segIdx}`}
+                            x1={p1.x}
+                            y1={p1.y}
+                            x2={p2.x}
+                            y2={p2.y}
+                            fenceType={fc.fenceType}
+                            wireCount={fc.wireCount}
+                            status={fc.status}
+                            labelBoxBg="rgba(255,255,255,0.94)"
+                          />
+                        );
+                      })}
+                    </g>
+                  );
+                })}
+
+                {points.map((pt) => {
+                  const { x, y } = proj.toSvg(pt.easting, pt.northing);
+                  const symKind = resolvePoleSymbolKind(pt.status, pt.poleType);
+                  const col = resolvePoleSymbolColor(symKind);
+                  const layout = labelLayouts.poleLayouts.get(pt.id);
+                  const off = getEffectiveLabelOffset(`pole:${pt.id}`);
+                  const lx = (layout?.dx ?? 13) + off.dx;
+                  const ly = (layout?.dy ?? -12) + off.dy;
+                  return (
+                    <g key={`m-pt-${pt.id}`} transform={`translate(${x},${y})`}>
+                      <CroquiSymbol kind={symKind} />
+                      <CompositePoleAttachments pt={pt} color={col} />
+                      <text x={lx} y={ly + 10} fontSize={9} fontWeight="bold" fill={col}>
+                        {pt.code}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {cemigBlocks.map((blk) => {
+                  const { x, y } = proj.toSvg(blk.easting, blk.northing);
+                  return (
+                    <g
+                      key={`m-blk-${blk.id}`}
+                      transform={`translate(${x},${y}) rotate(${blk.rotationDeg})`}
+                    >
+                      <CemigBlockSymbol
+                        kind={blk.kind}
+                        status={blk.status}
+                        label={blk.label}
+                        kva={blk.kva}
+                        powerW={blk.powerW}
+                        scale={blk.scale}
+                      />
+                    </g>
+                  );
+                })}
+              </g>
+              <g transform={`translate(${DRAW_W}, 0)`}>
+                <rect x={0} y={0} width={LEGEND_W} height={H} fill="#F1F5F9" stroke="#334155" strokeWidth={1.5} />
+                <text x={12} y={26} fontSize={11} fontWeight="900" fill="#B45309">
+                  CROQUI CAD LIMPO
+                </text>
+                <text x={12} y={44} fontSize={9} fill="#0F172A">
+                  {project.name.slice(0, 26)}
+                </text>
+                <text x={12} y={62} fontSize={8.5} fill="#0F172A">
+                  Postes: {points.length} | Vãos: {spans.length}
+                </text>
+                <text x={12} y={78} fontSize={8.5} fill="#0F172A">
+                  Traçados CAD: {vectorDrawings.length}
+                </text>
+              </g>
+            </svg>
+          </div>
+        )}
       </div>
 
       {/* Quick Span Cable Editor Panel (MT / BT) */}
@@ -2866,6 +4697,463 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                 </button>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Dedicated High-Res A4 (300 DPI) Croqui Export Modal */}
+      {a4ModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div
+            className={`w-full max-w-md rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${
+              sunlightMode
+                ? 'bg-white border-slate-300 text-slate-900'
+                : 'bg-slate-900 border-slate-700 text-slate-100'
+            }`}
+          >
+            <div className="flex items-center justify-between border-b border-slate-700/60 pb-2">
+              <h3 className="font-black text-sm text-amber-400 flex items-center gap-1.5">
+                <Printer className="w-4 h-4" />
+                Exportar Prancha Técnica — {a4Format} (300 DPI)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setA4ModalOpen(false)}
+                className="px-2 py-1 rounded-lg border border-slate-700"
+              >
+                Fechar
+              </button>
+            </div>
+            <p className="text-[11px] opacity-80">
+              Gera prancha técnica exclusiva ({a4Format}) em alta resolução (300 DPI nominais), escala ajustável de desenho e Carimbo CEMIG atualizado.
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-[11px] font-bold opacity-75">Formato da Prancha</label>
+                <select
+                  value={a4Format}
+                  onChange={(e) => setA4Format(e.target.value as CroquiSheetFormat)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-2 font-bold"
+                >
+                  <option value="A4">A4 (297×210 mm)</option>
+                  <option value="A3">A3 (420×297 mm)</option>
+                  <option value="A2">A2 (594×420 mm)</option>
+                  <option value="A1">A1 (841×594 mm)</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-[11px] font-bold opacity-75">
+                  Escala do Desenho ({a4ScalePct}%)
+                </label>
+                <input
+                  type="range"
+                  min={60}
+                  max={180}
+                  step={5}
+                  value={a4ScalePct}
+                  onChange={(e) => setA4ScalePct(Number(e.target.value))}
+                  className="mt-2.5 w-full accent-amber-500"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-[11px] font-bold opacity-75">Orientação ({a4Format})</label>
+                <select
+                  value={a4Orientation}
+                  onChange={(e) =>
+                    setA4Orientation(e.target.value as 'LANDSCAPE' | 'PORTRAIT')
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-2"
+                >
+                  <option value="LANDSCAPE">Paisagem</option>
+                  <option value="PORTRAIT">Retrato</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-[11px] font-bold opacity-75">Margens Técnicas</label>
+                <select
+                  value={a4MarginMm}
+                  onChange={(e) => setA4MarginMm(Number(e.target.value))}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-2 font-mono"
+                >
+                  <option value={8}>8 mm (Compacta)</option>
+                  <option value={10}>10 mm (Padrão ABNT)</option>
+                  <option value={15}>15 mm (Encadernação)</option>
+                </select>
+              </div>
+            </div>
+            <label className="flex items-center gap-2 font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={a4IncludeStamp}
+                onChange={(e) => setA4IncludeStamp(e.target.checked)}
+                className="accent-amber-500"
+              />
+              Incluir Carimbo Técnico CEMIG + Topógrafo &amp; Assinatura
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-slate-700/60">
+              <button
+                type="button"
+                disabled={a4Busy}
+                onClick={() => void handleExportDedicatedA4('PDF')}
+                className="flex-1 py-2 rounded-xl bg-amber-500 text-slate-950 font-black disabled:opacity-50"
+              >
+                {a4Busy ? 'Renderizando 300 DPI...' : `Exportar PDF ${a4Format} (300 DPI)`}
+              </button>
+              <button
+                type="button"
+                disabled={a4Busy}
+                onClick={() => void handleExportDedicatedA4('PNG')}
+                className="flex-1 py-2 rounded-xl border border-sky-500/50 bg-sky-500/15 text-sky-300 font-bold disabled:opacity-50"
+              >
+                Exportar PNG {a4Format} (300 DPI)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Technical Cross-Section / Elevation Profile Modal */}
+      {selectedSection && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div
+            className={`w-full max-w-lg rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${
+              sunlightMode
+                ? 'bg-white border-slate-300 text-slate-900'
+                : 'bg-slate-900 border-slate-700 text-slate-100'
+            }`}
+          >
+            <div className="flex items-center justify-between border-b border-slate-700/60 pb-2">
+              <h3 className="font-black text-sm text-purple-400 flex items-center gap-1.5">
+                <Scissors className="w-4 h-4" />
+                {selectedSection.label} — Perfil Altimétrico ({selectedSection.lengthM.toFixed(1)} m)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSelectedSection(null)}
+                className="px-2 py-1 rounded-lg border border-slate-700"
+              >
+                Fechar
+              </button>
+            </div>
+            {(() => {
+              const samples = selectedSection.samples ?? [];
+              const minZ = samples.length ? Math.min(...samples.map((s) => s.elevationM)) : 0;
+              const maxZ = samples.length ? Math.max(...samples.map((s) => s.elevationM)) : 10;
+              const spanZ = Math.max(1, maxZ - minZ);
+              const totalD = Math.max(1, selectedSection.lengthM);
+              const w = 440;
+              const h = 150;
+              const pad = 24;
+              const ptsAttr = samples
+                .map((s) => {
+                  const x = pad + (s.distM / totalD) * (w - pad * 2);
+                  const y = h - pad - ((s.elevationM - minZ) / spanZ) * (h - pad * 2);
+                  return `${x.toFixed(1)},${y.toFixed(1)}`;
+                })
+                .join(' ');
+              return (
+                <div className="space-y-2">
+                  <svg
+                    viewBox={`0 0 ${w} ${h}`}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950"
+                  >
+                    <line x1={pad} y1={h - pad} x2={w - pad} y2={h - pad} stroke="#475569" strokeWidth={1} />
+                    <line x1={pad} y1={pad} x2={pad} y2={h - pad} stroke="#475569" strokeWidth={1} />
+                    {samples.length >= 2 && (
+                      <polyline
+                        fill="none"
+                        stroke="#A855F7"
+                        strokeWidth={2.5}
+                        points={ptsAttr}
+                      />
+                    )}
+                    {samples.map((s, idx) => {
+                      const x = pad + (s.distM / totalD) * (w - pad * 2);
+                      const y = h - pad - ((s.elevationM - minZ) / spanZ) * (h - pad * 2);
+                      return (
+                        <g key={`ss-${idx}`}>
+                          <circle cx={x} cy={y} r={2.8} fill="#FACC15" />
+                          {s.label && (
+                            <text
+                              x={x}
+                              y={Math.max(12, y - 6)}
+                              textAnchor="middle"
+                              fontSize={8}
+                              fontWeight="bold"
+                              fill="#38BDF8"
+                            >
+                              {s.label}
+                            </text>
+                          )}
+                        </g>
+                      );
+                    })}
+                    <text x={4} y={pad + 4} fontSize={8} fill="#94A3B8">
+                      {maxZ.toFixed(1)}m
+                    </text>
+                    <text x={4} y={h - pad} fontSize={8} fill="#94A3B8">
+                      {minZ.toFixed(1)}m
+                    </text>
+                  </svg>
+                  <div className="grid grid-cols-3 gap-2 font-mono text-[11px]">
+                    <div className="p-2 rounded-lg bg-slate-950/50 border border-slate-800">
+                      Cota Mín: <strong>{minZ.toFixed(2)} m</strong>
+                    </div>
+                    <div className="p-2 rounded-lg bg-slate-950/50 border border-slate-800">
+                      Cota Máx: <strong>{maxZ.toFixed(2)} m</strong>
+                    </div>
+                    <div className="p-2 rounded-lg bg-slate-950/50 border border-slate-800">
+                      Desnível: <strong>{(maxZ - minZ).toFixed(2)} m</strong>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+            <div className="flex items-center gap-2 pt-2 border-t border-slate-700/60">
+              {onDeleteTechnicalSection && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onDeleteTechnicalSection(selectedSection.id);
+                    setSelectedSection(null);
+                  }}
+                  className="px-3 py-2 rounded-xl border border-rose-500/40 text-rose-400 font-bold"
+                >
+                  Excluir Corte
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={async () => {
+                  const blob = generateTechnicalSectionPdfBlob(project, selectedSection);
+                  const filename = buildServiceExportFilename(
+                    project.name,
+                    `corte_${selectedSection.label.replace(/[^a-zA-Z0-9]/g, '_')}`,
+                    'pdf',
+                  );
+                  await exportFileNativeOrWeb({
+                    filename,
+                    blob,
+                    mimeType: 'application/pdf',
+                    dialogTitle: `Exportar ${selectedSection.label}`,
+                  });
+                }}
+                className="flex-1 py-2 rounded-xl bg-purple-500 text-slate-950 font-black"
+              >
+                Exportar Prancha do Corte (PDF)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Hand-Drawn Manual Sketch Import & Overlay Calibration Modal */}
+      {sketchModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div
+            className={`w-full max-w-lg max-h-[88vh] overflow-y-auto havoc-scroll rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${
+              sunlightMode
+                ? 'bg-white border-slate-300 text-slate-900'
+                : 'bg-slate-900 border-slate-700 text-slate-100'
+            }`}
+          >
+            <div className="flex items-center justify-between border-b border-slate-700/60 pb-2">
+              <h3 className="font-black text-sm text-sky-400 flex items-center gap-1.5">
+                <FileImage className="w-4 h-4" />
+                Croquis Manuais (Esboço à Mão + Sobreposição)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setSketchModalOpen(false)}
+                className="px-2 py-1 rounded-lg border border-slate-700"
+              >
+                Fechar
+              </button>
+            </div>
+
+            {onAddManualSketch && (
+              <div className="rounded-xl border border-sky-500/40 bg-sky-500/10 p-3 space-y-2">
+                <div className="font-bold text-sky-300">
+                  Importar Foto ou Digitalização de Croqui Manual
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={sketchTitleDraft}
+                    onChange={(e) => setSketchTitleDraft(e.target.value)}
+                    placeholder="Título (ex: Esboço Esquina Rua A)"
+                    className="rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1.5"
+                  />
+                  <select
+                    value={sketchLinkPointId}
+                    onChange={(e) => setSketchLinkPointId(e.target.value)}
+                    className="rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1.5"
+                  >
+                    <option value="">Vincular ao centro do croqui...</option>
+                    {points.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        Ponto: {p.code}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <select
+                    value={sketchLinkSpanId}
+                    onChange={(e) => setSketchLinkSpanId(e.target.value)}
+                    className="rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1.5"
+                  >
+                    <option value="">Opcional: vincular a trecho/vão...</option>
+                    {spans.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        Vão {pointMap.get(s.fromPointId)?.code} →{' '}
+                        {pointMap.get(s.toPointId)?.code} ({s.lengthM}m)
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={sketchNotesDraft}
+                    onChange={(e) => setSketchNotesDraft(e.target.value)}
+                    placeholder="Observações do esboço..."
+                    className="rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1.5"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => sketchFileInputRef.current?.click()}
+                  className="px-3.5 py-2 rounded-xl bg-sky-500 text-slate-950 font-black flex items-center gap-1.5"
+                >
+                  <Camera className="w-4 h-4" />
+                  Selecionar Foto / Scan do Croqui Manual
+                </button>
+                <input
+                  ref={sketchFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) void handleUploadManualSketch(f);
+                  }}
+                />
+              </div>
+            )}
+
+            {manualSketches.length === 0 ? (
+              <p className="text-center opacity-60 py-4">
+                Nenhum croqui manual vinculado a este serviço ainda.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {manualSketches.map((sk) => (
+                  <div
+                    key={sk.id}
+                    className="rounded-xl border border-slate-700 p-2.5 space-y-2 bg-slate-950/40"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <img
+                          src={sk.thumbnailDataUrl || sk.dataUrl}
+                          alt={sk.title}
+                          className="w-16 h-12 rounded object-cover border border-slate-700"
+                        />
+                        <div>
+                          <div className="font-bold">{sk.title}</div>
+                          <div className="text-[10px] opacity-70">
+                            {sk.linkedPointId
+                              ? `Vínculo: ${pointMap.get(sk.linkedPointId)?.code ?? sk.linkedPointId}`
+                              : 'Referência geral'}{' '}
+                            • {sk.widthM}m × {sk.heightM}m • Rot: {sk.rotationDeg}°
+                          </div>
+                        </div>
+                      </div>
+                      {onDeleteManualSketch && (
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteManualSketch(sk.id)}
+                          className="p-1 rounded text-red-400 hover:bg-red-500/20"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    {onUpdateManualSketch && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-slate-800 text-[10px]">
+                        <label className="flex items-center gap-1.5 font-bold cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={sk.overlayEnabled}
+                            onChange={(e) =>
+                              void onUpdateManualSketch({
+                                ...sk,
+                                overlayEnabled: e.target.checked,
+                              })
+                            }
+                            className="accent-sky-400"
+                          />
+                          Sobrepor
+                        </label>
+                        <label className="flex flex-col">
+                          <span>Opac: {Math.round(sk.opacity * 100)}%</span>
+                          <input
+                            type="range"
+                            min={15}
+                            max={100}
+                            value={Math.round(sk.opacity * 100)}
+                            onChange={(e) =>
+                              void onUpdateManualSketch({
+                                ...sk,
+                                opacity: Number(e.target.value) / 100,
+                              })
+                            }
+                            className="accent-sky-400"
+                          />
+                        </label>
+                        <label className="flex flex-col">
+                          <span>Escala: {sk.widthM}m</span>
+                          <input
+                            type="range"
+                            min={20}
+                            max={300}
+                            value={sk.widthM}
+                            onChange={(e) => {
+                              const nextW = Number(e.target.value);
+                              void onUpdateManualSketch({
+                                ...sk,
+                                widthM: nextW,
+                                heightM: Math.round(nextW * 0.75),
+                              });
+                            }}
+                            className="accent-amber-500"
+                          />
+                        </label>
+                        <label className="flex flex-col">
+                          <span>Rotação: {sk.rotationDeg}°</span>
+                          <input
+                            type="range"
+                            min={-180}
+                            max={180}
+                            value={sk.rotationDeg}
+                            onChange={(e) =>
+                              void onUpdateManualSketch({
+                                ...sk,
+                                rotationDeg: Number(e.target.value),
+                              })
+                            }
+                            className="accent-emerald-400"
+                          />
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

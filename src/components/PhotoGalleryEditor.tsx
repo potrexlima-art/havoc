@@ -1,7 +1,9 @@
 import React, { useRef, useState } from 'react';
 import { Camera, ImagePlus, Maximize2, Trash2, X } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
 import type { AttachedPhoto } from '../types/models';
 import { formatPhotoSequenceLabel, readFileAsDataUrl } from '../lib/photoAttachments';
+import { captureNativeHighResPhoto } from '../lib/nativeCameraService';
 
 export interface PhotoStampContext {
   label: string;
@@ -46,6 +48,45 @@ export const PhotoGalleryEditor: React.FC<PhotoGalleryEditorProps> = ({
   const [busy, setBusy] = useState(false);
   const [fullscreen, setFullscreen] = useState<AttachedPhoto | null>(null);
   const listId = `cap-sugg-${code.replace(/[^a-zA-Z0-9]/g, '')}`;
+
+  const appendRawDataUrl = async (raw: string, indexOffset = 0, batch = 1) => {
+    const next = [...photos];
+    const index = next.length + indexOffset;
+    const total = photos.length + batch;
+    const label = formatPhotoSequenceLabel(code, index, total);
+    const stamped = stampPhoto
+      ? await stampPhoto(raw, { label, index, total })
+      : { dataUrl: raw, thumbnailDataUrl: raw };
+    await onChange([
+      ...next,
+      {
+        id: `aph-${Date.now()}-${indexOffset}-${Math.random().toString(36).slice(2, 6)}`,
+        dataUrl: stamped.dataUrl,
+        thumbnailDataUrl: stamped.thumbnailDataUrl ?? stamped.dataUrl,
+        timestamp: new Date().toISOString(),
+        utm,
+        caption: '',
+      },
+    ]);
+  };
+
+  const handleNativeCameraClick = async () => {
+    if (Capacitor.isNativePlatform()) {
+      setBusy(true);
+      try {
+        const raw = await captureNativeHighResPhoto();
+        if (raw) {
+          await appendRawDataUrl(raw, 0, 1);
+          return;
+        }
+      } catch {
+        // fallback to input capture
+      } finally {
+        setBusy(false);
+      }
+    }
+    cameraInputRef.current?.click();
+  };
 
   const handleFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -94,7 +135,7 @@ export const PhotoGalleryEditor: React.FC<PhotoGalleryEditorProps> = ({
           <button
             type="button"
             disabled={busy}
-            onClick={() => cameraInputRef.current?.click()}
+            onClick={() => void handleNativeCameraClick()}
             className="px-2 py-1 rounded-lg bg-amber-500 text-slate-950 font-bold text-[10px] flex items-center gap-1 disabled:opacity-50"
           >
             <Camera className="w-3 h-3" />+ Adicionar Foto

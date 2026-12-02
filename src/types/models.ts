@@ -1,4 +1,4 @@
-export type PoleStatus = 'IMPLANTAR' | 'EXISTENTE' | 'RETIRAR';
+export type PoleStatus = 'IMPLANTAR' | 'EXISTENTE' | 'RETIRAR' | 'DESLOCAR';
 
 export type PoleType =
   | 'CIRCULAR'
@@ -18,6 +18,34 @@ export type SwitchType =
   | 'CHAVE_FACA'
   | 'CHAVE_FUSIVEL'
   | 'CHAVE_CAMARA_EXTINCAO';
+
+export type PolePhysicalCondition =
+  | 'BOM_ESTADO'
+  | 'DETERIORADO'
+  | 'COM_TRINCAS'
+  | 'TOPO_TRINCADO'
+  | 'FLETIDO_INCLINADO';
+
+export type PolePathology =
+  | 'FLETIDO'
+  | 'TRINCADO'
+  | 'TOPO_TRINCADO'
+  | 'CRUZETA_DETERIORADA'
+  | 'FORA_MEIO_FIO';
+
+export type CrossarmCondition = 'BOA' | 'DETERIORADA';
+
+export type CurbAlignment = 'ALINHADO' | 'FORA_ALINHAMENTO';
+
+export type StructureConfig = 'PASSANTE' | 'ENCABECADA';
+
+export type TransformerCategory = 'NORMAL' | 'EXCLUSIVO' | 'CHAVE_DESLOCADA';
+
+export type SpecialEquipmentType =
+  | 'RELIGADOR'
+  | 'CHAVE_FUSIVEL'
+  | 'BANCO_CAPACITORES'
+  | 'MEDICAO_BIT';
 
 export type ElevationSource = 'MDE' | 'GNSS' | 'RTK' | 'MANUAL';
 
@@ -64,6 +92,14 @@ export const CEMIG_COLORS: Record<PoleStatus, CemigColorSpec> = {
     kmlAbgr: 'ff4aa316',
     description: 'Poste, estrutura ou equipamento a retirar/desativar',
   },
+  DESLOCAR: {
+    status: 'DESLOCAR',
+    label: 'Deslocar (Remanejar)',
+    hex: '#F59E0B',
+    dxfAci: 30, // Orange
+    kmlAbgr: 'ff0b9ef5',
+    description: 'Poste ou estrutura existente a deslocar / remanejar',
+  },
 };
 
 export interface SurveyorProfile {
@@ -86,6 +122,7 @@ export interface ProjectCroquiSettings {
   zoom?: number;
   panDE?: number;
   panDN?: number;
+  labelOffsets?: Record<string, { dx: number; dy: number }>;
 }
 
 export type SatelliteProvider = 'GOOGLE_HYBRID' | 'GOOGLE_SAT' | 'ESRI';
@@ -128,15 +165,32 @@ export interface SurveyPoint {
   azimuthDeg?: number;
   status: PoleStatus;
   poleType: PoleType;
-  poleHeightM?: number; // e.g. 10, 11, 12, 13
+  poleHeightM?: number; // e.g. 9, 10, 11, 12, 13, 14, 15
   poleLoadDaN?: number; // e.g. 150, 300, 400, 600, 1000
-  structureMt?: string; // e.g. N1, N2, N3, N4, B1..B4, CE1..CE4
+  heightLoadLegible?: boolean; // Bloco 1: Legível [Sim/Não]
+  structureMt?: string; // e.g. N1, N2, N3, N4, B1..B4, M1..M4, CE1..CE4
   structureBt?: string; // e.g. SI-1, SI-2, SI-3, SI-4
+  structureConfig?: StructureConfig; // Bloco 2: Passante ou Encabeçada
+  physicalCondition?: PolePhysicalCondition; // Condição física do poste
+  crossarmCondition?: CrossarmCondition; // Condição da cruzeta
+  curbAlignment?: CurbAlignment; // Alinhamento viário (meio-fio)
+  curbOffsetM?: number; // Distância de correção necessária (m)
+  curbCorrectionDirection?: string; // Ex: "Recuar", "Avançar"
+  pathologies?: PolePathology[]; // Bloco 3: Checkboxes de patologias
   transformerKva?: number; // e.g. 15, 30, 45, 75, 112.5
-  hasSurgeArrester?: boolean;
+  transformerPhase?: 'MONOFASICO' | 'TRIFASICO';
+  transformerCategory?: TransformerCategory; // Normal, Exclusivo, Chave Deslocada
+  blockRotationDeg?: number;
+  blockScale?: number;
+  specialEquipment?: SpecialEquipmentType[]; // Religador, Chave Fusível, Banco Capacitores, Medição BIT
+  hasSurgeArrester?: boolean; // Para-raios MT
+  hasSurgeArresterBt?: boolean; // Para-raios BT
+  hasBtSectioning?: boolean; // Bloco 5: Seccionamento de BT
   switchType?: SwitchType;
   luminaireType?: string; // e.g. "LED 150W", "VS 250W"
+  luminaireModel?: string; // e.g. "LED Viária", "LED Decorativa"
   luminairePowerW?: number;
+  luminaireStatus?: PoleStatus;
   luminaireArm?: string; // e.g. "Braço curvo 2,0m"
   grounding?: boolean;
   guyWire?: string; // e.g. "Estai de âncora", "Estai de subsolo"
@@ -257,7 +311,95 @@ export interface GnssTrack {
 
 export type PruningSeverity = 'LEVE' | 'PESADA' | 'SUPRESSAO';
 
-export type CroquiBasemapMode = 'SATELLITE' | 'STREETS_CAD' | 'PURE_GRID';
+export type CroquiBasemapMode =
+  | 'SATELLITE'
+  | 'CAD_CLEAN'
+  | 'DUAL_SPLIT'
+  | 'STREETS_CAD'
+  | 'PURE_GRID';
+
+export type VectorDrawingLayer =
+  | 'MEIO_FIO_RUA'
+  | 'EDIFICACAO_LOTE'
+  | 'CERCA_DIVISA'
+  | 'ANOTACAO';
+
+export type VectorDrawingTool = 'POLYLINE' | 'FREEHAND' | 'LINE' | 'POLYGON';
+
+export interface VectorDrawingPoint {
+  easting: number;
+  northing: number;
+  lat: number;
+  lng: number;
+}
+
+export interface VectorDrawingStroke {
+  id: string;
+  projectId: string;
+  tool: VectorDrawingTool;
+  layer: VectorDrawingLayer;
+  colorHex: string;
+  strokeWidth: number;
+  closed?: boolean;
+  points: VectorDrawingPoint[];
+  createdAt: string;
+}
+
+export interface TechnicalSectionRecord {
+  id: string;
+  projectId: string;
+  label: string;
+  startEasting: number;
+  startNorthing: number;
+  endEasting: number;
+  endNorthing: number;
+  lengthM: number;
+  corridorWidthM: number;
+  samples: Array<{ distM: number; elevationM: number; label?: string }>;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface HighwayOccupationRecord {
+  id: string;
+  projectId: string;
+  highwayName: string;
+  authority: 'DER-MG' | 'DNIT' | 'MUNICIPAL';
+  kmStart: string;
+  kmEnd: string;
+  roadWidthM: number;
+  shoulderWidthM: number;
+  domainStripWidthM: number;
+  occupationLengthM: number;
+  side: 'ESQUERDO' | 'DIREITO' | 'AMBOS';
+  axisOffsetM: number;
+  linkedPointIds: string[];
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TransmissionCrossingRecord {
+  id: string;
+  projectId: string;
+  ltName: string;
+  ltVoltageKv: 69 | 138 | 230 | 345 | 500;
+  distNetworkType: 'MT_13_8' | 'MT_24_2' | 'BT';
+  ltLowerCableHeightM: number;
+  distCableHeightM: number;
+  crossingAngleDeg: number;
+  towerDistLeftM: number;
+  towerDistRightM: number;
+  hasGrounding: boolean;
+  hasGuyWire: boolean;
+  minRequiredClearanceM: number;
+  actualClearanceM: number;
+  isCompliant: boolean;
+  linkedPointIds: string[];
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface TreeAiAnalysis {
   popularName: string;
@@ -452,12 +594,33 @@ export interface FenceRecord {
   projectId: string;
   fromPointId: string;
   toPointId: string;
+  /** Optional polyline vertices (UTM) for continuous multi-point fence drawing */
+  vertices?: Array<{ easting: number; northing: number }>;
   fenceType: FenceType;
   wireCount: number;
   status: PoleStatus;
   lengthM: number;
   notes?: string;
   photos?: AttachedPhoto[];
+  createdAt: string;
+}
+
+export interface ManualSketchRecord {
+  id: string;
+  projectId: string;
+  title: string;
+  dataUrl: string;
+  thumbnailDataUrl: string;
+  linkedPointId?: string;
+  linkedSpanId?: string;
+  overlayEnabled: boolean;
+  opacity: number;
+  anchorEasting: number;
+  anchorNorthing: number;
+  widthM: number;
+  heightM: number;
+  rotationDeg: number;
+  notes?: string;
   createdAt: string;
 }
 
@@ -469,4 +632,53 @@ export interface FenceAiAnalysis {
   confidence: 'ALTA' | 'MEDIA' | 'BAIXA';
   source: 'GEMINI_VISION' | 'LOCAL_HEURISTIC';
   analyzedAt: string;
+}
+
+export type CemigBlockCategory =
+  | 'POSTES'
+  | 'TRAFOS'
+  | 'PROTECAO'
+  | 'MANOBRA_IP'
+  | 'REFERENCIAS';
+
+export type CemigBlockKind =
+  | 'POSTE_EXISTENTE'
+  | 'POSTE_NOVO'
+  | 'POSTE_RETIRAR'
+  | 'POSTE_DESLOCAR'
+  | 'TRAFO_MONO'
+  | 'TRAFO_TRIFASICO'
+  | 'TRAFO_EXCLUSIVO'
+  | 'CHAVE_FUSIVEL'
+  | 'CHAVE_FACA'
+  | 'RELIGADOR'
+  | 'SECCIONAMENTO_BT'
+  | 'MEDICAO_BIT'
+  | 'PARA_RAIOS_MT'
+  | 'PARA_RAIOS_BT'
+  | 'ATERRAMENTO'
+  | 'ESTAI_ANCORA'
+  | 'ESTAI_CONTRA_POSTE'
+  | 'LUMINARIA_LED'
+  | 'SETA_NORTE'
+  | 'FLUXO_CIRCUITO'
+  | 'EDIFICACAO'
+  | 'ARVORE';
+
+export interface PlacedCemigBlock {
+  id: string;
+  projectId: string;
+  kind: CemigBlockKind;
+  status: PoleStatus;
+  label?: string;
+  easting: number;
+  northing: number;
+  lat: number;
+  lng: number;
+  rotationDeg: number;
+  scale: number;
+  kva?: number;
+  powerW?: number;
+  createdAt: string;
+  updatedAt: string;
 }

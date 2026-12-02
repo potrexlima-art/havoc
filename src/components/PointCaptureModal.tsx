@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import {
   CEMIG_COLORS,
+  type CrossarmCondition,
+  type CurbAlignment,
   type ElevationSource,
   type FenceAiAnalysis,
   type FenceRecord,
@@ -23,12 +25,17 @@ import {
   type GuyWireType,
   type LiveTelemetry,
   type PoleAiAnalysis,
+  type PolePathology,
+  type PolePhysicalCondition,
   type PoleStatus,
   type PoleType,
   type Project,
+  type SpecialEquipmentType,
+  type StructureConfig,
   type SurveyPoint,
   type SurveyorProfile,
   type SwitchType,
+  type TransformerCategory,
   type WatermarkMeta,
 } from '../types/models';
 import { latLngToUtm, utmDistanceM } from '../lib/coords';
@@ -42,6 +49,11 @@ import {
   type ParsedVoiceCommand,
 } from '../lib/voiceParser';
 import { startHybridSpeechRecognition } from '../lib/voiceRecognitionService';
+import {
+  captureHighResFromStream,
+  captureNativeHighResPhoto,
+  openMaxResCameraStream,
+} from '../lib/nativeCameraService';
 import { SurveyorProfileTab } from './SurveyorProfileTab';
 import {
   generateSimulatedPolePhoto,
@@ -173,6 +185,14 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   const [luminaireType, setLuminaireType] = useState(
     existingPoint?.luminaireType ?? initialVoiceDraft?.luminaireType ?? 'LED 150W',
   );
+  const [luminaireModel, setLuminaireModel] = useState(
+    existingPoint?.luminaireModel ?? 'LED Viária',
+  );
+  const [luminairePowerW, setLuminairePowerW] = useState<number>(
+    existingPoint?.luminairePowerW ??
+      initialVoiceDraft?.luminairePowerW ??
+      150,
+  );
   const [luminaireArm, setLuminaireArm] = useState(
     existingPoint?.luminaireArm ?? 'Braço curvo 2,0m',
   );
@@ -196,7 +216,80 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   const [switchType, setSwitchType] = useState<SwitchType | ''>(
     existingPoint?.switchType ?? initialVoiceDraft?.switchType ?? '',
   );
-  const [grounding, setGrounding] = useState(existingPoint?.grounding ?? false);
+  const [grounding, setGrounding] = useState(
+    existingPoint?.grounding ?? initialVoiceDraft?.grounding ?? false,
+  );
+  // 5-Block Guided Inspection & Structural Condition State
+  const [heightLoadLegible, setHeightLoadLegible] = useState<boolean>(
+    existingPoint?.heightLoadLegible ??
+      initialVoiceDraft?.heightLoadLegible ??
+      true,
+  );
+  const [structureConfig, setStructureConfig] = useState<StructureConfig>(
+    existingPoint?.structureConfig ??
+      initialVoiceDraft?.structureConfig ??
+      'PASSANTE',
+  );
+  const [physicalCondition, setPhysicalCondition] =
+    useState<PolePhysicalCondition>(
+      existingPoint?.physicalCondition ??
+        initialVoiceDraft?.physicalCondition ??
+        'BOM_ESTADO',
+    );
+  const [crossarmCondition, setCrossarmCondition] =
+    useState<CrossarmCondition>(
+      existingPoint?.crossarmCondition ??
+        initialVoiceDraft?.crossarmCondition ??
+        'BOA',
+    );
+  const [curbAlignment, setCurbAlignment] = useState<CurbAlignment>(
+    existingPoint?.curbAlignment ??
+      initialVoiceDraft?.curbAlignment ??
+      'ALINHADO',
+  );
+  const [curbOffsetM, setCurbOffsetM] = useState<string>(
+    existingPoint?.curbOffsetM != null
+      ? String(existingPoint.curbOffsetM)
+      : initialVoiceDraft?.curbOffsetM != null
+        ? String(initialVoiceDraft.curbOffsetM)
+        : '',
+  );
+  const [curbCorrectionDirection, setCurbCorrectionDirection] = useState<string>(
+    existingPoint?.curbCorrectionDirection ??
+      initialVoiceDraft?.curbCorrectionDirection ??
+      '',
+  );
+  const [pathologies, setPathologies] = useState<PolePathology[]>(
+    existingPoint?.pathologies ?? initialVoiceDraft?.pathologies ?? [],
+  );
+  const [transformerCategory, setTransformerCategory] =
+    useState<TransformerCategory>(
+      existingPoint?.transformerCategory ??
+        initialVoiceDraft?.transformerCategory ??
+        'NORMAL',
+    );
+  const [transformerPhase, setTransformerPhase] = useState<'MONOFASICO' | 'TRIFASICO'>(
+    existingPoint?.transformerPhase ??
+      initialVoiceDraft?.transformerPhase ??
+      'TRIFASICO',
+  );
+  const [specialEquipment, setSpecialEquipment] = useState<
+    SpecialEquipmentType[]
+  >(
+    existingPoint?.specialEquipment ??
+      initialVoiceDraft?.specialEquipment ??
+      [],
+  );
+  const [hasSurgeArresterBt, setHasSurgeArresterBt] = useState<boolean>(
+    existingPoint?.hasSurgeArresterBt ??
+      initialVoiceDraft?.hasSurgeArresterBt ??
+      false,
+  );
+  const [hasBtSectioning, setHasBtSectioning] = useState<boolean>(
+    existingPoint?.hasBtSectioning ??
+      initialVoiceDraft?.hasBtSectioning ??
+      false,
+  );
   const [elevation, setElevation] = useState<number>(initElev);
   const [notes, setNotes] = useState(
     existingPoint?.notes ?? initialVoiceDraft?.notes ?? '',
@@ -279,14 +372,42 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       if (parsed.poleType) setPoleType(parsed.poleType);
       if (parsed.poleHeightM) setPoleHeightM(parsed.poleHeightM);
       if (parsed.poleLoadDaN) setPoleLoadDaN(parsed.poleLoadDaN);
+      if (parsed.heightLoadLegible !== undefined) {
+        setHeightLoadLegible(parsed.heightLoadLegible);
+      }
       if (parsed.structureMt) setStructureMt(parsed.structureMt);
       if (parsed.structureBt) setStructureBt(parsed.structureBt);
+      if (parsed.structureConfig) setStructureConfig(parsed.structureConfig);
+      if (parsed.physicalCondition) setPhysicalCondition(parsed.physicalCondition);
+      if (parsed.crossarmCondition) setCrossarmCondition(parsed.crossarmCondition);
+      if (parsed.curbAlignment) setCurbAlignment(parsed.curbAlignment);
+      if (parsed.curbOffsetM !== undefined) setCurbOffsetM(String(parsed.curbOffsetM));
+      if (parsed.curbCorrectionDirection) {
+        setCurbCorrectionDirection(parsed.curbCorrectionDirection);
+      }
+      if (parsed.pathologies && parsed.pathologies.length > 0) {
+        setPathologies((prev) =>
+          Array.from(new Set([...prev, ...parsed.pathologies!])),
+        );
+      }
       if (parsed.luminaireType) setLuminaireType(parsed.luminaireType);
       if (parsed.transformerKva) {
         setTransformerKva(String(parsed.transformerKva));
         setHasSurgeArrester(true);
       }
+      if (parsed.transformerCategory) {
+        setTransformerCategory(parsed.transformerCategory);
+      }
+      if (parsed.specialEquipment && parsed.specialEquipment.length > 0) {
+        setSpecialEquipment((prev) =>
+          Array.from(new Set([...prev, ...parsed.specialEquipment!])),
+        );
+      }
+      if (parsed.transformerPhase) setTransformerPhase(parsed.transformerPhase);
       if (parsed.hasSurgeArrester) setHasSurgeArrester(true);
+      if (parsed.hasSurgeArresterBt) setHasSurgeArresterBt(true);
+      if (parsed.grounding) setGrounding(true);
+      if (parsed.hasBtSectioning) setHasBtSectioning(true);
       if (parsed.guyWire) setGuyWire(parsed.guyWire);
       if (parsed.guyWireType) setGuyWireType(parsed.guyWireType);
       if (parsed.switchType) setSwitchType(parsed.switchType);
@@ -329,10 +450,12 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   const startLiveCamera = async () => {
     setCameraError('');
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' } },
-        audio: false,
-      });
+      const nativeDataUrl = await captureNativeHighResPhoto();
+      if (nativeDataUrl) {
+        await addStampedPhoto(nativeDataUrl);
+        return;
+      }
+      const stream = await openMaxResCameraStream();
       streamRef.current = stream;
       setCameraOpen(true);
       setTimeout(() => {
@@ -343,7 +466,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       }, 60);
     } catch {
       setCameraError(
-        'Câmera não disponível ou sem permissão. Use "Enviar Foto" ou "Foto Simulada".',
+        'Câmera não disponível ou sem permissão. Use "Galeria" ou "Foto Simulada".',
       );
     }
   };
@@ -359,13 +482,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   const captureFromVideo = async () => {
     const video = videoRef.current;
     if (!video) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth || 1280;
-    canvas.height = video.videoHeight || 720;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const rawDataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    const rawDataUrl = await captureHighResFromStream(video, streamRef.current);
     stopLiveCamera();
     await addStampedPhoto(rawDataUrl);
   };
@@ -530,12 +647,37 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
         poleType,
         poleHeightM,
         poleLoadDaN,
+        heightLoadLegible,
         structureMt: structureMt.trim() || undefined,
         structureBt: structureBt.trim() || undefined,
+        structureConfig,
+        physicalCondition,
+        crossarmCondition,
+        curbAlignment,
+        curbOffsetM:
+          curbAlignment === 'FORA_ALINHAMENTO' && curbOffsetM
+            ? Number(curbOffsetM)
+            : undefined,
+        curbCorrectionDirection:
+          curbAlignment === 'FORA_ALINHAMENTO' && curbCorrectionDirection.trim()
+            ? curbCorrectionDirection.trim()
+            : undefined,
+        pathologies: pathologies.length > 0 ? pathologies : undefined,
         transformerKva: transformerKva ? Number(transformerKva) : undefined,
-        hasSurgeArrester: transformerKva ? hasSurgeArrester : false,
+        transformerPhase: transformerKva ? transformerPhase : undefined,
+        transformerCategory: transformerKva ? transformerCategory : undefined,
+        blockRotationDeg: existingPoint?.blockRotationDeg,
+        blockScale: existingPoint?.blockScale,
+        specialEquipment:
+          specialEquipment.length > 0 ? specialEquipment : undefined,
+        hasSurgeArrester,
+        hasSurgeArresterBt,
+        hasBtSectioning,
         switchType: switchType || undefined,
         luminaireType: luminaireType.trim() || undefined,
+        luminaireModel: luminaireType.trim() ? luminaireModel : undefined,
+        luminairePowerW: luminaireType.trim() ? luminairePowerW : undefined,
+        luminaireStatus: luminaireType.trim() ? status : undefined,
         luminaireArm: luminaireArm.trim() || undefined,
         grounding,
         guyWire:
@@ -721,8 +863,8 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
             <label className="text-xs font-bold uppercase tracking-wider opacity-75 block mb-1.5">
               Situação / Cor Padrão CEMIG (ND 3.2)
             </label>
-            <div className="grid grid-cols-3 gap-2">
-              {(['IMPLANTAR', 'EXISTENTE', 'RETIRAR'] as PoleStatus[]).map(
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {(['IMPLANTAR', 'EXISTENTE', 'RETIRAR', 'DESLOCAR'] as PoleStatus[]).map(
                 (st) => {
                   const spec = CEMIG_COLORS[st];
                   const active = status === st;
@@ -752,60 +894,29 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
           </div>
 
           {/* ID, Elevation & Pole Type */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            <div>
-              <label className="text-[11px] font-semibold opacity-75">ID Ponto</label>
-              <input
-                type="text"
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                className={`mt-1 w-full rounded-lg border px-2.5 py-2 text-xs font-mono font-bold ${inputBg}`}
-                required
-              />
-            </div>
-            <div>
-              <label className="text-[11px] font-semibold opacity-75">
-                Cota Z (m)
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                value={elevation}
-                onChange={(e) => setElevation(Number(e.target.value))}
-                className={`mt-1 w-full rounded-lg border px-2.5 py-2 text-xs font-mono ${inputBg}`}
-              />
-            </div>
-            <div>
-              <label className="text-[11px] font-semibold opacity-75">
-                Tipo de Poste
-              </label>
-              <select
-                value={poleType}
-                onChange={(e) => setPoleType(e.target.value as PoleType)}
-                className={`mt-1 w-full rounded-lg border px-2 py-2 text-xs ${inputBg}`}
-              >
-                <option value="CIRCULAR">Circular Concreto</option>
-                <option value="DUPLO_T">Duplo T (DT)</option>
-                <option value="MADEIRA">Madeira</option>
-                <option value="METALICO">Metálico</option>
-                <option value="FIBRA">Fibra</option>
-                <option value="PONTO_TOPOGRAFICO">Ponto Topográfico</option>
-              </select>
-              <div className="flex gap-1 mt-1">
+          {/* BLOCO 1 — IDENTIFICAÇÃO E PORTE */}
+          <div className="rounded-xl border border-slate-700/70 p-3 space-y-2.5 bg-slate-950/25">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-black uppercase tracking-wider text-amber-400">
+                1. Identificação e Porte do Poste
+              </span>
+              <div className="flex items-center gap-1.5 text-[11px]">
+                <span className="opacity-75 font-semibold">Alt./Esforço Legível?</span>
                 {(
                   [
-                    ['CIRCULAR', 'Circular'],
-                    ['DUPLO_T', 'Duplo T'],
-                    ['MADEIRA', 'Madeira'],
+                    [true, 'Sim'],
+                    [false, 'Não'],
                   ] as const
                 ).map(([val, lbl]) => (
                   <button
-                    key={val}
+                    key={lbl}
                     type="button"
-                    onClick={() => setPoleType(val)}
-                    className={`flex-1 py-0.5 rounded text-[10px] font-bold border ${
-                      poleType === val
-                        ? 'border-amber-500 bg-amber-500/20 text-amber-400'
+                    onClick={() => setHeightLoadLegible(val)}
+                    className={`px-2 py-0.5 rounded font-bold border ${
+                      heightLoadLegible === val
+                        ? val
+                          ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
+                          : 'border-rose-500 bg-rose-500/20 text-rose-300'
                         : 'border-slate-700 opacity-65'
                     }`}
                   >
@@ -814,85 +925,611 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 ))}
               </div>
             </div>
-            <div>
-              <label className="text-[11px] font-semibold opacity-75">
-                Altura / Esforço
-              </label>
-              <select
-                value={`${poleHeightM}/${poleLoadDaN}`}
-                onChange={(e) => {
-                  const [h, l] = e.target.value.split('/').map(Number);
-                  setPoleHeightM(h);
-                  setPoleLoadDaN(l);
-                }}
-                className={`mt-1 w-full rounded-lg border px-2 py-2 text-xs font-mono ${inputBg}`}
-              >
-                {HEIGHT_LOAD_PRESETS.map((p) => (
-                  <option key={p} value={p}>
-                    {p} daN
-                  </option>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              <div>
+                <label className="text-[11px] font-semibold opacity-75">ID Ponto</label>
+                <input
+                  type="text"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  className={`mt-1 w-full rounded-lg border px-2.5 py-2 text-xs font-mono font-bold ${inputBg}`}
+                  required
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold opacity-75">Cota Z (m)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={elevation}
+                  onChange={(e) => setElevation(Number(e.target.value))}
+                  className={`mt-1 w-full rounded-lg border px-2.5 py-2 text-xs font-mono ${inputBg}`}
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold opacity-75">Tipo</label>
+                <select
+                  value={poleType}
+                  onChange={(e) => setPoleType(e.target.value as PoleType)}
+                  className={`mt-1 w-full rounded-lg border px-2 py-2 text-xs ${inputBg}`}
+                >
+                  <option value="CIRCULAR">Circular</option>
+                  <option value="DUPLO_T">Duplo T (DT)</option>
+                  <option value="MADEIRA">Madeira</option>
+                  <option value="METALICO">Metálico</option>
+                  <option value="FIBRA">Fibra</option>
+                  <option value="PONTO_TOPOGRAFICO">Topográfico</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold opacity-75">Altura (9–15m)</label>
+                <select
+                  value={poleHeightM}
+                  onChange={(e) => setPoleHeightM(Number(e.target.value))}
+                  className={`mt-1 w-full rounded-lg border px-2 py-2 text-xs font-mono ${inputBg}`}
+                >
+                  {[9, 10, 11, 12, 13, 14, 15].map((h) => (
+                    <option key={h} value={h}>
+                      {h} m
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold opacity-75">Esforço (daN)</label>
+                <select
+                  value={poleLoadDaN}
+                  onChange={(e) => setPoleLoadDaN(Number(e.target.value))}
+                  className={`mt-1 w-full rounded-lg border px-2 py-2 text-xs font-mono ${inputBg}`}
+                >
+                  {[150, 200, 300, 400, 600, 800, 1000].map((l) => (
+                    <option key={l} value={l}>
+                      {l} daN
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {HEIGHT_LOAD_PRESETS.map((p) => {
+                const active = `${poleHeightM}/${poleLoadDaN}` === p;
+                return (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => {
+                      const [h, l] = p.split('/').map(Number);
+                      setPoleHeightM(h);
+                      setPoleLoadDaN(l);
+                    }}
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                      active
+                        ? 'border-amber-500 bg-amber-500/20 text-amber-300'
+                        : 'border-slate-700 opacity-70'
+                    }`}
+                  >
+                    {p}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* BLOCO 2 — ESTRUTURA DA REDE (MT / BT + PASSANTE / ENCABEÇADA) */}
+          <div className="rounded-xl border border-slate-700/70 p-3 space-y-2.5 bg-slate-950/25">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-black uppercase tracking-wider text-sky-400">
+                2. Estrutura da Rede (MT / BT)
+              </span>
+              <div className="flex gap-1 text-[11px]">
+                {(
+                  [
+                    ['PASSANTE', 'Passante'],
+                    ['ENCABECADA', 'Encabeçada'],
+                  ] as const
+                ).map(([cfg, lbl]) => (
+                  <button
+                    key={cfg}
+                    type="button"
+                    onClick={() => setStructureConfig(cfg)}
+                    className={`px-2.5 py-0.5 rounded-lg font-bold border ${
+                      structureConfig === cfg
+                        ? 'border-sky-400 bg-sky-500/20 text-sky-300'
+                        : 'border-slate-700 opacity-70'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
                 ))}
-              </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div>
+                <label className="text-[11px] font-semibold opacity-75">
+                  Estrutura MT (ND 2.7)
+                </label>
+                <input
+                  type="text"
+                  value={structureMt}
+                  onChange={(e) => setStructureMt(e.target.value)}
+                  placeholder="N1, N2, M3, CE1..."
+                  className={`mt-1 w-full rounded-lg border px-2.5 py-1.5 text-xs ${inputBg}`}
+                />
+                <div className="flex flex-wrap gap-1 mt-1">
+                  {['N1', 'N2', 'N3', 'N4', 'M3', 'B1', 'CE1', 'CE3', 'CE4'].map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setStructureMt(st)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                        structureMt === st
+                          ? 'border-sky-400 bg-sky-500/20 text-sky-300'
+                          : 'border-slate-700 opacity-70'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold opacity-75">
+                  Estrutura BT
+                </label>
+                <input
+                  type="text"
+                  value={structureBt}
+                  onChange={(e) => setStructureBt(e.target.value)}
+                  placeholder="SI-1, SI-3..."
+                  className={`mt-1 w-full rounded-lg border px-2.5 py-1.5 text-xs ${inputBg}`}
+                />
+                <div className="flex flex-wrap gap-1 mt-1">
+                  {['SI-1', 'SI-2', 'SI-3', 'SI-4'].map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setStructureBt(st)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                        structureBt === st
+                          ? 'border-sky-400 bg-sky-500/20 text-sky-300'
+                          : 'border-slate-700 opacity-70'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold opacity-75">
+                  Luminária IP (ND 4.5 — LED / Braço)
+                </label>
+                <div className="grid grid-cols-3 gap-1 mt-1">
+                  <select
+                    value={luminaireModel}
+                    onChange={(e) => {
+                      const m = e.target.value;
+                      setLuminaireModel(m);
+                      setLuminaireType(
+                        m === 'Sem IP'
+                          ? ''
+                          : `${m.startsWith('VS') ? 'VS' : 'LED'} ${luminairePowerW}W`,
+                      );
+                    }}
+                    className={`rounded-lg border px-1.5 py-1.5 text-[11px] ${inputBg}`}
+                    title="Modelo"
+                  >
+                    <option value="LED Viária">LED Viária</option>
+                    <option value="LED Decorativa">LED Decor.</option>
+                    <option value="VS">Vapor Sódio</option>
+                    <option value="Sem IP">Sem IP</option>
+                  </select>
+                  <select
+                    value={luminairePowerW}
+                    onChange={(e) => {
+                      const w = Number(e.target.value);
+                      setLuminairePowerW(w);
+                      if (luminaireModel !== 'Sem IP') {
+                        setLuminaireType(
+                          `${luminaireModel.startsWith('VS') ? 'VS' : 'LED'} ${w}W`,
+                        );
+                      }
+                    }}
+                    className={`rounded-lg border px-1.5 py-1.5 text-[11px] font-mono ${inputBg}`}
+                    title="Potência (W)"
+                  >
+                    {[50, 60, 80, 100, 120, 150, 180, 240].map((w) => (
+                      <option key={w} value={w}>
+                        {w}W
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={luminaireArm}
+                    onChange={(e) => setLuminaireArm(e.target.value)}
+                    className={`rounded-lg border px-1.5 py-1.5 text-[11px] ${inputBg}`}
+                    title="Comprimento do Braço"
+                  >
+                    <option value="Braço 1,0m">Br. 1,0m</option>
+                    <option value="Braço 1,5m">Br. 1,5m</option>
+                    <option value="Braço curvo 2,0m">Br. 2,0m</option>
+                    <option value="Braço longo 3,0m">Br. 3,0m</option>
+                    <option value="Braço longo 4,0m">Br. 4,0m</option>
+                  </select>
+                </div>
+                <input
+                  type="text"
+                  value={luminaireType}
+                  onChange={(e) => setLuminaireType(e.target.value)}
+                  placeholder="LED 150W (vazio se sem luminária)"
+                  className={`mt-1 w-full rounded-lg border px-2 py-1 text-[11px] ${inputBg}`}
+                />
+              </div>
             </div>
           </div>
 
-          {/* Structures & IP */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            <div>
-              <label className="text-[11px] font-semibold opacity-75">
-                Estrutura MT (ND 2.7)
-              </label>
-              <input
-                type="text"
-                value={structureMt}
-                onChange={(e) => setStructureMt(e.target.value)}
-                placeholder="N1, N4, CE1..."
-                className={`mt-1 w-full rounded-lg border px-2.5 py-2 text-xs ${inputBg}`}
-              />
+          {/* BLOCO 3 — PATOLOGIAS, CONDIÇÃO ESTRUTURAL E ALINHAMENTO VIÁRIO */}
+          <div className="rounded-xl border border-rose-500/40 p-3 space-y-2.5 bg-rose-500/5">
+            <div className="text-[11px] font-black uppercase tracking-wider text-rose-400">
+              3. Condição Estrutural, Patologias e Alinhamento ao Meio-Fio
             </div>
-            <div>
-              <label className="text-[11px] font-semibold opacity-75">
-                Estrutura BT
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-semibold opacity-75 block">
+                Condição Física do Poste
               </label>
-              <input
-                type="text"
-                value={structureBt}
-                onChange={(e) => setStructureBt(e.target.value)}
-                placeholder="SI-1, SI-3..."
-                className={`mt-1 w-full rounded-lg border px-2.5 py-2 text-xs ${inputBg}`}
-              />
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    ['BOM_ESTADO', 'Bom Estado'],
+                    ['DETERIORADO', 'Deteriorado'],
+                    ['COM_TRINCAS', 'Com Trincas'],
+                    ['TOPO_TRINCADO', 'Topo Trincado'],
+                    ['FLETIDO_INCLINADO', 'Fletido / Inclinado'],
+                  ] as const
+                ).map(([val, lbl]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setPhysicalCondition(val)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+                      physicalCondition === val
+                        ? val === 'BOM_ESTADO'
+                          ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
+                          : 'border-rose-500 bg-rose-500/25 text-rose-200'
+                        : 'border-slate-700 opacity-75'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
             </div>
-            <div>
-              <label className="text-[11px] font-semibold opacity-75">
-                Luminária IP (ND 4.5)
-              </label>
-              <input
-                type="text"
-                value={luminaireType}
-                onChange={(e) => setLuminaireType(e.target.value)}
-                placeholder="LED 150W"
-                className={`mt-1 w-full rounded-lg border px-2.5 py-2 text-xs ${inputBg}`}
-              />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="text-[11px] font-semibold opacity-75 block mb-1">
+                  Condição da Cruzeta
+                </label>
+                <div className="flex gap-1.5">
+                  {(
+                    [
+                      ['BOA', 'Boa'],
+                      ['DETERIORADA', 'Deteriorada'],
+                    ] as const
+                  ).map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => {
+                        setCrossarmCondition(val);
+                        if (val === 'DETERIORADA') {
+                          setPathologies((prev) =>
+                            prev.includes('CRUZETA_DETERIORADA')
+                              ? prev
+                              : [...prev, 'CRUZETA_DETERIORADA'],
+                          );
+                        } else {
+                          setPathologies((prev) =>
+                            prev.filter((p) => p !== 'CRUZETA_DETERIORADA'),
+                          );
+                        }
+                      }}
+                      className={`flex-1 py-1.5 rounded-lg text-[11px] font-bold border ${
+                        crossarmCondition === val
+                          ? val === 'BOA'
+                            ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
+                            : 'border-rose-500 bg-rose-500/25 text-rose-200'
+                          : 'border-slate-700 opacity-75'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-semibold opacity-75 block mb-1">
+                  Alinhamento Viário (Meio-Fio)
+                </label>
+                <div className="flex gap-1.5">
+                  {(
+                    [
+                      ['ALINHADO', 'Alinhado ao Meio-Fio'],
+                      ['FORA_ALINHAMENTO', 'Fora do Alinhamento'],
+                    ] as const
+                  ).map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => {
+                        setCurbAlignment(val);
+                        if (val === 'FORA_ALINHAMENTO') {
+                          setPathologies((prev) =>
+                            prev.includes('FORA_MEIO_FIO')
+                              ? prev
+                              : [...prev, 'FORA_MEIO_FIO'],
+                          );
+                        } else {
+                          setPathologies((prev) =>
+                            prev.filter((p) => p !== 'FORA_MEIO_FIO'),
+                          );
+                        }
+                      }}
+                      className={`flex-1 py-1.5 rounded-lg text-[11px] font-bold border ${
+                        curbAlignment === val
+                          ? val === 'ALINHADO'
+                            ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
+                            : 'border-amber-500 bg-amber-500/25 text-amber-200'
+                          : 'border-slate-700 opacity-75'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
-            <div>
-              <label className="text-[11px] font-semibold opacity-75">
-                Trafo (kVA)
-              </label>
-              <input
-                type="number"
-                step="0.5"
-                value={transformerKva}
-                onChange={(e) => setTransformerKva(e.target.value)}
-                placeholder="Ex: 75"
-                className={`mt-1 w-full rounded-lg border px-2.5 py-2 text-xs ${inputBg}`}
-              />
+
+            {curbAlignment === 'FORA_ALINHAMENTO' && (
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <div>
+                  <label className="text-[11px] font-semibold text-amber-300">
+                    Distância de Correção (m)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    value={curbOffsetM}
+                    onChange={(e) => setCurbOffsetM(e.target.value)}
+                    placeholder="Ex: 1.20"
+                    className={`mt-1 w-full rounded-lg border border-amber-500/50 px-2.5 py-1.5 text-xs font-mono ${inputBg}`}
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-amber-300">
+                    Sentido da Correção
+                  </label>
+                  <input
+                    type="text"
+                    value={curbCorrectionDirection}
+                    onChange={(e) => setCurbCorrectionDirection(e.target.value)}
+                    placeholder="Ex: Recuar 1,2m do meio-fio"
+                    className={`mt-1 w-full rounded-lg border border-amber-500/50 px-2.5 py-1.5 text-xs ${inputBg}`}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2 pt-1 border-t border-slate-700/40 text-[11px]">
+              {(
+                [
+                  ['FLETIDO', 'Poste Fletido'],
+                  ['TRINCADO', 'Trincado'],
+                  ['TOPO_TRINCADO', 'Topo Trincado'],
+                  ['CRUZETA_DETERIORADA', 'Cruzeta Deteriorada'],
+                  ['FORA_MEIO_FIO', 'Fora do Meio-Fio'],
+                ] as const
+              ).map(([codeP, lbl]) => {
+                const checked = pathologies.includes(codeP);
+                return (
+                  <label
+                    key={codeP}
+                    className={`px-2 py-1 rounded-lg border cursor-pointer flex items-center gap-1.5 font-semibold ${
+                      checked
+                        ? 'border-rose-500 bg-rose-500/20 text-rose-200'
+                        : 'border-slate-700 opacity-75'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => {
+                        setPathologies((prev) =>
+                          prev.includes(codeP)
+                            ? prev.filter((x) => x !== codeP)
+                            : [...prev, codeP],
+                        );
+                        if (!checked) {
+                          if (codeP === 'CRUZETA_DETERIORADA') setCrossarmCondition('DETERIORADA');
+                          if (codeP === 'FORA_MEIO_FIO') setCurbAlignment('FORA_ALINHAMENTO');
+                          if (codeP === 'FLETIDO') setPhysicalCondition('FLETIDO_INCLINADO');
+                          if (codeP === 'TOPO_TRINCADO') setPhysicalCondition('TOPO_TRINCADO');
+                          if (codeP === 'TRINCADO') setPhysicalCondition('COM_TRINCAS');
+                        }
+                      }}
+                      className="accent-rose-500"
+                    />
+                    {lbl}
+                  </label>
+                );
+              })}
             </div>
           </div>
 
-          {/* Equipamentos Padrão CEMIG (Estais, Transformador + Para-raios, Chaves) */}
+          {/* BLOCO 4 — EQUIPAMENTOS E PROTEÇÃO + BLOCOS CEMIG */}
           <div className="rounded-xl border border-slate-700/70 p-3 space-y-2.5 bg-slate-950/30">
             <div className="text-[11px] font-black uppercase tracking-wider text-amber-400">
-              Equipamentos Padrão CEMIG (Blocos Croqui & CAD)
+              4. Equipamentos, Proteção e Blocos CEMIG
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+              <div>
+                <label className="text-[11px] font-semibold opacity-75">
+                  Transformador (kVA)
+                </label>
+                <input
+                  type="number"
+                  step="0.5"
+                  value={transformerKva}
+                  onChange={(e) => setTransformerKva(e.target.value)}
+                  placeholder="Ex: 45, 75, 112.5"
+                  className={`mt-1 w-full rounded-lg border px-2.5 py-1.5 text-xs ${inputBg}`}
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold opacity-75 block mb-1">
+                  Fases do Trafo
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      ['MONOFASICO', '1Φ Mono'],
+                      ['TRIFASICO', '3Φ Trif.'],
+                    ] as const
+                  ).map(([ph, lbl]) => (
+                    <button
+                      key={ph}
+                      type="button"
+                      onClick={() => setTransformerPhase(ph)}
+                      className={`py-1.5 rounded-lg text-[11px] font-bold border ${
+                        transformerPhase === ph
+                          ? 'border-amber-500 bg-amber-500/20 text-amber-300'
+                          : 'border-slate-700 opacity-75'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="text-[11px] font-semibold opacity-75 block mb-1">
+                  Categoria do Transformador
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      ['NORMAL', 'Normal'],
+                      ['EXCLUSIVO', 'Exclusivo'],
+                      ['CHAVE_DESLOCADA', 'Chave Deslocada'],
+                    ] as const
+                  ).map(([cat, lbl]) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setTransformerCategory(cat)}
+                      className={`py-1.5 rounded-lg text-[11px] font-bold border ${
+                        transformerCategory === cat
+                          ? 'border-amber-500 bg-amber-500/20 text-amber-300'
+                          : 'border-slate-700 opacity-75'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-[11px] font-semibold opacity-75 block mb-1">
+                Equipamentos Especiais
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    ['RELIGADOR', 'Religador'],
+                    ['CHAVE_FUSIVEL', 'Chave Fusível'],
+                    ['BANCO_CAPACITORES', 'Banco de Capacitores'],
+                    ['MEDICAO_BIT', 'Medição BIT'],
+                  ] as const
+                ).map(([eq, lbl]) => {
+                  const active = specialEquipment.includes(eq);
+                  return (
+                    <button
+                      key={eq}
+                      type="button"
+                      onClick={() =>
+                        setSpecialEquipment((prev) =>
+                          prev.includes(eq)
+                            ? prev.filter((x) => x !== eq)
+                            : [...prev, eq],
+                        )
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+                        active
+                          ? 'border-sky-400 bg-sky-500/20 text-sky-300'
+                          : 'border-slate-700 opacity-75'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-3 pt-1 text-[11px]">
+              <label className="flex items-center gap-1.5 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={hasSurgeArrester}
+                  onChange={(e) => setHasSurgeArrester(e.target.checked)}
+                  className="accent-amber-500"
+                />
+                Para-raios MT
+              </label>
+              <label className="flex items-center gap-1.5 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={hasSurgeArresterBt}
+                  onChange={(e) => setHasSurgeArresterBt(e.target.checked)}
+                  className="accent-amber-500"
+                />
+                Para-raios BT
+              </label>
+              <label className="flex items-center gap-1.5 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={grounding}
+                  onChange={(e) => setGrounding(e.target.checked)}
+                  className="accent-amber-500"
+                />
+                Aterramento
+              </label>
+            </div>
+
+            {/* BLOCO 5 — SECCIONAMENTO BT */}
+            <div className="pt-2 border-t border-slate-700/50 flex items-center justify-between">
+              <span className="text-[11px] font-black uppercase tracking-wider text-emerald-400">
+                5. Seccionamento de BT no Poste
+              </span>
+              <button
+                type="button"
+                onClick={() => setHasBtSectioning((v) => !v)}
+                className={`px-3 py-1 rounded-full text-[11px] font-black border transition ${
+                  hasBtSectioning
+                    ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                    : 'border-slate-600 opacity-70'
+                }`}
+              >
+                {hasBtSectioning ? 'SIM — BT Seccionada' : 'NÃO'}
+              </button>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

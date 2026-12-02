@@ -1,0 +1,307 @@
+import type {
+  CemigBlockCategory,
+  CemigBlockKind,
+  PoleStatus,
+  SurveyPoint,
+} from '../types/models';
+
+export interface CemigBlockDefinition {
+  kind: CemigBlockKind;
+  category: CemigBlockCategory;
+  name: string;
+  shortLabel: string;
+  defaultStatus: PoleStatus;
+  dxfBlockName: string;
+  dxfLayer: string;
+  defaultLabel?: string;
+  defaultKva?: number;
+  defaultPowerW?: number;
+}
+
+export const CEMIG_BLOCK_CATEGORY_LABELS: Record<CemigBlockCategory, string> = {
+  POSTES: 'Postes',
+  TRAFOS: 'Trafos',
+  PROTECAO: 'Proteção / Estai',
+  MANOBRA_IP: 'Manobra / IP',
+  REFERENCIAS: 'Referências',
+};
+
+export const CEMIG_BLOCK_CATALOG: CemigBlockDefinition[] = [
+  // POSTES
+  {
+    kind: 'POSTE_EXISTENTE',
+    category: 'POSTES',
+    name: 'Poste Circular Existente',
+    shortLabel: 'P. Exist.',
+    defaultStatus: 'EXISTENTE',
+    dxfBlockName: 'POSTE_CIRC_EXIST',
+    dxfLayer: 'CEMIG_EXISTENTE',
+  },
+  {
+    kind: 'POSTE_NOVO',
+    category: 'POSTES',
+    name: 'Poste Novo / Projetado',
+    shortLabel: 'P. Novo',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'POSTE_NOVO',
+    dxfLayer: 'CEMIG_IMPLANTAR',
+  },
+  {
+    kind: 'POSTE_RETIRAR',
+    category: 'POSTES',
+    name: 'Poste a Retirar',
+    shortLabel: 'P. Retirar',
+    defaultStatus: 'RETIRAR',
+    dxfBlockName: 'POSTE_REMOVER',
+    dxfLayer: 'CEMIG_RETIRAR',
+  },
+  {
+    kind: 'POSTE_DESLOCAR',
+    category: 'POSTES',
+    name: 'Poste a Deslocar',
+    shortLabel: 'P. Desl.',
+    defaultStatus: 'DESLOCAR',
+    dxfBlockName: 'POSTE_DESLOCAR',
+    dxfLayer: 'CEMIG_DESLOCAR',
+  },
+
+  // TRAFOS
+  {
+    kind: 'TRAFO_MONO',
+    category: 'TRAFOS',
+    name: 'Trafo Monofásico',
+    shortLabel: 'Trafo 1Φ',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'TRAFO_CEMIG',
+    dxfLayer: 'TRANSFORMADORES',
+    defaultLabel: 'Trafo 1Φ',
+    defaultKva: 15,
+  },
+  {
+    kind: 'TRAFO_TRIFASICO',
+    category: 'TRAFOS',
+    name: 'Trafo Trifásico',
+    shortLabel: 'Trafo 3Φ',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'TRAFO_CEMIG',
+    dxfLayer: 'TRANSFORMADORES',
+    defaultLabel: 'Trafo 3Φ',
+    defaultKva: 75,
+  },
+  {
+    kind: 'TRAFO_EXCLUSIVO',
+    category: 'TRAFOS',
+    name: 'Trafo Exclusivo Particular',
+    shortLabel: 'Trafo Excl.',
+    defaultStatus: 'EXISTENTE',
+    dxfBlockName: 'TRAFO_CEMIG',
+    dxfLayer: 'TRANSFORMADORES',
+    defaultLabel: 'Trafo Excl.',
+    defaultKva: 45,
+  },
+
+  // PROTECAO & ATERRAMENTO & ESTAIS
+  {
+    kind: 'PARA_RAIOS_MT',
+    category: 'PROTECAO',
+    name: 'Para-Raios MT',
+    shortLabel: 'PR-MT',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'PARA_RAIOS_MT',
+    dxfLayer: 'CEMIG_PROTECAO',
+    defaultLabel: 'PR MT',
+  },
+  {
+    kind: 'PARA_RAIOS_BT',
+    category: 'PROTECAO',
+    name: 'Para-Raios BT',
+    shortLabel: 'PR-BT',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'PARA_RAIOS_BT',
+    dxfLayer: 'CEMIG_PROTECAO',
+    defaultLabel: 'PR BT',
+  },
+  {
+    kind: 'ATERRAMENTO',
+    category: 'PROTECAO',
+    name: 'Aterramento / Terra',
+    shortLabel: 'Terra',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'ATERRAMENTO',
+    dxfLayer: 'CEMIG_PROTECAO',
+    defaultLabel: 'ATERR.',
+  },
+  {
+    kind: 'ESTAI_ANCORA',
+    category: 'PROTECAO',
+    name: 'Estai de Âncora',
+    shortLabel: 'Estai Ânc.',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'ESTAI_ANCORA',
+    dxfLayer: 'ESTAIS',
+  },
+  {
+    kind: 'ESTAI_CONTRA_POSTE',
+    category: 'PROTECAO',
+    name: 'Estai Contra-Poste / Passeio',
+    shortLabel: 'Estai C.P.',
+    defaultStatus: 'EXISTENTE',
+    dxfBlockName: 'ESTAI_CONTRA_POSTE',
+    dxfLayer: 'ESTAIS',
+  },
+
+  // MANOBRA / SECCIONAMENTO / IP
+  {
+    kind: 'CHAVE_FUSIVEL',
+    category: 'MANOBRA_IP',
+    name: 'Chave Fusível',
+    shortLabel: 'Ch. Fus.',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'CHAVE_FUSIVEL',
+    dxfLayer: 'CHAVES',
+    defaultLabel: 'CF',
+  },
+  {
+    kind: 'CHAVE_FACA',
+    category: 'MANOBRA_IP',
+    name: 'Chave Faca / Seccionadora',
+    shortLabel: 'Ch. Faca',
+    defaultStatus: 'EXISTENTE',
+    dxfBlockName: 'CHAVE_FACA',
+    dxfLayer: 'CHAVES',
+    defaultLabel: 'CH',
+  },
+  {
+    kind: 'RELIGADOR',
+    category: 'MANOBRA_IP',
+    name: 'Religador Automático',
+    shortLabel: 'Religador',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'RELIGADOR',
+    dxfLayer: 'CHAVES',
+    defaultLabel: 'RA',
+  },
+  {
+    kind: 'SECCIONAMENTO_BT',
+    category: 'MANOBRA_IP',
+    name: 'Seccionamento de BT',
+    shortLabel: 'Secc. BT',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'SECCIONAMENTO_BT',
+    dxfLayer: 'CHAVES',
+    defaultLabel: 'S-BT',
+  },
+  {
+    kind: 'MEDICAO_BIT',
+    category: 'MANOBRA_IP',
+    name: 'Medição BIT',
+    shortLabel: 'Med. BIT',
+    defaultStatus: 'EXISTENTE',
+    dxfBlockName: 'MEDICAO_BIT',
+    dxfLayer: 'CEMIG_BLOCOS',
+    defaultLabel: 'BIT',
+  },
+  {
+    kind: 'LUMINARIA_LED',
+    category: 'MANOBRA_IP',
+    name: 'Luminária LED IP',
+    shortLabel: 'LED IP',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'LUMINARIA_LED',
+    dxfLayer: 'CEMIG_IP',
+    defaultLabel: 'LED 150W',
+    defaultPowerW: 150,
+  },
+
+  // REFERENCIAS
+  {
+    kind: 'SETA_NORTE',
+    category: 'REFERENCIAS',
+    name: 'Seta de Norte',
+    shortLabel: 'Norte',
+    defaultStatus: 'EXISTENTE',
+    dxfBlockName: 'SETA_NORTE',
+    dxfLayer: 'CEMIG_BLOCOS',
+    defaultLabel: 'N',
+  },
+  {
+    kind: 'FLUXO_CIRCUITO',
+    category: 'REFERENCIAS',
+    name: 'Fluxo / Sentido Circuito',
+    shortLabel: 'Fluxo',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'FLUXO_CIRCUITO',
+    dxfLayer: 'CEMIG_BLOCOS',
+    defaultLabel: 'FLUXO',
+  },
+  {
+    kind: 'EDIFICACAO',
+    category: 'REFERENCIAS',
+    name: 'Edificação / Imóvel',
+    shortLabel: 'Edific.',
+    defaultStatus: 'EXISTENTE',
+    dxfBlockName: 'EDIFICACAO_BLOCO',
+    dxfLayer: 'EDIFICACAO_LOTE',
+    defaultLabel: 'EDIF.',
+  },
+  {
+    kind: 'ARVORE',
+    category: 'REFERENCIAS',
+    name: 'Árvore / Vegetação',
+    shortLabel: 'Árvore',
+    defaultStatus: 'RETIRAR',
+    dxfBlockName: 'ARVORE_PODA',
+    dxfLayer: 'CEMIG_PODAS',
+  },
+];
+
+export function findCemigBlockDefinition(
+  kind: CemigBlockKind,
+): CemigBlockDefinition {
+  return (
+    CEMIG_BLOCK_CATALOG.find((b) => b.kind === kind) ?? CEMIG_BLOCK_CATALOG[0]
+  );
+}
+
+/**
+ * Builds human-readable technical tags describing all coupled equipment
+ * in a composite pole block for callout, tooltip, and DXF attributes.
+ */
+export function buildCompositePoleSummary(pt: SurveyPoint): string[] {
+  const tags: string[] = [];
+  if (pt.transformerKva) {
+    const phase = pt.transformerPhase === 'MONOFASICO' ? '1Φ' : '3Φ';
+    const cat =
+      pt.transformerCategory === 'EXCLUSIVO'
+        ? ' Excl.'
+        : pt.transformerCategory === 'CHAVE_DESLOCADA'
+          ? ' Ch.Desl.'
+          : '';
+    tags.push(`Trafo ${phase} ${pt.transformerKva}kVA${cat}`);
+  }
+  if (pt.hasSurgeArrester) tags.push('PR-MT');
+  if (pt.hasSurgeArresterBt) tags.push('PR-BT');
+  if (pt.grounding) tags.push('Terra');
+  if (pt.switchType) {
+    tags.push(
+      pt.switchType === 'CHAVE_FUSIVEL'
+        ? 'Ch.Fusível'
+        : pt.switchType === 'CHAVE_CAMARA_EXTINCAO'
+          ? 'Ch.Câmara'
+          : 'Ch.Faca',
+    );
+  }
+  if (pt.specialEquipment?.includes('RELIGADOR')) tags.push('Religador');
+  if (pt.specialEquipment?.includes('MEDICAO_BIT')) tags.push('Med.BIT');
+  if (pt.specialEquipment?.includes('BANCO_CAPACITORES')) tags.push('B.Cap.');
+  if (pt.hasBtSectioning) tags.push('Secc.BT');
+  if (pt.guyWireType || pt.guyWire) tags.push('Estai');
+  if (pt.luminaireType || pt.luminairePowerW) {
+    tags.push(
+      pt.luminairePowerW
+        ? `LED ${pt.luminairePowerW}W`
+        : pt.luminaireType || 'IP',
+    );
+  }
+  return tags;
+}

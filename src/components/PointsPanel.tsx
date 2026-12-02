@@ -101,7 +101,7 @@ export const PointsPanel: React.FC<PointsPanelProps> = ({
           />
         </div>
         <div className="flex gap-1.5 overflow-x-auto">
-          {(['ALL', 'IMPLANTAR', 'EXISTENTE', 'RETIRAR'] as const).map((st) => {
+          {(['ALL', 'IMPLANTAR', 'EXISTENTE', 'RETIRAR', 'DESLOCAR'] as const).map((st) => {
             const active = statusFilter === st;
             const hex = st === 'ALL' ? '#F59E0B' : CEMIG_COLORS[st].hex;
             return (
