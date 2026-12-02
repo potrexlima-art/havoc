@@ -12,7 +12,82 @@ import {
 } from '../spanCables';
 import { computeClearanceFootprintUtm } from '../clearanceTemplates';
 import { findCemigBlockDefinition } from '../cemigBlocksCatalog';
+import { latLngToUtm } from '../coords';
+import {
+  formatPoleCurbClearanceTag,
+  formatPoleNumberBalloon,
+  formatRemoEffortTag,
+  formatRemoLuminaireTag,
+  formatRemoPoleSpec,
+  formatRemoSwitchTag,
+  formatRemoTransformerTag,
+  resolveRemovalAnnotation,
+} from '../remoCemigFormatting';
+import { planRealScaleSheets } from '../sheetPagination';
 import type { ExportBundle } from './types';
+
+function resolveLabelUtmOffset(
+  labelOffsets:
+    | Record<string, { dx: number; dy: number; dE?: number; dN?: number }>
+    | undefined,
+  key: string,
+): { dE: number; dN: number; moved: boolean } {
+  const entry = labelOffsets?.[key];
+  if (!entry) return { dE: 0, dN: 0, moved: false };
+  const dE =
+    typeof entry.dE === 'number' && Number.isFinite(entry.dE)
+      ? entry.dE
+      : safeNum(entry.dx, 0) * 0.12;
+  const dN =
+    typeof entry.dN === 'number' && Number.isFinite(entry.dN)
+      ? entry.dN
+      : -safeNum(entry.dy, 0) * 0.12;
+  return {
+    dE,
+    dN,
+    moved:
+      Math.hypot(dE, dN) > 0.25 ||
+      Math.hypot(safeNum(entry.dx, 0), safeNum(entry.dy, 0)) > 3,
+  };
+}
+
+function safeNum(val: unknown, fallback = 0): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function safeStatus(status?: PoleStatus): PoleStatus {
+  if (
+    status === 'IMPLANTAR' ||
+    status === 'EXISTENTE' ||
+    status === 'RETIRAR' ||
+    status === 'DESLOCAR'
+  ) {
+    return status;
+  }
+  return 'EXISTENTE';
+}
+
+function resolveSafeUtm(
+  easting: number | undefined,
+  northing: number | undefined,
+  lat: number | undefined,
+  lng: number | undefined,
+  utmZone = 23,
+): { easting: number; northing: number } {
+  const eOk = typeof easting === 'number' && Number.isFinite(easting) && easting > 1000;
+  const nOk = typeof northing === 'number' && Number.isFinite(northing) && northing > 1000;
+  if (eOk && nOk) {
+    return { easting, northing };
+  }
+  const latOk = typeof lat === 'number' && Number.isFinite(lat) && Math.abs(lat) <= 90;
+  const lngOk = typeof lng === 'number' && Number.isFinite(lng) && Math.abs(lng) <= 180;
+  if (latOk && lngOk && (lat !== 0 || lng !== 0)) {
+    const conv = latLngToUtm(lat, lng, utmZone || 23);
+    return { easting: conv.easting, northing: conv.northing };
+  }
+  return { easting: safeNum(easting, 0), northing: safeNum(northing, 0) };
+}
 
 function rotateOffset(dx: number, dy: number, deg: number): [number, number] {
   if (!deg) return [dx, dy];
@@ -589,6 +664,18 @@ function dxfEquipmentBlocks(): string {
     ].join('\n'),
   );
 
+  // 22. Seta de Esforço Resultante (daN)
+  blocks.push(
+    [
+      ...dxfBlockHeader('EFFORT_ARROW'),
+      ...dxfLineEntity(0, 0, 2.4, 0),
+      ...dxfLineEntity(1.75, 0.42, 2.4, 0),
+      ...dxfLineEntity(1.75, -0.42, 2.4, 0),
+      '0',
+      'ENDBLK',
+    ].join('\n'),
+  );
+
   return blocks.join('\n');
 }
 
@@ -614,12 +701,39 @@ function resolveDxfPoleBlock(pt: SurveyPoint): {
   return { blockName: 'POSTE_CIRC_EXIST', aci: 5 }; // Azul
 }
 
-function cleanDxfText(value: string): string {
-  return value.replace(/[\r\n]/g, ' ').slice(0, 120);
+function cleanDxfText(value: unknown): string {
+  return String(value ?? '')
+    .replace(/[\u2013\u2014]/g, '-')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x20-\x7E\u00B0\u00B1\u00B2\u00B3\u00B5\u00D8\u00F8]/g, ' ')
+    .replace(/[\r\n]+/g, ' ')
+    .trim()
+    .slice(0, 120);
 }
 
 export function generateDxfString(bundle: ExportBundle): string {
-  const { points, spans, prunings, serviceDrops } = bundle;
+  const { points = [], spans = [], prunings = [], serviceDrops = [] } = bundle;
+  const fallbackZone = bundle.project?.utmZone || 23;
+
+  const safeCoordsByPointId = new Map<
+    string,
+    { easting: number; northing: number; elevation: number }
+  >();
+  for (const pt of points) {
+    const u = resolveSafeUtm(
+      pt.easting,
+      pt.northing,
+      pt.lat,
+      pt.lng,
+      pt.utmZone || fallbackZone,
+    );
+    safeCoordsByPointId.set(pt.id, {
+      easting: u.easting,
+      northing: u.northing,
+      elevation: safeNum(pt.elevation, 0),
+    });
+  }
 
   let minE = Infinity;
   let minN = Infinity;
@@ -627,22 +741,25 @@ export function generateDxfString(bundle: ExportBundle): string {
   let maxN = -Infinity;
 
   for (const pt of points) {
-    if (pt.easting < minE) minE = pt.easting;
-    if (pt.northing < minN) minN = pt.northing;
-    if (pt.easting > maxE) maxE = pt.easting;
-    if (pt.northing > maxN) maxN = pt.northing;
+    const u = safeCoordsByPointId.get(pt.id)!;
+    if (u.easting < minE) minE = u.easting;
+    if (u.northing < minN) minN = u.northing;
+    if (u.easting > maxE) maxE = u.easting;
+    if (u.northing > maxN) maxN = u.northing;
   }
   for (const pd of prunings) {
-    if (pd.easting < minE) minE = pd.easting;
-    if (pd.northing < minN) minN = pd.northing;
-    if (pd.easting > maxE) maxE = pd.easting;
-    if (pd.northing > maxN) maxN = pd.northing;
+    const u = resolveSafeUtm(pd.easting, pd.northing, pd.lat, pd.lng, fallbackZone);
+    if (u.easting < minE) minE = u.easting;
+    if (u.northing < minN) minN = u.northing;
+    if (u.easting > maxE) maxE = u.easting;
+    if (u.northing > maxN) maxN = u.northing;
   }
   for (const blk of bundle.cemigBlocks ?? []) {
-    if (blk.easting < minE) minE = blk.easting;
-    if (blk.northing < minN) minN = blk.northing;
-    if (blk.easting > maxE) maxE = blk.easting;
-    if (blk.northing > maxN) maxN = blk.northing;
+    const u = resolveSafeUtm(blk.easting, blk.northing, blk.lat, blk.lng, fallbackZone);
+    if (u.easting < minE) minE = u.easting;
+    if (u.northing < minN) minN = u.northing;
+    if (u.easting > maxE) maxE = u.easting;
+    if (u.northing > maxN) maxN = u.northing;
   }
   if (!Number.isFinite(minE)) {
     minE = 0;
@@ -682,7 +799,7 @@ export function generateDxfString(bundle: ExportBundle): string {
     '1500.0',
     '0',
     'ENDSEC',
-    // TABLES
+    // TABLES (LTYPE, LAYER, STYLE — AutoCAD R12/2000 & Civil 3D compliant)
     '0',
     'SECTION',
     '2',
@@ -690,9 +807,99 @@ export function generateDxfString(bundle: ExportBundle): string {
     '0',
     'TABLE',
     '2',
+    'LTYPE',
+    '70',
+    '3',
+    '0',
+    'LTYPE',
+    '2',
+    'CONTINUOUS',
+    '70',
+    '0',
+    '3',
+    'Solid line',
+    '72',
+    '65',
+    '73',
+    '0',
+    '40',
+    '0.0',
+    '0',
+    'LTYPE',
+    '2',
+    'DASHED',
+    '70',
+    '0',
+    '3',
+    'Dashed __ __ __',
+    '72',
+    '65',
+    '73',
+    '2',
+    '40',
+    '1.5',
+    '49',
+    '1.0',
+    '49',
+    '-0.5',
+    '0',
+    'LTYPE',
+    '2',
+    'CENTER',
+    '70',
+    '0',
+    '3',
+    'Center ____ _ ____',
+    '72',
+    '65',
+    '73',
+    '4',
+    '40',
+    '2.4',
+    '49',
+    '1.5',
+    '49',
+    '-0.3',
+    '49',
+    '0.3',
+    '49',
+    '-0.3',
+    '0',
+    'ENDTAB',
+    '0',
+    'TABLE',
+    '2',
+    'STYLE',
+    '70',
+    '1',
+    '0',
+    'STYLE',
+    '2',
+    'STANDARD',
+    '70',
+    '0',
+    '40',
+    '0.0',
+    '41',
+    '1.0',
+    '50',
+    '0.0',
+    '71',
+    '0',
+    '42',
+    '0.8',
+    '3',
+    'txt',
+    '4',
+    '',
+    '0',
+    'ENDTAB',
+    '0',
+    'TABLE',
+    '2',
     'LAYER',
     '70',
-    '24',
+    '25',
     dxfLayerDef('CEMIG_IMPLANTAR', 1), // Vermelho
     dxfLayerDef('CEMIG_EXISTENTE', 5), // Azul
     dxfLayerDef('CEMIG_RETIRAR', 3), // Verde
@@ -717,6 +924,7 @@ export function generateDxfString(bundle: ExportBundle): string {
     dxfLayerDef('PODAS_ARBORIZACAO', 3), // Verde
     dxfLayerDef('AFASTAMENTO_EDIFICACAO', 6), // Magenta (ou Vermelho por entidade se inseguro)
     dxfLayerDef('CEMIG_RAMAIS', 4), // Ciano
+    dxfLayerDef('PRANCHAS_ARTICULACAO', 6), // Articulações e linhas de corte de folhas (1:1000)
     '0',
     'ENDTAB',
     '0',
@@ -743,7 +951,7 @@ export function generateDxfString(bundle: ExportBundle): string {
     'ENTITIES',
   ];
 
-  const pointMap = new Map(points.map((p) => [p.id, p]));
+  const labelOffsets = bundle.project?.croquiSettings?.labelOffsets;
 
   // Responsible Surveyor Metadata Text Header in CEMIG_TEXTOS
   const surv = bundle.project.surveyor;
@@ -772,16 +980,21 @@ export function generateDxfString(bundle: ExportBundle): string {
     );
   }
 
-  // Insert poles as BLOCK INSERT + ATTRIBs + TEXT
+  // Insert poles as BLOCK INSERT + ATTRIBs + Remo/CEMIG composite tags
   for (const pt of points) {
-    const layer = layerForStatus(pt.status);
-    const { blockName, aci } = resolveDxfPoleBlock(pt);
-    const e = pt.easting.toFixed(3);
-    const n = pt.northing.toFixed(3);
-    const z = pt.elevation.toFixed(3);
+    const ptStatus = safeStatus(pt.status);
+    const ptCoords = safeCoordsByPointId.get(pt.id)!;
+    const layer = layerForStatus(ptStatus);
+    const { blockName, aci } = resolveDxfPoleBlock({ ...pt, status: ptStatus });
+    const e = ptCoords.easting.toFixed(3);
+    const n = ptCoords.northing.toFixed(3);
+    const z = ptCoords.elevation.toFixed(3);
     const structStr = [pt.structureMt, pt.structureBt].filter(Boolean).join('/') || '-';
+    const remoPoleSpec = formatRemoPoleSpec(pt);
+    const remoLum = formatRemoLuminaireTag(pt);
+    const remoTrafo = formatRemoTransformerTag(pt);
     const descStr = cleanDxfText(
-      `${pt.poleType} ${pt.poleHeightM ?? ''}/${pt.poleLoadDaN ?? ''} ${pt.luminaireType ?? ''} ${pt.transformerKva ? `Trafo ${pt.transformerKva}kVA` : ''}`.trim(),
+      `${remoPoleSpec} ${remoLum ?? ''} ${remoTrafo ? `Trafo ${remoTrafo}` : ''}`.trim(),
     );
 
     out.push(
@@ -810,8 +1023,8 @@ export function generateDxfString(bundle: ExportBundle): string {
     );
 
     const attrs: Array<[string, string, number]> = [
-      ['ID', pt.code, 1.4],
-      ['COTA_Z', pt.elevation.toFixed(2), -1.8],
+      ['ID', pt.code || `PT-${pt.sequenceNumber}`, 1.4],
+      ['COTA_Z', ptCoords.elevation.toFixed(2), -1.8],
       ['ESTRUTURA', structStr, -3.2],
       ['DESCRICAO', descStr, -4.6],
     ];
@@ -822,9 +1035,9 @@ export function generateDxfString(bundle: ExportBundle): string {
         '8',
         'CEMIG_TEXTOS',
         '10',
-        (pt.easting + 1.2).toFixed(3),
+        (ptCoords.easting + 1.2).toFixed(3),
         '20',
-        (pt.northing + dy).toFixed(3),
+        (ptCoords.northing + dy).toFixed(3),
         '30',
         z,
         '40',
@@ -839,26 +1052,186 @@ export function generateDxfString(bundle: ExportBundle): string {
     }
     out.push('0', 'SEQEND');
 
+    const poleOff = resolveLabelUtmOffset(labelOffsets, `pole:${pt.id}`);
+    const poleLblE = ptCoords.easting + 1.2 + poleOff.dE;
+    const poleLblN = ptCoords.northing + 0.2 + poleOff.dN;
+    if (poleOff.moved) {
+      out.push(
+        '0',
+        'LINE',
+        '8',
+        'CEMIG_COTAS',
+        '62',
+        String(aci),
+        '10',
+        e,
+        '20',
+        n,
+        '30',
+        z,
+        '11',
+        poleLblE.toFixed(3),
+        '21',
+        poleLblN.toFixed(3),
+        '31',
+        z,
+      );
+    }
+
     out.push(
       '0',
       'TEXT',
       '8',
       'CEMIG_COTAS',
       '10',
-      (pt.easting + 1.2).toFixed(3),
+      poleLblE.toFixed(3),
       '20',
-      (pt.northing + 0.2).toFixed(3),
+      poleLblN.toFixed(3),
       '30',
       z,
       '40',
       '0.85',
       '1',
-      `${pt.code} (Z=${pt.elevation.toFixed(2)}m)`,
+      cleanDxfText(`${pt.code || 'PT'} (Z=${ptCoords.elevation.toFixed(2)}m)`),
     );
 
+    const curbTag = formatPoleCurbClearanceTag(pt);
+    if (curbTag) {
+      const curbOff = resolveLabelUtmOffset(labelOffsets, `curb:${pt.id}`);
+      const curbE = ptCoords.easting + 2.2 + curbOff.dE;
+      const curbN = ptCoords.northing - 2.6 + curbOff.dN;
+      out.push(
+        '0',
+        'LINE',
+        '8',
+        'CEMIG_COTAS',
+        '62',
+        curbTag.isAlert ? '1' : '4',
+        '10',
+        e,
+        '20',
+        n,
+        '30',
+        z,
+        '11',
+        curbE.toFixed(3),
+        '21',
+        curbN.toFixed(3),
+        '31',
+        z,
+        '0',
+        'TEXT',
+        '8',
+        'CEMIG_COTAS',
+        '62',
+        curbTag.isAlert ? '1' : '4',
+        '10',
+        curbE.toFixed(3),
+        '20',
+        curbN.toFixed(3),
+        '30',
+        z,
+        '40',
+        '0.72',
+        '1',
+        cleanDxfText(curbTag.text),
+      );
+    }
+
+    // Remo / CEMIG board pole tags: balloon (01) + UTM for IMPLANTAR, height-load (11-300DT) for EXISTENTE, reason for RETIRAR
+    if (ptStatus === 'IMPLANTAR') {
+      const balloon = formatPoleNumberBalloon(pt.sequenceNumber);
+      out.push(
+        '0',
+        'CIRCLE',
+        '8',
+        'CEMIG_IMPLANTAR',
+        '62',
+        '1',
+        '10',
+        (ptCoords.easting - 1.6).toFixed(3),
+        '20',
+        (ptCoords.northing + 2.0).toFixed(3),
+        '30',
+        z,
+        '40',
+        '0.85',
+        '0',
+        'TEXT',
+        '8',
+        'CEMIG_IMPLANTAR',
+        '62',
+        '1',
+        '10',
+        (ptCoords.easting - 1.95).toFixed(3),
+        '20',
+        (ptCoords.northing + 1.65).toFixed(3),
+        '30',
+        z,
+        '40',
+        '0.7',
+        '1',
+        balloon,
+        '0',
+        'TEXT',
+        '8',
+        'CEMIG_COTAS',
+        '62',
+        '7',
+        '10',
+        (ptCoords.easting + 1.2).toFixed(3),
+        '20',
+        (ptCoords.northing + 1.35).toFixed(3),
+        '30',
+        z,
+        '40',
+        '0.65',
+        '1',
+        cleanDxfText(`${remoPoleSpec} X=${e} Y=${n}`),
+      );
+    } else if (ptStatus === 'RETIRAR') {
+      out.push(
+        '0',
+        'TEXT',
+        '8',
+        'CEMIG_RETIRAR',
+        '62',
+        '3',
+        '10',
+        (ptCoords.easting + 1.2).toFixed(3),
+        '20',
+        (ptCoords.northing + 1.35).toFixed(3),
+        '30',
+        z,
+        '40',
+        '0.7',
+        '1',
+        cleanDxfText(`${remoPoleSpec} | ${resolveRemovalAnnotation(pt)}`),
+      );
+    } else {
+      out.push(
+        '0',
+        'TEXT',
+        '8',
+        'CEMIG_TEXTOS',
+        '62',
+        String(aci),
+        '10',
+        (ptCoords.easting + 1.2).toFixed(3),
+        '20',
+        (ptCoords.northing + 1.35).toFixed(3),
+        '30',
+        z,
+        '40',
+        '0.75',
+        '1',
+        cleanDxfText(remoPoleSpec),
+      );
+    }
+
     // Pole Equipment Inserts on dedicated CEMIG CAD layers with composite rotation & scale
-    const rot = pt.blockRotationDeg ?? 0;
-    const scl = pt.blockScale ?? 1;
+    const rot = safeNum(pt.blockRotationDeg, 0);
+    const scl = Math.max(0.5, safeNum(pt.blockScale, 1));
     const sclStr = scl.toFixed(2);
     const pushPoleAttach = (
       attachLayer: string,
@@ -878,9 +1251,9 @@ export function generateDxfString(bundle: ExportBundle): string {
         '2',
         attachBlock,
         '10',
-        (pt.easting + rx).toFixed(3),
+        (ptCoords.easting + rx).toFixed(3),
         '20',
-        (pt.northing + ry).toFixed(3),
+        (ptCoords.northing + ry).toFixed(3),
         '30',
         z,
         '41',
@@ -890,7 +1263,7 @@ export function generateDxfString(bundle: ExportBundle): string {
         '43',
         sclStr,
         '50',
-        String(((Math.round(angleDeg) % 360) + 360) % 360),
+        String(((Math.round(safeNum(angleDeg, 0)) % 360) + 360) % 360),
       );
     };
 
@@ -901,12 +1274,36 @@ export function generateDxfString(bundle: ExportBundle): string {
         gwType === 'SUBSOLO_PASSEIO' ? 'ESTAI_SUBSOLO' : 'ESTAI_ANCORA',
         0,
         0,
-        (pt.guyWireAzimuthDeg ?? 45) + rot,
+        safeNum(pt.guyWireAzimuthDeg, 45) + rot,
+      );
+    }
+
+    const effTag = formatRemoEffortTag(pt.resultantEffortDaN);
+    if (effTag) {
+      const effAz = safeNum(pt.resultantEffortAzimuthDeg, safeNum(pt.guyWireAzimuthDeg, 35)) + rot;
+      pushPoleAttach('ESTAIS', 'EFFORT_ARROW', 0, 0, effAz);
+      const [ex, ey] = rotateOffset(2.7 * scl, 0, effAz);
+      out.push(
+        '0',
+        'TEXT',
+        '8',
+        'ESTAIS',
+        '62',
+        String(aci),
+        '10',
+        (ptCoords.easting + ex).toFixed(3),
+        '20',
+        (ptCoords.northing + ey).toFixed(3),
+        '30',
+        z,
+        '40',
+        '0.7',
+        '1',
+        cleanDxfText(effTag),
       );
     }
 
     if (pt.transformerKva) {
-      const [tx, ty] = rotateOffset(-1.4 * scl, -1.1 * scl, rot);
       const [lx, ly] = rotateOffset(-1.4 * scl, -2.3 * scl, rot);
       const phStr =
         pt.transformerPhase === 'MONOFASICO'
@@ -920,9 +1317,10 @@ export function generateDxfString(bundle: ExportBundle): string {
           : pt.transformerCategory === 'CHAVE_DESLOCADA'
             ? ' CH.DESL'
             : '';
+      const trafoLabel = pt.transformerCode
+        ? pt.transformerCode
+        : `${phStr}${pt.transformerKva} kVA${catStr}${pt.hasSurgeArrester !== false ? ' + PR' : ''}`;
       pushPoleAttach('TRANSFORMADORES', 'TRAFO_CEMIG', -1.4, -1.1, rot);
-      void tx;
-      void ty;
       out.push(
         '0',
         'TEXT',
@@ -931,17 +1329,15 @@ export function generateDxfString(bundle: ExportBundle): string {
         '62',
         String(aci),
         '10',
-        (pt.easting + lx).toFixed(3),
+        (ptCoords.easting + lx).toFixed(3),
         '20',
-        (pt.northing + ly).toFixed(3),
+        (ptCoords.northing + ly).toFixed(3),
         '30',
         z,
         '40',
         '0.75',
         '1',
-        cleanDxfText(
-          `${phStr}${pt.transformerKva} kVA${catStr}${pt.hasSurgeArrester !== false ? ' + PR' : ''}`,
-        ),
+        cleanDxfText(trafoLabel),
       );
     }
 
@@ -962,6 +1358,7 @@ export function generateDxfString(bundle: ExportBundle): string {
           : pt.switchType === 'CHAVE_CAMARA_EXTINCAO'
             ? 'CHAVE_CAMARA'
             : 'CHAVE_FACA';
+      const swText = formatRemoSwitchTag(pt) || swBlock;
       const [sx, sy] = rotateOffset(1.0 * scl, 2.3 * scl, rot);
       pushPoleAttach('CHAVES', swBlock, 1.0, 1.2, rot);
       out.push(
@@ -972,15 +1369,15 @@ export function generateDxfString(bundle: ExportBundle): string {
         '62',
         String(aci),
         '10',
-        (pt.easting + sx).toFixed(3),
+        (ptCoords.easting + sx).toFixed(3),
         '20',
-        (pt.northing + sy).toFixed(3),
+        (ptCoords.northing + sy).toFixed(3),
         '30',
         z,
         '40',
         '0.7',
         '1',
-        swBlock,
+        cleanDxfText(swText),
       );
     }
 
@@ -995,14 +1392,12 @@ export function generateDxfString(bundle: ExportBundle): string {
     }
 
     // Public Lighting Luminaire vector arm + label on CEMIG_IP layer
-    if (pt.luminaireType || pt.luminairePowerW) {
-      const lumLabel =
-        pt.luminaireType ||
-        `${pt.luminaireModel ?? 'LED'} ${pt.luminairePowerW ?? 150}W`;
+    if (pt.luminaireType || pt.luminairePowerW || pt.luminaireCode) {
+      const lumLabel = remoLum || `${pt.luminaireModel ?? 'LED'} ${pt.luminairePowerW ?? 150}W`;
       const [ax, ay] = rotateOffset(-1.6 * scl, -1.3 * scl, rot);
       const [tx, ty] = rotateOffset(-1.9 * scl, -2.1 * scl, rot);
-      const armX = (pt.easting + ax).toFixed(3);
-      const armY = (pt.northing + ay).toFixed(3);
+      const armX = (ptCoords.easting + ax).toFixed(3);
+      const armY = (ptCoords.northing + ay).toFixed(3);
       pushPoleAttach('CEMIG_IP', 'LUMINARIA_LED', 0, 0, rot);
       out.push(
         '0',
@@ -1044,9 +1439,9 @@ export function generateDxfString(bundle: ExportBundle): string {
         '62',
         String(aci),
         '10',
-        (pt.easting + tx).toFixed(3),
+        (ptCoords.easting + tx).toFixed(3),
         '20',
-        (pt.northing + ty).toFixed(3),
+        (ptCoords.northing + ty).toFixed(3),
         '30',
         z,
         '40',
@@ -1059,13 +1454,17 @@ export function generateDxfString(bundle: ExportBundle): string {
 
   // Network Spans (3D LINE + MT/BT cable specs on dedicated layers)
   for (const sp of spans) {
-    const a = pointMap.get(sp.fromPointId);
-    const b = pointMap.get(sp.toPointId);
+    const a = safeCoordsByPointId.get(sp.fromPointId);
+    const b = safeCoordsByPointId.get(sp.toPointId);
     if (!a || !b) continue;
     const spanLayer = resolveSpanDxfLayer(sp);
-    const aci = CEMIG_COLORS[sp.status].dxfAci;
+    const aci = CEMIG_COLORS[safeStatus(sp.status)].dxfAci;
     const { mt, bt } = resolveSpanCables(sp);
     const fullCableSummary = formatSpanFullCableSummary(sp);
+    const lenM = safeNum(
+      sp.lengthM,
+      Math.hypot(b.easting - a.easting, b.northing - a.northing),
+    );
 
     out.push(
       '0',
@@ -1088,9 +1487,36 @@ export function generateDxfString(bundle: ExportBundle): string {
       b.elevation.toFixed(3),
     );
 
-    const midE = ((a.easting + b.easting) / 2).toFixed(3);
-    const midN = ((a.northing + b.northing) / 2 + 0.9).toFixed(3);
+    const baseMidE = (a.easting + b.easting) / 2;
+    const baseMidN = (a.northing + b.northing) / 2 + 0.9;
+    const spanOff = resolveLabelUtmOffset(labelOffsets, `span:${sp.id}`);
+    const effMidE = baseMidE + spanOff.dE;
+    const effMidN = baseMidN + spanOff.dN;
+    const midE = effMidE.toFixed(3);
+    const midN = effMidN.toFixed(3);
     const midZ = ((a.elevation + b.elevation) / 2).toFixed(3);
+    if (spanOff.moved) {
+      out.push(
+        '0',
+        'LINE',
+        '8',
+        'CEMIG_COTAS',
+        '62',
+        String(aci),
+        '10',
+        baseMidE.toFixed(3),
+        '20',
+        baseMidN.toFixed(3),
+        '30',
+        midZ,
+        '11',
+        midE,
+        '21',
+        midN,
+        '31',
+        midZ,
+      );
+    }
     out.push(
       '0',
       'TEXT',
@@ -1107,7 +1533,7 @@ export function generateDxfString(bundle: ExportBundle): string {
       '40',
       '0.8',
       '1',
-      cleanDxfText(`${sp.lengthM.toFixed(1)}m | ${fullCableSummary}`),
+      cleanDxfText(`${lenM.toFixed(1)}m | ${fullCableSummary}`),
     );
 
     // If existing shared MT+BT span, also register BT cable text on REDE_BT_EXISTENTE
@@ -1122,7 +1548,7 @@ export function generateDxfString(bundle: ExportBundle): string {
         '10',
         midE,
         '20',
-        ((a.northing + b.northing) / 2 - 1.1).toFixed(3),
+        (effMidN - 2.0).toFixed(3),
         '30',
         midZ,
         '40',
@@ -1135,9 +1561,17 @@ export function generateDxfString(bundle: ExportBundle): string {
 
   // Pruning trees on layer PODAS_ARBORIZACAO (Green ACI = 3)
   for (const pd of prunings) {
-    const e = pd.easting.toFixed(3);
-    const n = pd.northing.toFixed(3);
-    const z = pd.elevation.toFixed(3);
+    const pdUtm = resolveSafeUtm(
+      pd.easting,
+      pd.northing,
+      pd.lat,
+      pd.lng,
+      fallbackZone,
+    );
+    const pdZ = safeNum(pd.elevation, 0);
+    const e = pdUtm.easting.toFixed(3);
+    const n = pdUtm.northing.toFixed(3);
+    const z = pdZ.toFixed(3);
 
     out.push(
       '0',
@@ -1177,9 +1611,9 @@ export function generateDxfString(bundle: ExportBundle): string {
         '8',
         'PODAS_ARBORIZACAO',
         '10',
-        (pd.easting + 1.6).toFixed(3),
+        (pdUtm.easting + 1.6).toFixed(3),
         '20',
-        (pd.northing + dy).toFixed(3),
+        (pdUtm.northing + dy).toFixed(3),
         '30',
         z,
         '40',
@@ -1202,18 +1636,18 @@ export function generateDxfString(bundle: ExportBundle): string {
       '62',
       '3',
       '10',
-      (pd.easting + 1.6).toFixed(3),
+      (pdUtm.easting + 1.6).toFixed(3),
       '20',
-      (pd.northing + 0.3).toFixed(3),
+      (pdUtm.northing + 0.3).toFixed(3),
       '30',
       z,
       '40',
       '0.8',
       '1',
-      cleanDxfText(`${pd.code} | ${pd.species.split('(')[0].trim()} - ${pd.pruningType}`),
+      cleanDxfText(`PODAR | ${pd.code} | ${pd.species.split('(')[0].trim()} - ${pd.pruningType}`),
     );
 
-    const linkedPole = pd.pointId ? pointMap.get(pd.pointId) : undefined;
+    const linkedPole = pd.pointId ? safeCoordsByPointId.get(pd.pointId) : undefined;
     if (linkedPole) {
       out.push(
         '0',
@@ -1240,7 +1674,7 @@ export function generateDxfString(bundle: ExportBundle): string {
 
   // Service drop summary near parent pole
   for (const sd of serviceDrops) {
-    const pole = pointMap.get(sd.pointId);
+    const pole = safeCoordsByPointId.get(sd.pointId);
     if (!pole) continue;
     out.push(
       '0',
@@ -1318,6 +1752,32 @@ export function generateDxfString(bundle: ExportBundle): string {
       }
     }
 
+    const clOff = resolveLabelUtmOffset(labelOffsets, `clearance:${cl.id}`);
+    const clTextE = fp.labelAnchor.easting + clOff.dE;
+    const clTextN = fp.labelAnchor.northing + clOff.dN;
+    if (clOff.moved) {
+      out.push(
+        '0',
+        'LINE',
+        '8',
+        'AFASTAMENTO_EDIFICACAO',
+        '62',
+        aci,
+        '10',
+        fp.labelAnchor.easting.toFixed(3),
+        '20',
+        fp.labelAnchor.northing.toFixed(3),
+        '30',
+        z,
+        '11',
+        clTextE.toFixed(3),
+        '21',
+        clTextN.toFixed(3),
+        '31',
+        z,
+      );
+    }
+
     out.push(
       '0',
       'TEXT',
@@ -1326,9 +1786,9 @@ export function generateDxfString(bundle: ExportBundle): string {
       '62',
       aci,
       '10',
-      fp.labelAnchor.easting.toFixed(3),
+      clTextE.toFixed(3),
       '20',
-      fp.labelAnchor.northing.toFixed(3),
+      clTextN.toFixed(3),
       '30',
       z,
       '40',
@@ -1352,8 +1812,8 @@ export function generateDxfString(bundle: ExportBundle): string {
         });
       }
     } else {
-      const a = pointMap.get(fn.fromPointId);
-      const b = pointMap.get(fn.toPointId);
+      const a = safeCoordsByPointId.get(fn.fromPointId);
+      const b = safeCoordsByPointId.get(fn.toPointId);
       if (a && b) segPairs.push({ a, b });
     }
 
@@ -1579,6 +2039,125 @@ export function generateDxfString(bundle: ExportBundle): string {
         cleanDxfText(labelParts.join(' ')),
       );
     }
+  }
+
+  // Articulated Real-Scale Sheets (PRANCHAS_ARTICULACAO — Padrão Remo / CEMIG 1:1.000)
+  const articulationSheets =
+    bundle.articulationSheets && bundle.articulationSheets.length > 0
+      ? bundle.articulationSheets
+      : points.length >= 1
+        ? planRealScaleSheets({
+            project: bundle.project,
+            points,
+            vectorDrawings: bundle.vectorDrawings,
+            fences: bundle.fences,
+            prunings,
+            clearances: bundle.clearances,
+            cemigBlocks: bundle.cemigBlocks,
+            scaleDenom: bundle.project?.croquiSettings?.exportScaleDenom ?? 1000,
+            formatRule: bundle.project?.croquiSettings?.exportFormatRule ?? 'AUTO',
+          }).sheets
+        : [];
+
+  for (const sh of articulationSheets) {
+    const x1 = sh.minE.toFixed(3);
+    const y1 = sh.minN.toFixed(3);
+    const x2 = sh.maxE.toFixed(3);
+    const y2 = sh.maxN.toFixed(3);
+    const edges: Array<[string, string, string, string]> = [
+      [x1, y1, x2, y1],
+      [x2, y1, x2, y2],
+      [x2, y2, x1, y2],
+      [x1, y2, x1, y1],
+    ];
+    for (const [ax, ay, bx, by] of edges) {
+      out.push(
+        '0',
+        'LINE',
+        '8',
+        'PRANCHAS_ARTICULACAO',
+        '62',
+        '6',
+        '6',
+        'DASHED',
+        '10',
+        ax,
+        '20',
+        ay,
+        '30',
+        '0.0',
+        '11',
+        bx,
+        '21',
+        by,
+        '31',
+        '0.0',
+      );
+    }
+
+    const emitCutLabel = (
+      edge: 'LEFT' | 'RIGHT' | 'TOP' | 'BOTTOM',
+      label: string,
+    ) => {
+      const tx =
+        edge === 'LEFT'
+          ? sh.minE + 3
+          : edge === 'RIGHT'
+            ? sh.maxE - 38
+            : sh.centerE - 18;
+      const ty =
+        edge === 'BOTTOM'
+          ? sh.minN + 4
+          : edge === 'TOP'
+            ? sh.maxN - 5
+            : sh.centerN;
+      out.push(
+        '0',
+        'TEXT',
+        '8',
+        'PRANCHAS_ARTICULACAO',
+        '62',
+        '6',
+        '10',
+        tx.toFixed(3),
+        '20',
+        ty.toFixed(3),
+        '30',
+        '0.0',
+        '40',
+        '1.8',
+        '1',
+        cleanDxfText(label),
+      );
+    };
+
+    if (sh.prevSheet) {
+      emitCutLabel(sh.prevSheet.edge, sh.prevSheet.label);
+    }
+    if (sh.nextSheet) {
+      emitCutLabel(sh.nextSheet.edge, sh.nextSheet.label);
+    }
+
+    out.push(
+      '0',
+      'TEXT',
+      '8',
+      'PRANCHAS_ARTICULACAO',
+      '62',
+      '6',
+      '10',
+      (sh.minE + 3).toFixed(3),
+      '20',
+      (sh.minN + 2.5).toFixed(3),
+      '30',
+      '0.0',
+      '40',
+      '1.8',
+      '1',
+      cleanDxfText(
+        `FOLHA: ${sh.sheetCode} | ESCALA: 1:${sh.scaleDenom} | FORMATO: ${sh.format} | REMO / CEMIG`,
+      ),
+    );
   }
 
   out.push('0', 'ENDSEC', '0', 'EOF');

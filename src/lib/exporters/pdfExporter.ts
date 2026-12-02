@@ -1,6 +1,10 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { getFencePhotos, getPruningPhotos } from '../photoAttachments';
+import {
+  buildRoadClearanceRows,
+  formatRemoPoleSpec,
+} from '../remoCemigFormatting';
 import { resolveSpanCables } from '../spanCables';
 import { buildMaterialSummary, type ExportBundle } from './types';
 
@@ -241,6 +245,117 @@ export function generatePdfBlob(
       styles: { fontSize: 7.5 },
     });
     y = getLastTableY(doc, y + 25) + 8;
+  }
+
+  // 3.2 Dedicated Road Clearance & Curb Characterization Section (Replicating every collected pole)
+  if (bundle.points.length > 0) {
+    if (y > 195) {
+      doc.addPage();
+      y = 16;
+    }
+    const rp = bundle.project.roadProfile;
+    const curbLabel =
+      rp?.curbCondition === 'SEM_MEIO_FIO'
+        ? 'Local SEM meio-fio definido'
+        : rp?.curbCondition === 'MISTO'
+          ? 'Trecho misto (com/sem meio-fio)'
+          : 'Local COM meio-fio definido';
+    const telecomLabel = rp?.telecomImplication
+      ? `Sim${rp.telecomNotes ? ` (${rp.telecomNotes})` : ' — Uso mútuo / Remanejamento'}`
+      : 'Não / Sem compartilhamento crítico';
+
+    doc.setFontSize(11);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      '3.2. Afastamento e Caracterização Viária (Padrão CEMIG / Remo)',
+      14,
+      y,
+    );
+    y += 3;
+
+    doc.setDrawColor(203, 213, 225);
+    doc.setFillColor(248, 250, 252);
+    doc.roundedRect(14, y, 182, 13, 2, 2, 'FD');
+    doc.setFontSize(8);
+    doc.setFont('helvetica', 'bold');
+    doc.text(`Enquadramento Viário: ${curbLabel}`, 17, y + 5);
+    doc.setFont('helvetica', 'normal');
+    doc.text(
+      `Implicação Telecomunicações: ${telecomLabel}   |   Datum: ${bundle.project.datum} • Fuso UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`,
+      17,
+      y + 10.5,
+    );
+    y += 16;
+
+    const roadRows = buildRoadClearanceRows(
+      bundle.project,
+      bundle.points,
+      bundle.spans,
+    );
+    autoTable(doc, {
+      startY: y,
+      head: [
+        [
+          'ID / Status',
+          'UTM (X / Y)',
+          'Porte / Estrut.',
+          'Afast. / Alinhamento',
+          'Rede e Vão (m)',
+          'Equip., IP e Obs.',
+        ],
+      ],
+      body: roadRows.map((r) => [
+        r.idAndStatus,
+        r.utmCoords,
+        r.poleAndStructure,
+        r.curbOffsetAndAlignment,
+        r.networkAndSpans,
+        r.equipmentIpAndNotes,
+      ]),
+      theme: 'grid',
+      headStyles: { fillColor: [180, 83, 9], fontSize: 7.2 },
+      styles: { fontSize: 6.7, cellPadding: 1.4 },
+    });
+    y = getLastTableY(doc, y + 28) + 6;
+
+    // Schematic vector cross-section clearance profile diagram
+    if (y > 238) {
+      doc.addPage();
+      y = 16;
+    }
+    const refPt = bundle.points[0];
+    const refOffset = refPt.roadAxisOffsetM ?? refPt.curbOffsetM ?? 0.45;
+    doc.setDrawColor(100, 116, 139);
+    doc.setFillColor(248, 250, 252);
+    doc.rect(14, y, 182, 38, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      `Diagrama Esquemático de Perfil / Seção Viária — Ref.: ${refPt.code} (${formatRemoPoleSpec(refPt)})`,
+      17,
+      y + 5,
+    );
+    // Roadway, Curb, Sidewalk, Pole
+    doc.setFillColor(203, 213, 225);
+    doc.rect(20, y + 28, 75, 4, 'F'); // Pista
+    doc.setFillColor(226, 232, 240);
+    doc.rect(95, y + 26, 95, 6, 'F'); // Passeio
+    doc.setDrawColor(37, 99, 235);
+    doc.setLineWidth(1.2);
+    doc.line(112, y + 8, 112, y + 26); // Poste
+    doc.line(106, y + 10, 118, y + 10); // Cruzeta
+    doc.setLineWidth(0.3);
+    doc.setDrawColor(239, 68, 68);
+    doc.line(95, y + 22, 112, y + 22); // Cota afastamento meio-fio
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.8);
+    doc.text('LEITO CARROÇÁVEL', 42, y + 31);
+    doc.text('MEIO-FIO', 90, y + 24);
+    doc.text('PASSEIO', 142, y + 31);
+    doc.text(`Afast.: ${refOffset.toFixed(2)}m`, 96, y + 20.5);
+    y += 44;
   }
 
   // Materials Summary

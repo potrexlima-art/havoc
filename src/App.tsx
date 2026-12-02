@@ -46,7 +46,7 @@ import {
   type ParsedVoiceCommand,
 } from './lib/voiceParser';
 import { classifyAiIntent } from './lib/aiIntentRouter';
-import { askCemigAssistant } from './lib/cemigRag';
+import { askCemigAssistant, getEnvGeminiApiKey } from './lib/cemigRag';
 import {
   exportProjectToHavocPackage,
   findConflictingProject,
@@ -87,6 +87,7 @@ import type {
   PoleAiAnalysis,
   Project,
   ProjectCroquiSettings,
+  ProjectRoadProfile,
   PruningRecord,
   ServiceDropRecord,
   SurveyPoint,
@@ -112,7 +113,7 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings>({
     id: 'default',
     activeProjectId: '',
-    geminiApiKey: '',
+    geminiApiKey: getEnvGeminiApiKey(),
     sunlightMode: false,
     contourIntervalM: 5,
     showContours: true,
@@ -253,14 +254,20 @@ export function App() {
     (async () => {
       try {
         const initialSettings = await ensureDemoProject();
+        const envKey = getEnvGeminiApiKey();
+        let hydratedSettings = initialSettings;
+        if (!initialSettings.geminiApiKey?.trim() && envKey) {
+          hydratedSettings = { ...initialSettings, geminiApiKey: envKey };
+          await db.settings.put(hydratedSettings);
+        }
         await migrateOrphanRecordsToDefaultService();
         const allProjects = await db.projects.toArray();
         if (cancelled) return;
         setProjects(allProjects);
-        setSettings(initialSettings);
+        setSettings(hydratedSettings);
 
         const proj =
-          allProjects.find((p) => p.id === initialSettings.activeProjectId) ??
+          allProjects.find((p) => p.id === hydratedSettings.activeProjectId) ??
           allProjects[0];
         if (proj) {
           const localDem = createSyntheticMgDem(proj.centerLat, proj.centerLng);
@@ -680,6 +687,19 @@ export function App() {
     const updated: Project = {
       ...activeProject,
       croquiSettings: merged,
+      updatedAt: new Date().toISOString(),
+    };
+    await db.projects.put(updated);
+    setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+  };
+
+  const handleUpdateProjectRoadProfile = async (
+    roadProfile: ProjectRoadProfile,
+  ) => {
+    if (!activeProject) return;
+    const updated: Project = {
+      ...activeProject,
+      roadProfile,
       updatedAt: new Date().toISOString(),
     };
     await db.projects.put(updated);
@@ -1588,6 +1608,7 @@ export function App() {
               setBleConn(null);
             }}
             onUpdateSettings={updateSettings}
+            onUpdateProjectRoadProfile={handleUpdateProjectRoadProfile}
             onAddPruning={async (pd) => {
               await db.prunings.put(pd);
               setPrunings((prev) => [...prev, pd]);

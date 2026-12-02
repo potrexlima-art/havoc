@@ -35,7 +35,13 @@ export type PolePathology =
 
 export type CrossarmCondition = 'BOA' | 'DETERIORADA';
 
-export type CurbAlignment = 'ALINHADO' | 'FORA_ALINHAMENTO';
+export type CurbAlignment = 'ALINHADO' | 'FORA_ALINHAMENTO' | 'SEM_MEIO_FIO';
+
+export interface ProjectRoadProfile {
+  curbCondition: 'COM_MEIO_FIO' | 'SEM_MEIO_FIO' | 'MISTO';
+  telecomImplication: boolean;
+  telecomNotes?: string;
+}
 
 export type StructureConfig = 'PASSANTE' | 'ENCABECADA';
 
@@ -113,6 +119,13 @@ export interface SurveyorProfile {
   signatureDataUrl?: string;
 }
 
+export interface LabelOffsetEntry {
+  dx: number;
+  dy: number;
+  dE?: number;
+  dN?: number;
+}
+
 export interface ProjectCroquiSettings {
   basemapMode: CroquiBasemapMode;
   satOpacity: number;
@@ -122,7 +135,10 @@ export interface ProjectCroquiSettings {
   zoom?: number;
   panDE?: number;
   panDN?: number;
-  labelOffsets?: Record<string, { dx: number; dy: number }>;
+  labelOffsets?: Record<string, LabelOffsetEntry>;
+  exportMode?: 'AUTO_SCALE' | 'MANUAL';
+  exportScaleDenom?: 500 | 1000 | 2000;
+  exportFormatRule?: 'AUTO' | 'A4' | 'A3' | 'A2' | 'A1';
 }
 
 export type SatelliteProvider = 'GOOGLE_HYBRID' | 'GOOGLE_SAT' | 'ESRI';
@@ -138,6 +154,7 @@ export interface Project {
   crea?: string;
   surveyor?: SurveyorProfile;
   croquiSettings?: ProjectCroquiSettings;
+  roadProfile?: ProjectRoadProfile;
   utmZone: number;
   utmHemisphere: 'S' | 'N';
   datum: 'SIRGAS 2000';
@@ -189,9 +206,17 @@ export interface SurveyPoint {
   switchType?: SwitchType;
   luminaireType?: string; // e.g. "LED 150W", "VS 250W"
   luminaireModel?: string; // e.g. "LED Viária", "LED Decorativa"
+  luminaireCode?: string; // Padrão Remo/CEMIG, ex.: "60C-AB", "40C-AB", "60C-BC"
+  luminairePhase?: 'AB' | 'AC' | 'BC' | 'FN';
   luminairePowerW?: number;
   luminaireStatus?: PoleStatus;
   luminaireArm?: string; // e.g. "Braço curvo 2,0m"
+  transformerCode?: string; // ex.: "11096-3-45kVA", "61662-3-75"
+  switchRating?: string; // ex.: "100A-10kA-3H"
+  resultantEffortDaN?: number; // ex.: 130, 171.5, 292.6
+  resultantEffortAzimuthDeg?: number;
+  removalReason?: string; // ex.: "Poste retirado deteriorado"
+  roadAxisOffsetM?: number; // Afastamento ao meio-fio / eixo da via (m)
   grounding?: boolean;
   guyWire?: string; // e.g. "Estai de âncora", "Estai de subsolo"
   guyWireType?: GuyWireType;

@@ -100,4 +100,32 @@ export default defineConfig({
   optimizeDeps: {
     include: ['sql.js'],
   },
+  server: {
+    proxy: {
+      '/api/vertex-ai': {
+        target: 'https://aiplatform.googleapis.com',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/vertex-ai/, ''),
+      },
+      '/api/gemini-ai': {
+        target: 'https://generativelanguage.googleapis.com',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/gemini-ai/, ''),
+      },
+    },
+  },
+  preview: {
+    proxy: {
+      '/api/vertex-ai': {
+        target: 'https://aiplatform.googleapis.com',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/vertex-ai/, ''),
+      },
+      '/api/gemini-ai': {
+        target: 'https://generativelanguage.googleapis.com',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/gemini-ai/, ''),
+      },
+    },
+  },
 });

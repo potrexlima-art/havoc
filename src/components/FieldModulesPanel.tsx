@@ -34,6 +34,7 @@ import type {
   NetworkSpan,
   PlacedCemigBlock,
   Project,
+  ProjectRoadProfile,
   PruningRecord,
   PruningSeverity,
   ServiceDropRecord,
@@ -75,6 +76,7 @@ import { PhotoGalleryEditor } from './PhotoGalleryEditor';
 import { PhotoExportPanel } from './PhotoExportPanel';
 import { HighwayOccupationPanel } from './HighwayOccupationPanel';
 import { TransmissionCrossingPanel } from './TransmissionCrossingPanel';
+import { RoadClearanceReportSection } from './RoadClearanceReportSection';
 import { getPruningPhotos, normalizePruningPhotos } from '../lib/photoAttachments';
 import type { ExportBundle } from '../lib/exporters/types';
 import type {
@@ -136,6 +138,7 @@ interface FieldModulesPanelProps {
   onDeleteHighwayOccupation?: (id: string) => Promise<void>;
   onSaveTransmissionCrossing?: (rec: TransmissionCrossingRecord) => Promise<void>;
   onDeleteTransmissionCrossing?: (id: string) => Promise<void>;
+  onUpdateProjectRoadProfile?: (profile: ProjectRoadProfile) => Promise<void>;
   onSaveSurveyorProfile?: (
     profile: SurveyorProfile,
     saveAsDefault: boolean,
@@ -187,6 +190,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
   onDeleteHighwayOccupation,
   onSaveTransmissionCrossing,
   onDeleteTransmissionCrossing,
+  onUpdateProjectRoadProfile,
   onSaveSurveyorProfile,
   onExportHavocPackage,
   onImportHavocPackage,
@@ -434,14 +438,16 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
     setExportMsg(`Gerando ${kind} do serviço "${project.name}"...`);
     try {
       let filename = '';
+      let savedPathHint = '';
       if (kind === 'DXF') {
-        filename = buildServiceExportFilename(project.name, '', 'dxf');
-        await exportTextFileNativeOrWeb(
+        filename = buildServiceExportFilename(project.name, 'CROQUI_CEMIG', 'dxf');
+        const res = await exportTextFileNativeOrWeb(
           generateDxfString(bundle),
           filename,
-          'application/dxf',
+          'application/dxf;charset=utf-8',
           `Exportar CAD (${filename})`,
         );
+        savedPathHint = res.savedPath ? ` (${res.savedPath})` : '';
       } else if (kind === 'KML') {
         filename = buildServiceExportFilename(project.name, '', 'kml');
         await exportTextFileNativeOrWeb(
@@ -528,7 +534,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
           dialogTitle: `Exportar Word (${filename})`,
         });
       }
-      setExportMsg(`${kind} (${filename}) exportado com sucesso!`);
+      setExportMsg(`${kind} (${filename}) exportado com sucesso!${savedPathHint}`);
     } catch (err) {
       setExportMsg(
         `Erro ao exportar ${kind}: ${err instanceof Error ? err.message : 'desconhecido'}`,
@@ -578,17 +584,25 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
       <div className="flex-1 overflow-y-auto havoc-scroll p-3 space-y-3">
         {/* ================= CLEARANCE (AFASTAMENTO CEMIG) ================= */}
         {subTab === 'CLEARANCE' && (
-          <ClearancePanel
-            project={project}
-            points={points}
-            clearances={clearances}
-            telemetry={telemetry}
-            pendingSeed={pendingClearanceSeed}
-            onConsumePendingSeed={onClearPendingClearanceSeed}
-            sunlightMode={sunlightMode}
-            onSaveClearance={onSaveClearance}
-            onDeleteClearance={onDeleteClearance}
-          />
+          <div className="space-y-4">
+            <ClearancePanel
+              project={project}
+              points={points}
+              clearances={clearances}
+              telemetry={telemetry}
+              pendingSeed={pendingClearanceSeed}
+              onConsumePendingSeed={onClearPendingClearanceSeed}
+              sunlightMode={sunlightMode}
+              onSaveClearance={onSaveClearance}
+              onDeleteClearance={onDeleteClearance}
+            />
+            <RoadClearanceReportSection
+              bundle={bundle}
+              croquiSnapshot={croquiSnapshot}
+              sunlightMode={sunlightMode}
+              onUpdateProjectRoadProfile={onUpdateProjectRoadProfile}
+            />
+          </div>
         )}
 
         {/* ================= HIGHWAY RIGHT-OF-WAY (DER / DNIT) ================= */}
@@ -1189,6 +1203,13 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
             )}
 
             {/* Dedicated Multi-Format Croqui Board Settings (A1 / A2 / A3 / A4 + Scale) */}
+            <RoadClearanceReportSection
+              bundle={bundle}
+              croquiSnapshot={croquiSnapshot}
+              sunlightMode={sunlightMode}
+              onUpdateProjectRoadProfile={onUpdateProjectRoadProfile}
+            />
+
             <div className={`rounded-2xl border p-3.5 space-y-2 text-xs ${cardBg}`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-black text-amber-400">
@@ -1370,11 +1391,20 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
             </div>
 
             <div className={`rounded-2xl border p-4 space-y-2.5 ${cardBg}`}>
-              <h3 className="text-sm font-black text-purple-400">
-                Integração IA Híbrida (Google Gemini API — Opcional)
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-black text-purple-400">
+                  Integração IA Híbrida (Google Gemini / Vertex AI Express)
+                </h3>
+                {settings.geminiApiKey.trim() && (
+                  <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300 border border-emerald-500/40">
+                    {settings.geminiApiKey.trim().startsWith('AQ.')
+                      ? 'Chave vinculada (Vertex AI Express)'
+                      : 'Chave vinculada (Gemini AI Studio)'}
+                  </span>
+                )}
+              </div>
               <p className="opacity-75">
-                O RAG local das normas CEMIG funciona 100% offline. Informe uma chave Gemini API abaixo caso deseje habilitar análise neural de fotos de postes e respostas avançadas quando houver internet.
+                O RAG local das normas CEMIG funciona 100% offline. Informe uma chave Gemini API (AI Studio ou Vertex AI Express) abaixo caso deseje habilitar análise neural de fotos de postes e respostas avançadas quando houver internet.
               </p>
               <input
                 type="password"
@@ -1382,7 +1412,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                 onChange={(e) =>
                   onUpdateSettings({ geminiApiKey: e.target.value })
                 }
-                placeholder="AIza... (armazenada apenas localmente no dispositivo)"
+                placeholder="AQ... ou AIza... (Vertex AI Express / Gemini API — armazenada localmente)"
                 className="w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 py-2 font-mono text-xs"
               />
             </div>

@@ -185,6 +185,12 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   const [luminaireType, setLuminaireType] = useState(
     existingPoint?.luminaireType ?? initialVoiceDraft?.luminaireType ?? 'LED 150W',
   );
+  const [luminaireCode, setLuminaireCode] = useState(
+    existingPoint?.luminaireCode ?? '',
+  );
+  const [luminairePhase, setLuminairePhase] = useState<'AB' | 'AC' | 'BC' | 'FN' | ''>(
+    existingPoint?.luminairePhase ?? '',
+  );
   const [luminaireModel, setLuminaireModel] = useState(
     existingPoint?.luminaireModel ?? 'LED Viária',
   );
@@ -195,6 +201,25 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   );
   const [luminaireArm, setLuminaireArm] = useState(
     existingPoint?.luminaireArm ?? 'Braço curvo 2,0m',
+  );
+  const [transformerCode, setTransformerCode] = useState(
+    existingPoint?.transformerCode ?? '',
+  );
+  const [switchRating, setSwitchRating] = useState(
+    existingPoint?.switchRating ?? '',
+  );
+  const [resultantEffortDaN, setResultantEffortDaN] = useState(
+    existingPoint?.resultantEffortDaN != null
+      ? String(existingPoint.resultantEffortDaN)
+      : '',
+  );
+  const [removalReason, setRemovalReason] = useState(
+    existingPoint?.removalReason ?? '',
+  );
+  const [roadAxisOffsetM, setRoadAxisOffsetM] = useState(
+    existingPoint?.roadAxisOffsetM != null
+      ? String(existingPoint.roadAxisOffsetM)
+      : '',
   );
   const [guyWire, setGuyWire] = useState(
     existingPoint?.guyWire ?? initialVoiceDraft?.guyWire ?? '',
@@ -675,10 +700,22 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
         hasBtSectioning,
         switchType: switchType || undefined,
         luminaireType: luminaireType.trim() || undefined,
+        luminaireCode: luminaireCode.trim() || undefined,
+        luminairePhase: luminairePhase || undefined,
         luminaireModel: luminaireType.trim() ? luminaireModel : undefined,
         luminairePowerW: luminaireType.trim() ? luminairePowerW : undefined,
         luminaireStatus: luminaireType.trim() ? status : undefined,
         luminaireArm: luminaireArm.trim() || undefined,
+        transformerCode: transformerCode.trim() || undefined,
+        switchRating: switchRating.trim() || undefined,
+        resultantEffortDaN: resultantEffortDaN
+          ? Number(resultantEffortDaN)
+          : undefined,
+        removalReason:
+          status === 'RETIRAR' && removalReason.trim()
+            ? removalReason.trim()
+            : undefined,
+        roadAxisOffsetM: roadAxisOffsetM ? Number(roadAxisOffsetM) : undefined,
         grounding,
         guyWire:
           guyWire.trim() ||
@@ -891,6 +928,15 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 },
               )}
             </div>
+            {status === 'RETIRAR' && (
+              <input
+                type="text"
+                value={removalReason}
+                onChange={(e) => setRemovalReason(e.target.value)}
+                placeholder="Motivo retirada (ex.: Poste retirado deteriorado)"
+                className={`mt-2 w-full rounded-lg border border-emerald-500/40 px-2.5 py-1.5 text-xs ${inputBg}`}
+              />
+            )}
           </div>
 
           {/* ID, Elevation & Pole Type */}
@@ -1159,13 +1205,40 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                     <option value="Braço longo 4,0m">Br. 4,0m</option>
                   </select>
                 </div>
-                <input
-                  type="text"
-                  value={luminaireType}
-                  onChange={(e) => setLuminaireType(e.target.value)}
-                  placeholder="LED 150W (vazio se sem luminária)"
-                  className={`mt-1 w-full rounded-lg border px-2 py-1 text-[11px] ${inputBg}`}
-                />
+                <div className="grid grid-cols-2 gap-1.5 mt-1">
+                  <input
+                    type="text"
+                    value={luminaireType}
+                    onChange={(e) => setLuminaireType(e.target.value)}
+                    placeholder="LED 150W (vazio se sem IP)"
+                    className={`rounded-lg border px-2 py-1 text-[11px] ${inputBg}`}
+                  />
+                  <div className="flex gap-1">
+                    <input
+                      type="text"
+                      value={luminaireCode}
+                      onChange={(e) => setLuminaireCode(e.target.value)}
+                      placeholder="Etiqueta IP (60C-AB)"
+                      className={`flex-1 min-w-0 rounded-lg border px-2 py-1 text-[11px] font-mono ${inputBg}`}
+                    />
+                    <select
+                      value={luminairePhase}
+                      onChange={(e) =>
+                        setLuminairePhase(
+                          e.target.value as 'AB' | 'AC' | 'BC' | 'FN' | '',
+                        )
+                      }
+                      className={`rounded-lg border px-1 py-1 text-[10px] font-mono ${inputBg}`}
+                      title="Ligação / Fase IP"
+                    >
+                      <option value="">Fase</option>
+                      <option value="AB">AB</option>
+                      <option value="AC">AC</option>
+                      <option value="BC">BC</option>
+                      <option value="FN">F+N</option>
+                    </select>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -1255,11 +1328,12 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 <label className="text-[11px] font-semibold opacity-75 block mb-1">
                   Alinhamento Viário (Meio-Fio)
                 </label>
-                <div className="flex gap-1.5">
+                <div className="grid grid-cols-3 gap-1">
                   {(
                     [
-                      ['ALINHADO', 'Alinhado ao Meio-Fio'],
-                      ['FORA_ALINHAMENTO', 'Fora do Alinhamento'],
+                      ['ALINHADO', 'Alinhado Meio-Fio'],
+                      ['FORA_ALINHAMENTO', 'Fora Alinh.'],
+                      ['SEM_MEIO_FIO', 'Sem Meio-Fio'],
                     ] as const
                   ).map(([val, lbl]) => (
                     <button
@@ -1279,17 +1353,32 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                           );
                         }
                       }}
-                      className={`flex-1 py-1.5 rounded-lg text-[11px] font-bold border ${
+                      className={`py-1.5 px-1 rounded-lg text-[10px] font-bold border ${
                         curbAlignment === val
                           ? val === 'ALINHADO'
                             ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
-                            : 'border-amber-500 bg-amber-500/25 text-amber-200'
+                            : val === 'FORA_ALINHAMENTO'
+                              ? 'border-amber-500 bg-amber-500/25 text-amber-200'
+                              : 'border-sky-500 bg-sky-500/25 text-sky-200'
                           : 'border-slate-700 opacity-75'
                       }`}
                     >
                       {lbl}
                     </button>
                   ))}
+                </div>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <label className="text-[10px] font-semibold opacity-75 whitespace-nowrap">
+                    Afast. Meio-Fio / Eixo (m):
+                  </label>
+                  <input
+                    type="number"
+                    step="0.05"
+                    value={roadAxisOffsetM}
+                    onChange={(e) => setRoadAxisOffsetM(e.target.value)}
+                    placeholder="Ex: 0.45"
+                    className={`w-24 rounded-lg border px-2 py-1 text-[11px] font-mono ${inputBg}`}
+                  />
                 </div>
               </div>
             </div>
@@ -1671,6 +1760,30 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                   onChange={(e) => setGuyWire(e.target.value)}
                   placeholder="Estai (se houver)"
                   className={`w-1/2 rounded-lg border px-2.5 py-2 text-xs ${inputBg}`}
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-1.5 mt-1.5">
+                <input
+                  type="text"
+                  value={transformerCode}
+                  onChange={(e) => setTransformerCode(e.target.value)}
+                  placeholder="Cód. Trafo (11096-3-45kVA)"
+                  className={`rounded-lg border px-2 py-1 text-[10px] font-mono ${inputBg}`}
+                />
+                <input
+                  type="text"
+                  value={switchRating}
+                  onChange={(e) => setSwitchRating(e.target.value)}
+                  placeholder="Chave (100A-10kA-3H)"
+                  className={`rounded-lg border px-2 py-1 text-[10px] font-mono ${inputBg}`}
+                />
+                <input
+                  type="number"
+                  step="0.5"
+                  value={resultantEffortDaN}
+                  onChange={(e) => setResultantEffortDaN(e.target.value)}
+                  placeholder="Esforço (daN)"
+                  className={`rounded-lg border px-2 py-1 text-[10px] font-mono ${inputBg}`}
                 />
               </div>
             </div>

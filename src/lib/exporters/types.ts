@@ -16,6 +16,7 @@ import type {
   TransmissionCrossingRecord,
   VectorDrawingStroke,
 } from '../../types/models';
+import type { SheetArticulationFrame } from '../sheetPagination';
 
 export interface ExportBundle {
   project: Project;
@@ -33,6 +34,7 @@ export interface ExportBundle {
   highwayOccupations?: HighwayOccupationRecord[];
   transmissionCrossings?: TransmissionCrossingRecord[];
   cemigBlocks?: PlacedCemigBlock[];
+  articulationSheets?: SheetArticulationFrame[];
 }
 
 export interface MaterialSummaryRow {

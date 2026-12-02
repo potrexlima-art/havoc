@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   analyzeTreePhoto,
   askCemigAssistant,
+  buildGeminiEndpoints,
   searchCemigKnowledge,
 } from '../cemigRag';
 
@@ -36,5 +37,20 @@ describe('cemigRag (Offline RAG CEMIG ND 4.5 / 3.2 / 2.7 / 5.1 & Tree AI)', () =
     expect(res.treeSize).toBe('GRANDE');
     expect(res.networkContactRisk).toBe('CONTATO_MT');
     expect(res.recommendedPruningType).toBe('PESADA');
+  });
+
+  it('routes AQ.* keys to Vertex AI Express first and AIza* keys to AI Studio first', () => {
+    const vertexFirst = buildGeminiEndpoints('AQ.dummyVertexKey');
+    expect(vertexFirst[0]).toContain('aiplatform.googleapis.com');
+    expect(vertexFirst[vertexFirst.length - 1]).toContain('generativelanguage.googleapis.com');
+
+    const studioFirst = buildGeminiEndpoints('AIzaDummyStudioKey');
+    expect(studioFirst[0]).toContain('generativelanguage.googleapis.com');
+    expect(studioFirst[studioFirst.length - 1]).toContain('aiplatform.googleapis.com');
+
+    const localProxy = buildGeminiEndpoints('AQ.dummyVertexKey', {
+      useLocalProxy: true,
+    });
+    expect(localProxy[0].startsWith('/api/vertex-ai/')).toBe(true);
   });
 });

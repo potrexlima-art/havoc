@@ -148,7 +148,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
         id: `msg-a-${Date.now()}`,
         projectId: project.id,
         role: 'assistant',
-        content: `💬 Consulta técnica (nenhum ponto foi marcado no mapa)\n\n${ans.text}`,
+        content: `${ans.usedGemini ? '✨ IA Vertex/Gemini + Normas CEMIG' : '💬 Consulta técnica offline'} (nenhum ponto foi marcado no mapa)\n\n${ans.text}`,
         citations: ans.citations,
         createdAt: new Date().toISOString(),
       });

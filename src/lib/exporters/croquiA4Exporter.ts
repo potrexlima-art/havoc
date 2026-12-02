@@ -10,6 +10,11 @@ export const SHEET_MM: Record<CroquiSheetFormat, { w: number; h: number }> = {
   A1: { w: 841, h: 594 },
 };
 
+export interface CroquiMatchLineBadge {
+  edge: 'LEFT' | 'RIGHT' | 'TOP' | 'BOTTOM';
+  label: string;
+}
+
 export interface CroquiA4ExportOptions {
   project: Project;
   sheetFormat?: CroquiSheetFormat;
@@ -20,6 +25,7 @@ export interface CroquiA4ExportOptions {
   drawingScalePct?: number; // 50..200 (default 100)
   scaleLabel?: string;
   sheetLabel?: string;
+  matchLines?: CroquiMatchLineBadge[];
   pointsCount?: number;
   spansCount?: number;
   totalSpanM?: number;
@@ -184,7 +190,65 @@ export async function renderCroquiSvgToA4CanvasPng(
     ctx.drawImage(img, rx, ry, swScaled, shScaled);
     ctx.restore();
 
-    // Carimbo Técnico CEMIG atualizado na base da prancha
+    // Linhas de corte / articulação técnica entre pranchas ("CONTINUA NA FOLHA XX" / "CONTINUAÇÃO DA FOLHA XX")
+    if (options.matchLines && options.matchLines.length > 0) {
+      ctx.save();
+      const dashLen = Math.round(4 * pxPerMm);
+      const pillH = Math.round(6 * pxPerMm);
+      const fontPx = Math.round(2.9 * pxPerMm);
+      ctx.font = `bold ${fontPx}px sans-serif`;
+
+      for (const ml of options.matchLines) {
+        ctx.strokeStyle = '#9333EA';
+        ctx.lineWidth = Math.max(3, Math.round(0.55 * pxPerMm));
+        ctx.setLineDash([dashLen, Math.round(dashLen * 0.6)]);
+
+        ctx.beginPath();
+        let pillX = drawX + drawW / 2;
+        let pillY = drawY + drawH / 2;
+        if (ml.edge === 'RIGHT') {
+          const x = drawX + drawW - Math.round(1.5 * pxPerMm);
+          ctx.moveTo(x, drawY + Math.round(3 * pxPerMm));
+          ctx.lineTo(x, drawY + drawH - Math.round(3 * pxPerMm));
+          pillX = x - Math.round(24 * pxPerMm);
+          pillY = drawY + drawH / 2;
+        } else if (ml.edge === 'LEFT') {
+          const x = drawX + Math.round(1.5 * pxPerMm);
+          ctx.moveTo(x, drawY + Math.round(3 * pxPerMm));
+          ctx.lineTo(x, drawY + drawH - Math.round(3 * pxPerMm));
+          pillX = x + Math.round(24 * pxPerMm);
+          pillY = drawY + drawH / 2;
+        } else if (ml.edge === 'TOP') {
+          const y = drawY + Math.round(1.5 * pxPerMm);
+          ctx.moveTo(drawX + Math.round(3 * pxPerMm), y);
+          ctx.lineTo(drawX + drawW - Math.round(3 * pxPerMm), y);
+          pillX = drawX + drawW / 2;
+          pillY = y + Math.round(5.5 * pxPerMm);
+        } else {
+          const y = drawY + drawH - Math.round(1.5 * pxPerMm);
+          ctx.moveTo(drawX + Math.round(3 * pxPerMm), y);
+          ctx.lineTo(drawX + drawW - Math.round(3 * pxPerMm), y);
+          pillX = drawX + drawW / 2;
+          pillY = y - Math.round(5.5 * pxPerMm);
+        }
+        ctx.stroke();
+
+        ctx.setLineDash([]);
+        const textW = ctx.measureText(ml.label).width + Math.round(5 * pxPerMm);
+        ctx.fillStyle = '#0F172A';
+        ctx.fillRect(pillX - textW / 2, pillY - pillH / 2, textW, pillH);
+        ctx.strokeStyle = '#C084FC';
+        ctx.lineWidth = Math.max(2, Math.round(0.35 * pxPerMm));
+        ctx.strokeRect(pillX - textW / 2, pillY - pillH / 2, textW, pillH);
+        ctx.fillStyle = '#F8FAFC';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(ml.label, pillX, pillY);
+      }
+      ctx.restore();
+    }
+
+    // Carimbo Técnico CEMIG / REMO atualizado na base da prancha
     if (options.includeCemigStamp) {
       const sy = innerY + innerH - frameGap - stampH;
       const sx = innerX + frameGap;
@@ -203,7 +267,7 @@ export async function renderCroquiSvgToA4CanvasPng(
       ctx.fillStyle = '#F59E0B';
       ctx.font = `bold ${Math.round(3.6 * pxPerMm)}px sans-serif`;
       ctx.fillText(
-        `CROQUI GEORREFERENCIADO — PADRÃO ${options.project.concessionaire || 'CEMIG-D'} (${dims.format} • ${dims.dpi} DPI)`,
+        `CROQUI GEORREFERENCIADO — PADRÃO REMO / ${options.project.concessionaire || 'CEMIG-D'} (${dims.format} • ${dims.dpi} DPI)`,
         sx + Math.round(3 * pxPerMm),
         sy + Math.round(5.2 * pxPerMm),
       );
@@ -330,6 +394,75 @@ export function generateCroquiA4PdfBlob(
       { align: 'center' },
     );
   }
+
+  return doc.output('blob');
+}
+
+/**
+ * Combina múltiplas pranchas articuladas (FOLHA 01/NN .. NN/NN) em um único PDF
+ * técnico pronto para plotagem em escala real (ex.: 1:1.000).
+ */
+export function generateMultiSheetCroquiPdfBlob(
+  pages: Array<{ imageDataUrl: string; options: CroquiA4ExportOptions }>,
+): Blob {
+  if (pages.length === 0) {
+    throw new Error('Nenhuma folha fornecida para exportação multipágina.');
+  }
+
+  const first = pages[0];
+  const firstDims = computeSheetCanvasDimensions(
+    first.options.sheetFormat ?? 'A4',
+    first.options.orientation,
+    first.options.dpi ?? 300,
+  );
+  const doc = new jsPDF({
+    orientation: first.options.orientation === 'LANDSCAPE' ? 'landscape' : 'portrait',
+    unit: 'mm',
+    format: [firstDims.widthMm, firstDims.heightMm],
+    compress: true,
+  });
+
+  pages.forEach((pg, idx) => {
+    const dims = computeSheetCanvasDimensions(
+      pg.options.sheetFormat ?? 'A4',
+      pg.options.orientation,
+      pg.options.dpi ?? 300,
+    );
+    const ori = pg.options.orientation === 'LANDSCAPE' ? 'landscape' : 'portrait';
+    if (idx > 0) {
+      doc.addPage([dims.widthMm, dims.heightMm], ori);
+    }
+
+    if (pg.imageDataUrl && pg.imageDataUrl.startsWith('data:image/')) {
+      const imgFormat = pg.imageDataUrl.includes('image/jpeg') ? 'JPEG' : 'PNG';
+      try {
+        doc.addImage(
+          pg.imageDataUrl,
+          imgFormat,
+          0,
+          0,
+          dims.widthMm,
+          dims.heightMm,
+          undefined,
+          'FAST',
+        );
+      } catch {
+        // ignore raster failure on page
+      }
+    } else {
+      const m = Math.max(6, pg.options.marginMm);
+      doc.setDrawColor(15, 23, 42);
+      doc.setLineWidth(0.6);
+      doc.rect(m, m, dims.widthMm - m * 2, dims.heightMm - m * 2);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.text(
+        `CROQUI ${dims.format} — ${pg.options.project.name} | ESCALA ${pg.options.scaleLabel || '1:1.000'} | FOLHA ${pg.options.sheetLabel || `${idx + 1}/${pages.length}`}`,
+        m + 6,
+        m + 12,
+      );
+    }
+  });
 
   return doc.output('blob');
 }

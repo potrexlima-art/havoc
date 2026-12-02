@@ -1,5 +1,5 @@
 import { Capacitor } from '@capacitor/core';
-import { Directory, Filesystem } from '@capacitor/filesystem';
+import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { sanitizeFilename, triggerBlobDownload } from './downloadHelper';
 
@@ -33,6 +33,7 @@ export interface NativeExportResult {
   mode: 'NATIVE_SHARE' | 'WEB_DOWNLOAD';
   filename: string;
   uri?: string;
+  savedPath?: string;
 }
 
 export async function exportFileNativeOrWeb(opts: {
@@ -45,23 +46,44 @@ export async function exportFileNativeOrWeb(opts: {
 
   if (Capacitor.isNativePlatform()) {
     const base64Data = await blobToBase64(blob);
+    let savedPath = `Cache/${filename}`;
+    let savedUri: string | undefined;
+    try {
+      const docRes = await Filesystem.writeFile({
+        path: `Havoc/${filename}`,
+        data: base64Data,
+        directory: Directory.Documents,
+        recursive: true,
+      });
+      savedPath = `Documents/Havoc/${filename}`;
+      savedUri = docRes.uri;
+    } catch {
+      // Fallback to Cache if Documents write is restricted on older Android builds
+    }
+
     const writeRes = await Filesystem.writeFile({
       path: filename,
       data: base64Data,
       directory: Directory.Cache,
     });
 
-    await Share.share({
-      title: filename,
-      text: `Arquivo técnico exportado pelo Havoc: ${filename}`,
-      url: writeRes.uri,
-      dialogTitle: dialogTitle ?? `Compartilhar / Salvar ${filename}`,
-    });
+    try {
+      await Share.share({
+        title: filename,
+        text: `Arquivo técnico exportado pelo Havoc: ${filename}`,
+        url: writeRes.uri,
+        files: [writeRes.uri],
+        dialogTitle: dialogTitle ?? `Compartilhar / Salvar ${filename}`,
+      });
+    } catch {
+      // User canceled Share dialog; file remains safely saved on device
+    }
 
     return {
       mode: 'NATIVE_SHARE',
       filename,
-      uri: writeRes.uri,
+      uri: savedUri ?? writeRes.uri,
+      savedPath,
     };
   }
 
@@ -69,6 +91,7 @@ export async function exportFileNativeOrWeb(opts: {
   return {
     mode: 'WEB_DOWNLOAD',
     filename,
+    savedPath: filename,
   };
 }
 
@@ -78,6 +101,55 @@ export async function exportTextFileNativeOrWeb(
   mimeType = 'text/plain;charset=utf-8',
   dialogTitle?: string,
 ): Promise<NativeExportResult> {
+  if (Capacitor.isNativePlatform()) {
+    let savedPath = `Cache/${filename}`;
+    let savedUri: string | undefined;
+    try {
+      const docRes = await Filesystem.writeFile({
+        path: `Havoc/${filename}`,
+        data: content,
+        directory: Directory.Documents,
+        encoding: Encoding.UTF8,
+        recursive: true,
+      });
+      savedPath = `Documents/Havoc/${filename}`;
+      savedUri = docRes.uri;
+    } catch {
+      // Fallback to Cache if Documents is unavailable
+    }
+
+    const cacheRes = await Filesystem.writeFile({
+      path: filename,
+      data: content,
+      directory: Directory.Cache,
+      encoding: Encoding.UTF8,
+    });
+
+    try {
+      await Share.share({
+        title: filename,
+        text: `Arquivo técnico exportado pelo Havoc: ${filename}`,
+        url: cacheRes.uri,
+        files: [cacheRes.uri],
+        dialogTitle: dialogTitle ?? `Salvar / Compartilhar ${filename}`,
+      });
+    } catch {
+      // Share dismissal should not abort export after persisting to storage
+    }
+
+    return {
+      mode: 'NATIVE_SHARE',
+      filename,
+      uri: savedUri ?? cacheRes.uri,
+      savedPath,
+    };
+  }
+
   const blob = new Blob([content], { type: mimeType });
-  return exportFileNativeOrWeb({ filename, blob, mimeType, dialogTitle });
+  triggerBlobDownload(blob, filename);
+  return {
+    mode: 'WEB_DOWNLOAD',
+    filename,
+    savedPath: filename,
+  };
 }

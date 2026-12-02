@@ -9,6 +9,12 @@ import type {
   SwitchType,
   TransformerCategory,
 } from '../types/models';
+import {
+  formatRemoEffortTag,
+  formatRemoLuminaireTag,
+  formatRemoSwitchTag,
+  formatRemoTransformerTag,
+} from '../lib/remoCemigFormatting';
 
 export const CAD_COLORS = {
   BLUE: '#0000FF',
@@ -182,25 +188,17 @@ export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({ kind, scale = 1 }) =
       );
 
     case 'POSTE_NOVO':
-      // 5. Postes Novos (Implantar): Dois círculos concêntricos com metade direita (180°) do anel preenchida em sólido - Vermelho #FF0000
+      // 5. Postes Novos / Projetados (Implantar): Círculo sólido preenchido no padrão CEMIG / Remo - Vermelho #FF0000
       return (
         <g transform={transform}>
           <circle
             r={9}
-            fill="none"
-            stroke={CAD_COLORS.RED}
-            strokeWidth={1.8}
-          />
-          <circle
-            r={4.5}
-            fill="none"
-            stroke={CAD_COLORS.RED}
-            strokeWidth={1.5}
-          />
-          <path
-            d="M 0 -9 A 9 9 0 0 1 0 9 L 0 4.5 A 4.5 4.5 0 0 0 0 -4.5 Z"
             fill={CAD_COLORS.RED}
+            fillOpacity={0.22}
+            stroke={CAD_COLORS.RED}
+            strokeWidth={1.9}
           />
+          <circle r={6.2} fill={CAD_COLORS.RED} />
         </g>
       );
 
@@ -313,12 +311,13 @@ export const GuyWireSymbol: React.FC<{
 
 export const TransformerSymbol: React.FC<{
   kva?: number;
+  customLabel?: string;
   color: string;
   hasSurgeArrester?: boolean;
   category?: TransformerCategory;
   phase?: 'MONOFASICO' | 'TRIFASICO';
   scale?: number;
-}> = ({ kva, color, hasSurgeArrester = true, category, phase, scale = 1 }) => {
+}> = ({ kva, customLabel, color, hasSurgeArrester = true, category, phase, scale = 1 }) => {
   const transform = scale !== 1 ? `scale(${scale})` : undefined;
   const phaseTag = phase === 'MONOFASICO' ? '1Φ' : phase === 'TRIFASICO' ? '3Φ' : '';
   const catTag =
@@ -327,6 +326,9 @@ export const TransformerSymbol: React.FC<{
       : category === 'CHAVE_DESLOCADA'
         ? ' CD'
         : '';
+  const displayLabel =
+    customLabel ||
+    (kva !== undefined ? `${phaseTag ? `${phaseTag} ` : ''}${kva}kVA${catTag}` : undefined);
   return (
     <g transform={transform}>
       {/* Stem connecting from pole center */}
@@ -359,7 +361,7 @@ export const TransformerSymbol: React.FC<{
       {category === 'CHAVE_DESLOCADA' && (
         <line x1={7.5} y1={-4.5} x2={12} y2={-9} stroke={color} strokeWidth={1.4} />
       )}
-      {kva !== undefined && (
+      {displayLabel && (
         <text
           x={0}
           y={-11.5}
@@ -368,8 +370,7 @@ export const TransformerSymbol: React.FC<{
           fontWeight="900"
           fill={color}
         >
-          {phaseTag ? `${phaseTag} ` : ''}
-          {kva}kVA{catTag}
+          {displayLabel}
         </text>
       )}
     </g>
@@ -378,9 +379,10 @@ export const TransformerSymbol: React.FC<{
 
 export const SwitchSymbol: React.FC<{
   type: SwitchType;
+  ratingLabel?: string;
   color: string;
   scale?: number;
-}> = ({ type, color, scale = 1 }) => {
+}> = ({ type, ratingLabel, color, scale = 1 }) => {
   const transform = scale !== 1 ? `scale(${scale})` : undefined;
   return (
     <g transform={transform}>
@@ -425,11 +427,16 @@ export const SwitchSymbol: React.FC<{
         />
       )}
 
-      {/* Lateral '+' open switch marker */}
+      {/* Lateral '+' open switch marker + optional Remo rating label */}
       <g stroke={color} strokeWidth={1.3} strokeLinecap="round">
         <line x1={12.5} y1={4.5} x2={12.5} y2={9.5} />
         <line x1={10} y1={7} x2={15} y2={7} />
       </g>
+      {ratingLabel && (
+        <text x={24} y={-8} fontSize={6.5} fontWeight="bold" fill={color}>
+          {ratingLabel}
+        </text>
+      )}
     </g>
   );
 };
@@ -731,6 +738,31 @@ export const BtSectioningSymbol: React.FC<{
  * Medição BIT, Seccionamento BT, GuyWire and LED Luminaire, rotatable & scalable
  * as a single aligned assembly around the pole center.
  */
+/** Directional resultant mechanical effort arrow with daN value (e.g. 171,5daN) */
+export const EffortArrowSymbol: React.FC<{
+  label: string;
+  color: string;
+  angleDeg?: number;
+  scale?: number;
+}> = ({ label, color, angleDeg = 35, scale = 1 }) => (
+  <g transform={scale !== 1 ? `scale(${scale})` : undefined}>
+    <g transform={`rotate(${angleDeg})`}>
+      <line x1={0} y1={0} x2={24} y2={0} stroke={color} strokeWidth={1.6} />
+      <polyline points="18,-3.8 25,0 18,3.8" fill="none" stroke={color} strokeWidth={1.6} />
+    </g>
+    <text
+      x={Math.cos((angleDeg * Math.PI) / 180) * 28}
+      y={Math.sin((angleDeg * Math.PI) / 180) * 28 + 3}
+      textAnchor="middle"
+      fontSize={7.2}
+      fontWeight="900"
+      fill={color}
+    >
+      {label}
+    </text>
+  </g>
+);
+
 export const CompositePoleAttachments: React.FC<{
   pt: SurveyPoint;
   color: string;
@@ -739,16 +771,22 @@ export const CompositePoleAttachments: React.FC<{
   const rot = pt.blockRotationDeg ?? 0;
   const scl = pt.blockScale ?? 1;
   const statusCol = resolveCadStatusColor(pt.status);
+  const lumTag = formatRemoLuminaireTag(pt);
+  const trafoTag = formatRemoTransformerTag(pt);
+  const swTag = formatRemoSwitchTag(pt);
+  const effTag = formatRemoEffortTag(pt.resultantEffortDaN);
+
   const hasAttachments =
     Boolean(gwType) ||
-    Boolean(pt.transformerKva) ||
+    Boolean(effTag) ||
+    Boolean(pt.transformerKva || pt.transformerCode) ||
     Boolean(pt.switchType) ||
     Boolean(pt.hasSurgeArrester) ||
     Boolean(pt.hasSurgeArresterBt) ||
     Boolean(pt.grounding) ||
     Boolean(pt.hasBtSectioning) ||
     Boolean(pt.specialEquipment?.length) ||
-    Boolean(pt.luminaireType || pt.luminairePowerW);
+    Boolean(lumTag);
 
   if (!hasAttachments) return null;
 
@@ -756,13 +794,9 @@ export const CompositePoleAttachments: React.FC<{
 
   return (
     <g transform={rotTransform}>
-      {(pt.luminaireType || pt.luminairePowerW) && (
+      {lumTag && (
         <LuminaireSymbol
-          label={
-            pt.luminairePowerW
-              ? `LED ${pt.luminairePowerW}W`
-              : pt.luminaireType || 'IP'
-          }
+          label={lumTag}
           color={
             pt.luminaireStatus ? resolveCadStatusColor(pt.luminaireStatus) : color
           }
@@ -779,10 +813,20 @@ export const CompositePoleAttachments: React.FC<{
         />
       )}
 
-      {pt.transformerKva && (
+      {effTag && (
+        <EffortArrowSymbol
+          label={effTag}
+          color={statusCol}
+          angleDeg={pt.resultantEffortAzimuthDeg ?? pt.guyWireAzimuthDeg ?? 35}
+          scale={0.9}
+        />
+      )}
+
+      {(pt.transformerKva || pt.transformerCode) && (
         <g transform="translate(-14, 10)">
           <TransformerSymbol
             kva={pt.transformerKva}
+            customLabel={trafoTag}
             color={statusCol}
             hasSurgeArrester={pt.hasSurgeArrester !== false}
             category={pt.transformerCategory}
@@ -793,7 +837,7 @@ export const CompositePoleAttachments: React.FC<{
       )}
 
       {/* Standalone PR-MT when no transformer already drew it */}
-      {pt.hasSurgeArrester && !pt.transformerKva && (
+      {pt.hasSurgeArrester && !pt.transformerKva && !pt.transformerCode && (
         <g transform="translate(-12, -8)">
           <SurgeArresterSymbol voltage="MT" color={statusCol} scale={0.78} />
         </g>
@@ -813,7 +857,12 @@ export const CompositePoleAttachments: React.FC<{
 
       {pt.switchType && (
         <g transform="translate(9, -12)">
-          <SwitchSymbol type={pt.switchType} color={statusCol} scale={0.82} />
+          <SwitchSymbol
+            type={pt.switchType}
+            ratingLabel={swTag}
+            color={statusCol}
+            scale={0.82}
+          />
         </g>
       )}
 

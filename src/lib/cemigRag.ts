@@ -1,3 +1,4 @@
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { CEMIG_KNOWLEDGE_BASE, type CemigKnowledgeChunk } from './cemigKnowledge';
 import type {
   FenceAiAnalysis,
@@ -89,6 +90,102 @@ export function searchCemigKnowledge(
   }));
 }
 
+export function getEnvGeminiApiKey(): string {
+  try {
+    return (import.meta.env?.VITE_GEMINI_API_KEY ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+
+const GEMINI_FLASH_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'] as const;
+
+export function buildGeminiEndpoints(
+  apiKey: string,
+  options?: { useLocalProxy?: boolean },
+): string[] {
+  const encoded = encodeURIComponent(apiKey.trim());
+  const vertexBase = options?.useLocalProxy
+    ? '/api/vertex-ai'
+    : 'https://aiplatform.googleapis.com';
+  const studioBase = options?.useLocalProxy
+    ? '/api/gemini-ai'
+    : 'https://generativelanguage.googleapis.com';
+
+  const vertexEndpoints = GEMINI_FLASH_MODELS.map(
+    (model) =>
+      `${vertexBase}/v1/publishers/google/models/${model}:generateContent?key=${encoded}`,
+  );
+  const studioEndpoints = GEMINI_FLASH_MODELS.map(
+    (model) =>
+      `${studioBase}/v1beta/models/${model}:generateContent?key=${encoded}`,
+  );
+  return apiKey.trim().startsWith('AQ.')
+    ? [...vertexEndpoints, ...studioEndpoints]
+    : [...studioEndpoints, ...vertexEndpoints];
+}
+
+interface GeminiGenerateResponse {
+  candidates?: Array<{
+    content?: { parts?: Array<{ text?: string }> };
+  }>;
+}
+
+async function callGeminiContent(
+  apiKey: string,
+  parts: Array<Record<string, unknown>>,
+  generationConfig: Record<string, unknown>,
+): Promise<string | null> {
+  const cleanKey = apiKey.trim();
+  if (!cleanKey) return null;
+
+  const isNative = Capacitor.isNativePlatform();
+  const useLocalProxy =
+    !isNative &&
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1');
+
+  const payload = {
+    contents: [{ role: 'user', parts }],
+    generationConfig,
+  };
+
+  for (const endpoint of buildGeminiEndpoints(cleanKey, {
+    useLocalProxy: isNative ? false : useLocalProxy,
+  })) {
+    try {
+      let data: GeminiGenerateResponse | null = null;
+      if (isNative) {
+        const res = await CapacitorHttp.post({
+          url: endpoint,
+          headers: { 'Content-Type': 'application/json' },
+          data: payload,
+        });
+        if (res.status < 200 || res.status >= 300) continue;
+        data =
+          typeof res.data === 'string'
+            ? (JSON.parse(res.data) as GeminiGenerateResponse)
+            : (res.data as GeminiGenerateResponse);
+      } else {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) continue;
+        data = (await res.json()) as GeminiGenerateResponse;
+      }
+
+      const aiText = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (aiText) return aiText;
+    } catch {
+      // Try next endpoint / fallback transparently
+    }
+  }
+  return null;
+}
+
 export interface AssistantContextSummary {
   project?: Project;
   pointsCount: number;
@@ -139,29 +236,13 @@ ${ragText}
 PERGUNTA DO USUÁRIO:
 ${question}`;
 
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0.2, maxOutputTokens: 700 },
-          }),
-        },
+      const aiText = await callGeminiContent(
+        apiKey,
+        [{ text: prompt }],
+        { temperature: 0.2, maxOutputTokens: 700 },
       );
-
-      if (res.ok) {
-        const data = (await res.json()) as {
-          candidates?: Array<{
-            content?: { parts?: Array<{ text?: string }> };
-          }>;
-        };
-        const aiText =
-          data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (aiText) {
-          return { text: aiText, citations, usedGemini: true };
-        }
+      if (aiText) {
+        return { text: aiText, citations, usedGemini: true };
       }
     } catch {
       // Fallback transparently to offline RAG synthesis
@@ -233,63 +314,45 @@ Retorne APENAS um JSON válido (sem markdown) com exatamente estes campos:
   "confidence": "ALTA" | "MEDIA" | "BAIXA"
 }`;
 
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  { text: prompt },
-                  {
-                    inlineData: {
-                      mimeType: parsed.mimeType,
-                      data: parsed.data,
-                    },
-                  },
-                ],
-              },
-            ],
-            generationConfig: {
-              temperature: 0.1,
-              responseMimeType: 'application/json',
+      const rawText = await callGeminiContent(
+        apiKey,
+        [
+          { text: prompt },
+          {
+            inlineData: {
+              mimeType: parsed.mimeType,
+              data: parsed.data,
             },
-          }),
+          },
+        ],
+        {
+          temperature: 0.1,
+          responseMimeType: 'application/json',
         },
       );
 
-      if (res.ok) {
-        const json = (await res.json()) as {
-          candidates?: Array<{
-            content?: { parts?: Array<{ text?: string }> };
-          }>;
+      if (rawText) {
+        const clean = rawText
+          .replace(/```json/gi, '')
+          .replace(/```/g, '')
+          .trim();
+        const obj = JSON.parse(clean) as Partial<PoleAiAnalysis>;
+        return {
+          poleType: (obj.poleType as PoleType) || 'CIRCULAR',
+          poleHeightM: obj.poleHeightM ?? 11,
+          poleLoadDaN: obj.poleLoadDaN ?? 300,
+          crossarm: obj.crossarm ?? 'Cruzeta metálica/concreto 2,40 m',
+          transformerKva: obj.transformerKva ?? undefined,
+          luminaire: obj.luminaire ?? undefined,
+          suggestedStructureMt: obj.suggestedStructureMt ?? 'N1',
+          suggestedStructureBt: obj.suggestedStructureBt ?? 'SI-1',
+          observations:
+            obj.observations ||
+            'Identificação automática via Gemini Vision concluída.',
+          confidence: obj.confidence ?? 'ALTA',
+          source: 'GEMINI_VISION',
+          analyzedAt: new Date().toISOString(),
         };
-        const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (rawText) {
-          const clean = rawText
-            .replace(/```json/gi, '')
-            .replace(/```/g, '')
-            .trim();
-          const obj = JSON.parse(clean) as Partial<PoleAiAnalysis>;
-          return {
-            poleType: (obj.poleType as PoleType) || 'CIRCULAR',
-            poleHeightM: obj.poleHeightM ?? 11,
-            poleLoadDaN: obj.poleLoadDaN ?? 300,
-            crossarm: obj.crossarm ?? 'Cruzeta metálica/concreto 2,40 m',
-            transformerKva: obj.transformerKva ?? undefined,
-            luminaire: obj.luminaire ?? undefined,
-            suggestedStructureMt: obj.suggestedStructureMt ?? 'N1',
-            suggestedStructureBt: obj.suggestedStructureBt ?? 'SI-1',
-            observations:
-              obj.observations ||
-              'Identificação automática via Gemini Vision concluída.',
-            confidence: obj.confidence ?? 'ALTA',
-            source: 'GEMINI_VISION',
-            analyzedAt: new Date().toISOString(),
-          };
-        }
       }
     } catch {
       // Fallback to local heuristic analyzer
@@ -347,76 +410,58 @@ Analise esta foto de árvore próxima à rede elétrica aérea urbana e retorne 
   "confidence": "ALTA" | "MEDIA" | "BAIXA"
 }`;
 
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  { text: prompt },
-                  {
-                    inlineData: {
-                      mimeType: parsed.mimeType,
-                      data: parsed.data,
-                    },
-                  },
-                ],
-              },
-            ],
-            generationConfig: {
-              temperature: 0.15,
-              responseMimeType: 'application/json',
+      const rawText = await callGeminiContent(
+        apiKey,
+        [
+          { text: prompt },
+          {
+            inlineData: {
+              mimeType: parsed.mimeType,
+              data: parsed.data,
             },
-          }),
+          },
+        ],
+        {
+          temperature: 0.15,
+          responseMimeType: 'application/json',
         },
       );
 
-      if (res.ok) {
-        const json = (await res.json()) as {
-          candidates?: Array<{
-            content?: { parts?: Array<{ text?: string }> };
-          }>;
-        };
-        const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (rawText) {
-          const clean = rawText
-            .replace(/```json/gi, '')
-            .replace(/```/g, '')
-            .trim();
-          const obj = JSON.parse(clean) as Partial<TreeAiAnalysis>;
-          const size =
-            obj.treeSize === 'PEQUENO' ||
-            obj.treeSize === 'MEDIO' ||
-            obj.treeSize === 'GRANDE'
-              ? obj.treeSize
-              : 'MEDIO';
-          const pruning: PruningSeverity =
-            obj.recommendedPruningType === 'LEVE' ||
-            obj.recommendedPruningType === 'PESADA' ||
-            obj.recommendedPruningType === 'SUPRESSAO'
-              ? obj.recommendedPruningType
-              : 'PESADA';
+      if (rawText) {
+        const clean = rawText
+          .replace(/```json/gi, '')
+          .replace(/```/g, '')
+          .trim();
+        const obj = JSON.parse(clean) as Partial<TreeAiAnalysis>;
+        const size =
+          obj.treeSize === 'PEQUENO' ||
+          obj.treeSize === 'MEDIO' ||
+          obj.treeSize === 'GRANDE'
+            ? obj.treeSize
+            : 'MEDIO';
+        const pruning: PruningSeverity =
+          obj.recommendedPruningType === 'LEVE' ||
+          obj.recommendedPruningType === 'PESADA' ||
+          obj.recommendedPruningType === 'SUPRESSAO'
+            ? obj.recommendedPruningType
+            : 'PESADA';
 
-          return {
-            popularName: obj.popularName || 'Árvore Urbana',
-            scientificName: obj.scientificName || 'Espécie a confirmar',
-            treeSize: size,
-            estimatedHeightM: Number(obj.estimatedHeightM ?? 8.5),
-            networkContactRisk: obj.networkContactRisk || 'PROXIMO_BT',
-            suggestedDistanceMtM: Number(obj.suggestedDistanceMtM ?? 1.2),
-            suggestedDistanceBtM: Number(obj.suggestedDistanceBtM ?? 0.4),
-            recommendedPruningType: pruning,
-            riskSummary:
-              obj.riskSummary ||
-              'Identificação arbórea e análise de proximidade à rede concluídas via Gemini Vision.',
-            confidence: obj.confidence || 'ALTA',
-            source: 'GEMINI_VISION',
-            analyzedAt: new Date().toISOString(),
-          };
-        }
+        return {
+          popularName: obj.popularName || 'Árvore Urbana',
+          scientificName: obj.scientificName || 'Espécie a confirmar',
+          treeSize: size,
+          estimatedHeightM: Number(obj.estimatedHeightM ?? 8.5),
+          networkContactRisk: obj.networkContactRisk || 'PROXIMO_BT',
+          suggestedDistanceMtM: Number(obj.suggestedDistanceMtM ?? 1.2),
+          suggestedDistanceBtM: Number(obj.suggestedDistanceBtM ?? 0.4),
+          recommendedPruningType: pruning,
+          riskSummary:
+            obj.riskSummary ||
+            'Identificação arbórea e análise de proximidade à rede concluídas via Gemini Vision.',
+          confidence: obj.confidence || 'ALTA',
+          source: 'GEMINI_VISION',
+          analyzedAt: new Date().toISOString(),
+        };
       }
     } catch {
       // Fallback transparently to offline heuristic
@@ -478,63 +523,45 @@ Analise esta foto de cerca rural/urbana e retorne APENAS um JSON válido (sem ma
   "confidence": "ALTA" | "MEDIA" | "BAIXA"
 }`;
 
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  { text: prompt },
-                  {
-                    inlineData: {
-                      mimeType: parsed.mimeType,
-                      data: parsed.data,
-                    },
-                  },
-                ],
-              },
-            ],
-            generationConfig: {
-              temperature: 0.15,
-              responseMimeType: 'application/json',
+      const rawText = await callGeminiContent(
+        apiKey,
+        [
+          { text: prompt },
+          {
+            inlineData: {
+              mimeType: parsed.mimeType,
+              data: parsed.data,
             },
-          }),
+          },
+        ],
+        {
+          temperature: 0.15,
+          responseMimeType: 'application/json',
         },
       );
 
-      if (res.ok) {
-        const json = (await res.json()) as {
-          candidates?: Array<{
-            content?: { parts?: Array<{ text?: string }> };
-          }>;
+      if (rawText) {
+        const clean = rawText
+          .replace(/```json/gi, '')
+          .replace(/```/g, '')
+          .trim();
+        const obj = JSON.parse(clean) as Partial<FenceAiAnalysis>;
+        const fenceType: FenceType = obj.fenceType === 'FAL' ? 'FAL' : 'FAF';
+        const wireCount = Math.max(
+          1,
+          Math.min(20, Math.round(Number(obj.wireCount ?? (fenceType === 'FAF' ? 5 : 4)))),
+        );
+        return {
+          fenceType,
+          wireCount,
+          label: `${wireCount}${fenceType}`,
+          observations:
+            obj.observations ||
+            `Identificada cerca padrão CEMIG ${wireCount}${fenceType} via Gemini Vision.`,
+          confidence: obj.confidence || 'ALTA',
+          source: 'GEMINI_VISION',
+          analyzedAt: new Date().toISOString(),
         };
-        const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (rawText) {
-          const clean = rawText
-            .replace(/```json/gi, '')
-            .replace(/```/g, '')
-            .trim();
-          const obj = JSON.parse(clean) as Partial<FenceAiAnalysis>;
-          const fenceType: FenceType = obj.fenceType === 'FAL' ? 'FAL' : 'FAF';
-          const wireCount = Math.max(
-            1,
-            Math.min(20, Math.round(Number(obj.wireCount ?? (fenceType === 'FAF' ? 5 : 4)))),
-          );
-          return {
-            fenceType,
-            wireCount,
-            label: `${wireCount}${fenceType}`,
-            observations:
-              obj.observations ||
-              `Identificada cerca padrão CEMIG ${wireCount}${fenceType} via Gemini Vision.`,
-            confidence: obj.confidence || 'ALTA',
-            source: 'GEMINI_VISION',
-            analyzedAt: new Date().toISOString(),
-          };
-        }
       }
     } catch {
       // Fallback transparently to offline heuristic

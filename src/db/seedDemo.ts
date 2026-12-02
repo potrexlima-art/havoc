@@ -1,4 +1,5 @@
 import { db } from './database';
+import { getEnvGeminiApiKey } from '../lib/cemigRag';
 import { latLngToUtm, utmDistanceM } from '../lib/coords';
 import { generateSimulatedPolePhoto } from '../lib/watermark';
 import type {
@@ -417,7 +418,7 @@ export async function ensureDemoProject(): Promise<AppSettings> {
   const defaultSettings: AppSettings = {
     id: 'default',
     activeProjectId: projectId,
-    geminiApiKey: '',
+    geminiApiKey: getEnvGeminiApiKey(),
     sunlightMode: false,
     contourIntervalM: 5,
     showContours: true,
