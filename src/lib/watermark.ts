@@ -8,6 +8,7 @@ import { cardinalDirection } from './topography';
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error('Falha ao carregar imagem para carimbo.'));
     img.src = src;
@@ -91,37 +92,58 @@ function drawTechnicalHudOverlay(
   }
 }
 
+export interface RenderWatermarkedPhotoOptions {
+  /** Limite máximo de largura/altura (ex.: 2048px no Modo Tablet / Economia de RAM) */
+  maxDimension?: number;
+  jpegQuality?: number;
+}
+
 export async function renderWatermarkedPhoto(
   imageSource: string,
   meta: WatermarkMeta,
+  options?: RenderWatermarkedPhotoOptions,
 ): Promise<{ dataUrl: string; thumbnailDataUrl: string }> {
   const img = await loadImage(imageSource);
-  // Preserva dimensões originais reais (naturalWidth x naturalHeight) sem reduzir a imagem
-  const w = Math.max(640, img.naturalWidth || img.width);
-  const h = Math.max(480, img.naturalHeight || img.height);
+  const rawW = Math.max(640, img.naturalWidth || img.width);
+  const rawH = Math.max(480, img.naturalHeight || img.height);
+  const maxDim = options?.maxDimension;
+  const scale =
+    maxDim && maxDim > 0 && Math.max(rawW, rawH) > maxDim
+      ? maxDim / Math.max(rawW, rawH)
+      : 1;
+  const w = Math.max(640, Math.round(rawW * scale));
+  const h = Math.max(480, Math.round(rawH * scale));
 
   const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Canvas 2D indisponível.');
-
-  ctx.drawImage(img, 0, 0, w, h);
-  drawTechnicalHudOverlay(ctx, w, h, meta);
-
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
-
-  // Thumbnail for fast UI & KMZ embedding
-  const thumbW = 360;
-  const thumbH = Math.round((h / w) * thumbW);
   const thumbCanvas = document.createElement('canvas');
-  thumbCanvas.width = thumbW;
-  thumbCanvas.height = thumbH;
-  const tCtx = thumbCanvas.getContext('2d');
-  tCtx?.drawImage(canvas, 0, 0, thumbW, thumbH);
-  const thumbnailDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.8);
+  try {
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D indisponível.');
 
-  return { dataUrl, thumbnailDataUrl };
+    ctx.drawImage(img, 0, 0, w, h);
+    drawTechnicalHudOverlay(ctx, w, h, meta);
+
+    const quality = options?.jpegQuality ?? 0.92;
+    const dataUrl = canvas.toDataURL('image/jpeg', quality);
+
+    // Thumbnail for fast UI & KMZ embedding
+    const thumbW = 360;
+    const thumbH = Math.round((h / w) * thumbW);
+    thumbCanvas.width = thumbW;
+    thumbCanvas.height = thumbH;
+    const tCtx = thumbCanvas.getContext('2d');
+    tCtx?.drawImage(canvas, 0, 0, thumbW, thumbH);
+    const thumbnailDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.8);
+
+    return { dataUrl, thumbnailDataUrl };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+    thumbCanvas.width = 0;
+    thumbCanvas.height = 0;
+  }
 }
 
 export function generateSimulatedPolePhoto(

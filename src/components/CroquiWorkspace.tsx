@@ -169,6 +169,7 @@ interface CroquiWorkspaceProps {
   dem?: DemGrid | null;
   telemetry?: LiveTelemetry;
   sunlightMode: boolean;
+  tabletRamSaverMode?: boolean;
   satelliteProvider?: SatelliteProvider;
   onUpdateSatelliteProvider?: (provider: SatelliteProvider) => void;
   onUpdateProjectCroquiSettings?: (patch: Partial<ProjectCroquiSettings>) => void;
@@ -259,6 +260,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   dem = null,
   telemetry,
   sunlightMode,
+  tabletRamSaverMode = false,
   satelliteProvider = 'GOOGLE_HYBRID',
   onUpdateSatelliteProvider,
   onUpdateProjectCroquiSettings,
@@ -695,7 +697,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         );
         const loaded = await Promise.all(
           specs.map(async (sp) => {
-            const dataUrl = await fetchTileAsDataUrl(sp.url);
+            const dataUrl = await fetchTileAsDataUrl(
+              sp.url,
+              tabletRamSaverMode ? 36 : 200,
+            );
             return { ...sp, dataUrl: dataUrl ?? sp.url };
           }),
         );
@@ -854,9 +859,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement('canvas');
-        const exportScale = 2;
-        canvas.width = W * exportScale;
-        canvas.height = H * exportScale;
+        const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1.5 : 1.5;
+        const exportScale = tabletRamSaverMode
+          ? Math.min(1.5, Math.max(1, rawDpr))
+          : 2;
+        canvas.width = Math.round(W * exportScale);
+        canvas.height = Math.round(H * exportScale);
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
@@ -867,12 +875,14 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
             setTimeout(() => setSnapshotStatus(''), 3000);
           }
         }
+        canvas.width = 0;
+        canvas.height = 0;
         URL.revokeObjectURL(url);
       };
       img.onerror = () => URL.revokeObjectURL(url);
       img.src = url;
     },
-    [H, W, onSaveCroquiSnapshot],
+    [H, W, onSaveCroquiSnapshot, tabletRamSaverMode],
   );
 
   // Silent auto-snapshot so PDF/DOCX export always carries the active background & prunings
@@ -1537,7 +1547,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     setTool('SELECT');
   };
 
+  const isPalmTouch = (e: React.PointerEvent) =>
+    e.pointerType === 'touch' && ((e.width ?? 0) > 32 || (e.height ?? 0) > 32);
+
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (isPalmTouch(e)) return;
     if (tool === 'DRAW_FREEHAND' && svgRef.current) {
       const { x: svgX, y: svgY } = clientPointToSvgCoords(
         svgRef.current,
@@ -1574,7 +1588,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!svgRef.current) return;
+    if (!svgRef.current || isPalmTouch(e)) return;
     const svgEl = svgRef.current;
 
     if (isDrawingOrPlacingTool && !dragRef.current?.active) {

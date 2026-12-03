@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Capacitor } from '@capacitor/core';
 import {
   Camera,
   Check,
@@ -53,6 +55,7 @@ import {
   captureHighResFromStream,
   captureNativeHighResPhoto,
   openMaxResCameraStream,
+  persistStampedPhotoToDevice,
 } from '../lib/nativeCameraService';
 import { SurveyorProfileTab } from './SurveyorProfileTab';
 import {
@@ -91,6 +94,7 @@ interface PointCaptureModalProps {
   ) => Promise<void>;
   initialVoiceDraft?: ParsedVoiceCommand | null;
   geminiApiKey?: string;
+  tabletRamSaverMode?: boolean;
   sunlightMode: boolean;
   onClose: () => void;
   onSavePoint: (
@@ -124,6 +128,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   onSaveSurveyorProfile,
   initialVoiceDraft,
   geminiApiKey,
+  tabletRamSaverMode = false,
   sunlightMode,
   onClose,
   onSavePoint,
@@ -135,7 +140,13 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
 
   const initLat = existingPoint?.lat ?? initialLatLng?.lat ?? telemetry.lat;
   const initLng = existingPoint?.lng ?? initialLatLng?.lng ?? telemetry.lng;
-  const initUtm = latLngToUtm(initLat, initLng, project.utmZone);
+  const computedUtm = latLngToUtm(initLat, initLng, project.utmZone);
+  const initUtm = {
+    easting: existingPoint?.easting ?? computedUtm.easting,
+    northing: existingPoint?.northing ?? computedUtm.northing,
+    zone: existingPoint?.utmZone ?? computedUtm.zone,
+    hemisphere: existingPoint?.utmHemisphere ?? computedUtm.hemisphere,
+  };
   const initElev =
     existingPoint?.elevation ?? initialLatLng?.elevation ?? telemetry.elevation;
   const resolvedFixQuality: GnssFixQuality =
@@ -328,6 +339,10 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   const [deletedIds, setDeletedIds] = useState<string[]>([]);
   const [fullscreenPhoto, setFullscreenPhoto] = useState<FieldPhoto | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [burstNativeMode, setBurstNativeMode] = useState(false);
+  const [burstQueue, setBurstQueue] = useState<string[]>([]);
+  const [burstProcessing, setBurstProcessing] = useState(false);
+  const [burstProgressText, setBurstProgressText] = useState('');
   const [cameraError, setCameraError] = useState('');
   const [analyzingId, setAnalyzingId] = useState<string | null>(null);
   const [analyzingFenceId, setAnalyzingFenceId] = useState<string | null>(null);
@@ -472,14 +487,31 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     stopVoiceRef.current = stop;
   };
 
-  const startLiveCamera = async () => {
+  const shootNativeBurstShot = async () => {
     setCameraError('');
     try {
-      const nativeDataUrl = await captureNativeHighResPhoto();
-      if (nativeDataUrl) {
-        await addStampedPhoto(nativeDataUrl);
-        return;
+      const nativeUri = await captureNativeHighResPhoto();
+      if (nativeUri) {
+        setBurstQueue((prev) => [...prev, nativeUri]);
       }
+    } catch {
+      setCameraError(
+        'Não foi possível capturar foto nativa. Verifique as permissões de câmera.',
+      );
+    }
+  };
+
+  const startLiveCamera = async () => {
+    setCameraError('');
+    setBurstQueue([]);
+    if (Capacitor.isNativePlatform()) {
+      setBurstNativeMode(true);
+      setCameraOpen(true);
+      await shootNativeBurstShot();
+      return;
+    }
+    try {
+      setBurstNativeMode(false);
       const stream = await openMaxResCameraStream();
       streamRef.current = stream;
       setCameraOpen(true);
@@ -502,18 +534,38 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       streamRef.current = null;
     }
     setCameraOpen(false);
+    setBurstNativeMode(false);
+    setBurstQueue([]);
   };
 
   const captureFromVideo = async () => {
     const video = videoRef.current;
     if (!video) return;
     const rawDataUrl = await captureHighResFromStream(video, streamRef.current);
-    stopLiveCamera();
-    await addStampedPhoto(rawDataUrl);
+    setBurstQueue((prev) => [...prev, rawDataUrl]);
+  };
+
+  const finishBurstCapture = async () => {
+    if (burstQueue.length === 0) {
+      stopLiveCamera();
+      return;
+    }
+    setBurstProcessing(true);
+    try {
+      const total = burstQueue.length;
+      for (let i = 0; i < total; i++) {
+        setBurstProgressText(`Carimbando foto ${i + 1} de ${total}...`);
+        await addStampedPhoto(burstQueue[i], i, total);
+      }
+      stopLiveCamera();
+    } finally {
+      setBurstProcessing(false);
+      setBurstProgressText('');
+    }
   };
 
   const addStampedPhoto = async (
-    rawDataUrl: string,
+    imageSource: string,
     indexOffset = 0,
     batchSize = 1,
   ) => {
@@ -521,15 +573,19 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     const total = photos.length + batchSize;
     const meta = buildWatermarkMeta(idx, total);
     const { dataUrl, thumbnailDataUrl } = await renderWatermarkedPhoto(
-      rawDataUrl,
+      imageSource,
       meta,
+      tabletRamSaverMode ? { maxDimension: 2048, jpegQuality: 0.88 } : undefined,
     );
+    const newId = `ph-${Date.now()}-${indexOffset}-${Math.random().toString(36).slice(2, 6)}`;
+    const localFileUri = await persistStampedPhotoToDevice(newId, dataUrl);
     const newPhoto: FieldPhoto = {
-      id: `ph-${Date.now()}-${indexOffset}-${Math.random().toString(36).slice(2, 6)}`,
+      id: newId,
       projectId: project.id,
       pointId,
       dataUrl,
       thumbnailDataUrl,
+      localFileUri,
       watermark: meta,
       caption: '',
       createdAt: meta.capturedAt,
@@ -743,8 +799,11 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     ? 'bg-slate-50 border-slate-300 text-slate-900'
     : 'bg-slate-950 border-slate-700 text-slate-100';
 
-  return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+  const modalNode = (
+    <div
+      style={{ zIndex: 9999 }}
+      className="fixed inset-0 z-[9999] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+    >
       <div
         className={`w-full sm:max-w-2xl max-h-[94vh] rounded-t-2xl sm:rounded-2xl border flex flex-col shadow-2xl ${cardBg}`}
       >
@@ -1856,7 +1915,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                   className="px-2.5 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold text-xs flex items-center gap-1"
                 >
                   <Video className="w-3.5 h-3.5" />
-                  + Adicionar Foto
+                  + Adicionar Fotos (Rajada)
                 </button>
                 <button
                   type="button"
@@ -1889,31 +1948,95 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
             )}
 
             {cameraOpen && (
-              <div className="relative rounded-xl overflow-hidden bg-black border border-amber-500">
-                <video
-                  ref={videoRef}
-                  playsInline
-                  muted
-                  className="w-full max-h-60 object-cover"
-                />
-                <div className="absolute bottom-2 inset-x-2 bg-black/70 text-[10px] font-mono text-slate-200 px-2 py-1 rounded flex justify-between items-center">
-                  <span>
-                    {code} | E:{initUtm.easting.toFixed(1)} N:{initUtm.northing.toFixed(1)} Z:{elevation.toFixed(1)}m
+              <div className="rounded-xl overflow-hidden bg-slate-950 border-2 border-amber-500 p-2.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="font-black text-amber-400">
+                    Modo Rajada — {burstQueue.length}{' '}
+                    {burstQueue.length === 1 ? 'foto capturada' : 'fotos capturadas'} neste ponto
                   </span>
-                  <div className="flex gap-2">
+                  <span className="font-mono text-[10px] opacity-80">
+                    {code} | E:{initUtm.easting.toFixed(1)} N:{initUtm.northing.toFixed(1)}
+                  </span>
+                </div>
+
+                {!burstNativeMode ? (
+                  <div className="relative rounded-lg overflow-hidden bg-black">
+                    <video
+                      ref={videoRef}
+                      playsInline
+                      muted
+                      className="w-full max-h-56 object-cover"
+                    />
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-slate-700 bg-slate-900/80 p-3 text-center space-y-2">
+                    <p className="text-[11px] opacity-80">
+                      Cada clique dispara a câmera nativa em alta resolução usando Uri (sem estouro de RAM) e adiciona à fila deste ponto.
+                    </p>
+                  </div>
+                )}
+
+                {burstQueue.length > 0 && (
+                  <div className="flex gap-1.5 overflow-x-auto pb-1">
+                    {burstQueue.map((src, bIdx) => (
+                      <div
+                        key={`burst-${bIdx}`}
+                        className="relative w-14 h-14 shrink-0 rounded-lg overflow-hidden border border-amber-500/60"
+                      >
+                        <img
+                          src={src}
+                          alt={`Rajada ${bIdx + 1}`}
+                          className="w-full h-full object-cover"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setBurstQueue((prev) => prev.filter((_, idx) => idx !== bIdx))
+                          }
+                          className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center"
+                          title="Descartar foto"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {burstProgressText && (
+                  <p className="text-[11px] font-bold text-emerald-300 animate-pulse">
+                    {burstProgressText}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    disabled={burstProcessing}
+                    onClick={() =>
+                      void (burstNativeMode ? shootNativeBurstShot() : captureFromVideo())
+                    }
+                    className="px-3 py-2 rounded-lg bg-amber-500 text-slate-950 font-black text-xs flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Camera className="w-4 h-4" />
+                    {burstQueue.length === 0 ? 'Capturar 1ª Foto' : '+ Disparar Próxima Foto'}
+                  </button>
+                  <div className="flex gap-1.5">
                     <button
                       type="button"
-                      onClick={captureFromVideo}
-                      className="px-3 py-1 rounded bg-amber-500 text-slate-950 font-bold"
+                      disabled={burstProcessing || burstQueue.length === 0}
+                      onClick={() => void finishBurstCapture()}
+                      className="px-3 py-2 rounded-lg bg-emerald-500 text-slate-950 font-black text-xs disabled:opacity-40"
                     >
-                      Capturar
+                      Concluir e Anexar Todas ({burstQueue.length})
                     </button>
                     <button
                       type="button"
+                      disabled={burstProcessing}
                       onClick={stopLiveCamera}
-                      className="px-2 py-1 rounded bg-slate-700 text-white"
+                      className="px-2.5 py-2 rounded-lg bg-slate-700 text-white text-xs font-semibold"
                     >
-                      Fechar
+                      Cancelar
                     </button>
                   </div>
                 </div>
@@ -2194,4 +2317,9 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(modalNode, document.body);
+  }
+  return modalNode;
 };

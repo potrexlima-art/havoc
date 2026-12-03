@@ -298,6 +298,7 @@ export interface FieldPhoto {
   pointId: string;
   dataUrl: string; // Full watermarked JPEG base64
   thumbnailDataUrl: string; // Resized JPEG base64 for fast lists and KMZ
+  localFileUri?: string; // URI persistida em Directory.Data no Android nativo
   watermark: WatermarkMeta;
   caption?: string; // Legenda individual (ex.: "Base do poste")
   aiAnalysis?: PoleAiAnalysis;
@@ -614,6 +615,7 @@ export interface AppSettings {
   satelliteProvider?: SatelliteProvider;
   defaultSurveyorProfile?: SurveyorProfile;
   voiceTtsEnabled: boolean;
+  tabletRamSaverMode?: boolean;
   cachedWeather?: WeatherSnapshot;
 }
 

@@ -1,12 +1,100 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
+import os from 'node:os';
+
+function getLocalLanIpv4(): string {
+  const ifaces = os.networkInterfaces();
+  for (const list of Object.values(ifaces)) {
+    for (const addr of list ?? []) {
+      if (addr.family === 'IPv4' && !addr.internal) {
+        return addr.address;
+      }
+    }
+  }
+  return '127.0.0.1';
+}
+
+function havocLocalSyncPlugin(): Plugin {
+  const rooms = new Map<string, string>();
+  const registerMiddleware = (
+    middlewares: {
+      use: (
+        route: string,
+        fn: (
+          req: { method?: string; url?: string; on: (ev: string, cb: (c?: Buffer) => void) => void },
+          res: {
+            statusCode: number;
+            setHeader: (k: string, v: string) => void;
+            end: (body?: string) => void;
+          },
+        ) => void,
+      ) => void;
+    },
+  ) => {
+    middlewares.use('/api/havoc-sync', (req, res) => {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+
+      if (req.method === 'OPTIONS') {
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
+
+      const urlObj = new URL(req.url || '/', 'http://localhost');
+      const code = urlObj.searchParams.get('code') || '';
+
+      if (urlObj.pathname === '/ping') {
+        res.statusCode = 200;
+        res.end(JSON.stringify({ ok: true, ip: getLocalLanIpv4() }));
+        return;
+      }
+
+      if (urlObj.pathname === '/package' && req.method === 'GET') {
+        res.statusCode = 200;
+        res.end(rooms.get(code) || '{}');
+        return;
+      }
+
+      if (urlObj.pathname === '/push' && req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        req.on('data', (c) => {
+          if (c) chunks.push(c);
+        });
+        req.on('end', () => {
+          const body = Buffer.concat(chunks).toString('utf8');
+          if (code && body) rooms.set(code, body);
+          res.statusCode = 200;
+          res.end(JSON.stringify({ ok: true }));
+        });
+        return;
+      }
+
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: 'Not found' }));
+    });
+  };
+
+  return {
+    name: 'havoc-local-sync',
+    configureServer(server) {
+      registerMiddleware(server.middlewares);
+    },
+    configurePreviewServer(server) {
+      registerMiddleware(server.middlewares);
+    },
+  };
+}
 
 export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    havocLocalSyncPlugin(),
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['havoc-icon.svg', 'sql-wasm.wasm'],

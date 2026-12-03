@@ -1,9 +1,11 @@
 import { Capacitor } from '@capacitor/core';
 import { Camera, CameraResultType, CameraSource } from '@capacitor/camera';
+import { Directory, Filesystem } from '@capacitor/filesystem';
 
 /**
- * Captura foto na resolução nativa máxima do sensor no Android via @capacitor/camera.
- * Retorna null quando não está em plataforma nativa (para acionar o fallback WebRTC/File).
+ * Captura foto na resolução nativa do sensor no Android via @capacitor/camera
+ * usando CameraResultType.Uri (zero alocação de Base64 gigante na RAM da WebView).
+ * Retorna URL segura via Capacitor.convertFileSrc(photo.path) ou null no Desktop.
  */
 export async function captureNativeHighResPhoto(): Promise<string | null> {
   if (!Capacitor.isNativePlatform()) {
@@ -11,17 +13,48 @@ export async function captureNativeHighResPhoto(): Promise<string | null> {
   }
 
   const photo = await Camera.getPhoto({
-    quality: 95,
+    quality: 92,
     allowEditing: false,
-    resultType: CameraResultType.DataUrl,
+    resultType: CameraResultType.Uri,
     source: CameraSource.Camera,
     correctOrientation: true,
   });
 
-  if (!photo.dataUrl) {
-    throw new Error('A câmera nativa não retornou a imagem capturada.');
+  if (photo.path) {
+    return Capacitor.convertFileSrc(photo.path);
   }
-  return photo.dataUrl;
+  if (photo.webPath) {
+    return photo.webPath;
+  }
+  throw new Error('A câmera nativa não retornou a imagem capturada.');
+}
+
+/**
+ * Persiste a foto final carimbada no armazenamento interno do app (Directory.Data)
+ * quando em plataforma nativa Android, evitando depender apenas da RAM.
+ */
+export async function persistStampedPhotoToDevice(
+  photoId: string,
+  jpegDataUrl: string,
+): Promise<string | undefined> {
+  if (!Capacitor.isNativePlatform()) {
+    return undefined;
+  }
+  try {
+    const base64 = jpegDataUrl.includes(',')
+      ? jpegDataUrl.split(',')[1]
+      : jpegDataUrl;
+    if (!base64) return undefined;
+    const res = await Filesystem.writeFile({
+      path: `havoc_photos/${photoId}.jpg`,
+      data: base64,
+      directory: Directory.Data,
+      recursive: true,
+    });
+    return res.uri;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -53,7 +86,8 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 /**
  * Captura foto em resolução máxima do sensor a partir de um MediaStream WebRTC:
  * usa ImageCapture.takePhoto() quando disponível (foto cheia do sensor),
- * com fallback para o frame completo (videoWidth x videoHeight) em JPEG 0.92.
+ * com fallback para o frame completo (videoWidth x videoHeight) em JPEG 0.92,
+ * limpando o canvas temporário imediatamente após o uso.
  */
 export async function captureHighResFromStream(
   video: HTMLVideoElement,
@@ -79,10 +113,15 @@ export async function captureHighResFromStream(
   }
 
   const canvas = document.createElement('canvas');
-  canvas.width = video.videoWidth || 1920;
-  canvas.height = video.videoHeight || 1080;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Contexto Canvas 2D indisponível.');
-  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/jpeg', 0.92);
+  try {
+    canvas.width = video.videoWidth || 1920;
+    canvas.height = video.videoHeight || 1080;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Contexto Canvas 2D indisponível.');
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.92);
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }

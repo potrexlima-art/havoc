@@ -140,7 +140,14 @@ export function computeSatelliteTileGrid(
 
 const tileDataUrlCache = new Map<string, string>();
 
-export async function fetchTileAsDataUrl(url: string): Promise<string | null> {
+export function getTileCacheCount(): number {
+  return tileDataUrlCache.size;
+}
+
+export async function fetchTileAsDataUrl(
+  url: string,
+  maxCacheEntries = 200,
+): Promise<string | null> {
   const cached = tileDataUrlCache.get(url);
   if (cached) return cached;
 
@@ -157,6 +164,12 @@ export async function fetchTileAsDataUrl(url: string): Promise<string | null> {
       reader.onerror = () => reject(new Error('Erro FileReader'));
       reader.readAsDataURL(blob);
     });
+    const cap = Math.max(12, maxCacheEntries);
+    while (tileDataUrlCache.size >= cap) {
+      const oldestKey = tileDataUrlCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      tileDataUrlCache.delete(oldestKey);
+    }
     tileDataUrlCache.set(url, dataUrl);
     return dataUrl;
   } catch {

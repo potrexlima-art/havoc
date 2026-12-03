@@ -51,6 +51,7 @@ import {
   exportProjectToHavocPackage,
   findConflictingProject,
   importHavocPackage,
+  mergeHavocPackage,
   parseHavocPackageText,
   type HavocProjectPackage,
 } from './lib/havocPackage';
@@ -68,6 +69,7 @@ import {
 } from './components/FieldModulesPanel';
 import { PointCaptureModal } from './components/PointCaptureModal';
 import { ServicesManagerModal } from './components/ServicesManagerModal';
+import { LocalSyncModal } from './components/LocalSyncModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import type {
   AppSettings,
@@ -123,6 +125,7 @@ export function App() {
     voiceTtsEnabled: true,
   });
   const [servicesModalOpen, setServicesModalOpen] = useState(false);
+  const [localSyncOpen, setLocalSyncOpen] = useState(false);
   const [voiceDraft, setVoiceDraft] = useState<ParsedVoiceCommand | null>(null);
   const [quickVoiceOpen, setQuickVoiceOpen] = useState(false);
   const [quickVoiceListening, setQuickVoiceListening] = useState(false);
@@ -845,6 +848,25 @@ export function App() {
     }
   };
 
+  const handleMergeHavocPackageFile = async (file: File) => {
+    if (!activeProject) return;
+    try {
+      const rawText = await file.text();
+      const pkg = parseHavocPackageText(rawText);
+      const summary = await mergeHavocPackage(activeProject.id, pkg);
+      const all = await db.projects.toArray();
+      setProjects(all);
+      await loadProjectData(activeProject.id);
+      showToast(
+        `Mesclado: +${summary.addedPoints} pontos (${summary.updatedPoints} atualizados), +${summary.addedPhotos} fotos (${summary.mergedTotalRecords} registros).`,
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Erro ao mesclar pacote .havoc.',
+      );
+    }
+  };
+
   const handleMovePruning = async (
     pruningId: string,
     lat: number,
@@ -1285,6 +1307,7 @@ export function App() {
         onSelectProject={handleSelectProject}
         onCreateProject={handleCreateProject}
         onOpenServicesManager={() => setServicesModalOpen(true)}
+        onOpenLocalSync={() => setLocalSyncOpen(true)}
         onToggleSunlight={() =>
           updateSettings({ sunlightMode: !settings.sunlightMode })
         }
@@ -1390,6 +1413,7 @@ export function App() {
             dem={dem}
             telemetry={telemetry}
             sunlightMode={settings.sunlightMode}
+            tabletRamSaverMode={settings.tabletRamSaverMode ?? false}
             satelliteProvider={settings.satelliteProvider ?? 'GOOGLE_HYBRID'}
             onUpdateSatelliteProvider={(prov) =>
               void updateSettings({ satelliteProvider: prov })
@@ -1673,6 +1697,8 @@ export function App() {
             onSaveSurveyorProfile={handleSaveSurveyorProfile}
             onExportHavocPackage={() => handleExportHavocPackage(activeProject.id)}
             onImportHavocPackage={handleImportHavocPackage}
+            onMergeHavocPackage={handleMergeHavocPackageFile}
+            onOpenLocalSync={() => setLocalSyncOpen(true)}
           />
         )}
       </main>
@@ -1876,11 +1902,28 @@ export function App() {
           initialVoiceDraft={voiceDraft}
           geminiApiKey={settings.geminiApiKey}
           sunlightMode={settings.sunlightMode}
+          tabletRamSaverMode={settings.tabletRamSaverMode ?? false}
           onClose={() => {
             setCaptureModalOpen(false);
             setVoiceDraft(null);
           }}
           onSavePoint={handleSavePoint}
+        />
+      )}
+
+      {activeProject && (
+        <LocalSyncModal
+          isOpen={localSyncOpen}
+          project={activeProject}
+          sunlightMode={settings.sunlightMode}
+          onClose={() => setLocalSyncOpen(false)}
+          onExportHavocPackage={() => handleExportHavocPackage(activeProject.id)}
+          onMergedProjectData={async (summaryMsg) => {
+            const all = await db.projects.toArray();
+            setProjects(all);
+            await loadProjectData(activeProject.id);
+            showToast(summaryMsg);
+          }}
         />
       )}
     </div>

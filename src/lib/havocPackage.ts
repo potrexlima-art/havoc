@@ -439,3 +439,197 @@ export async function importHavocPackage(
 
   return importedProject;
 }
+
+export interface MergeHavocPackageResult {
+  project: Project;
+  addedPoints: number;
+  updatedPoints: number;
+  addedPhotos: number;
+  mergedTotalRecords: number;
+}
+
+export function mergeCollectionsById<
+  T extends { id: string; projectId: string; updatedAt?: string; createdAt?: string },
+>(
+  localItems: T[],
+  incomingItems: T[],
+  targetProjectId: string,
+): { merged: T[]; added: number; updated: number } {
+  const map = new Map<string, T>();
+  for (const item of localItems) {
+    map.set(item.id, { ...item, projectId: targetProjectId });
+  }
+  let added = 0;
+  let updated = 0;
+  for (const inc of incomingItems) {
+    const normalized = { ...inc, projectId: targetProjectId };
+    const existing = map.get(inc.id);
+    if (!existing) {
+      map.set(inc.id, normalized);
+      added++;
+      continue;
+    }
+    const existingTs = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
+    const incomingTs = Date.parse(inc.updatedAt || inc.createdAt || '') || 0;
+    if (incomingTs > existingTs) {
+      map.set(inc.id, normalized);
+      updated++;
+    }
+  }
+  return { merged: Array.from(map.values()), added, updated };
+}
+
+/**
+ * Mescla um pacote `.havoc` recebido (via Wi-Fi Local ou Quick Share / Bluetooth)
+ * no projeto ativo sem duplicar pontos já existentes, resolvendo conflitos por `id` e `updatedAt`.
+ */
+export async function mergeHavocPackage(
+  targetProjectId: string,
+  pkg: HavocProjectPackage,
+): Promise<MergeHavocPackageResult> {
+  const localProject = await db.projects.get(targetProjectId);
+  if (!localProject) {
+    throw new Error('Projeto ativo não encontrado para mesclagem.');
+  }
+  const localData = await loadIsolatedProjectData(targetProjectId);
+  const now = new Date().toISOString();
+
+  const ptsRes = mergeCollectionsById(localData.points, pkg.data.points, targetProjectId);
+  const spansRes = mergeCollectionsById(localData.spans, pkg.data.spans, targetProjectId);
+  const fencesRes = mergeCollectionsById(
+    localData.fences ?? [],
+    pkg.data.fences ?? [],
+    targetProjectId,
+  );
+  const annRes = mergeCollectionsById(
+    localData.annotations,
+    pkg.data.annotations,
+    targetProjectId,
+  );
+  const photosRes = mergeCollectionsById(localData.photos, pkg.data.photos, targetProjectId);
+  const tracksRes = mergeCollectionsById(localData.tracks, pkg.data.tracks, targetProjectId);
+  const prunRes = mergeCollectionsById(localData.prunings, pkg.data.prunings, targetProjectId);
+  const sdRes = mergeCollectionsById(
+    localData.serviceDrops,
+    pkg.data.serviceDrops,
+    targetProjectId,
+  );
+  const clRes = mergeCollectionsById(
+    localData.clearances,
+    pkg.data.clearances,
+    targetProjectId,
+  );
+  const chatRes = mergeCollectionsById(
+    localData.chatMessages,
+    pkg.data.chatMessages,
+    targetProjectId,
+  );
+  const sketchRes = mergeCollectionsById(
+    localData.manualSketches ?? [],
+    pkg.data.manualSketches ?? [],
+    targetProjectId,
+  );
+  const drawRes = mergeCollectionsById(
+    localData.vectorDrawings ?? [],
+    pkg.data.vectorDrawings ?? [],
+    targetProjectId,
+  );
+  const secRes = mergeCollectionsById(
+    localData.technicalSections ?? [],
+    pkg.data.technicalSections ?? [],
+    targetProjectId,
+  );
+  const hwRes = mergeCollectionsById(
+    localData.highwayOccupations ?? [],
+    pkg.data.highwayOccupations ?? [],
+    targetProjectId,
+  );
+  const ltRes = mergeCollectionsById(
+    localData.transmissionCrossings ?? [],
+    pkg.data.transmissionCrossings ?? [],
+    targetProjectId,
+  );
+  const blkRes = mergeCollectionsById(
+    localData.cemigBlocks ?? [],
+    pkg.data.cemigBlocks ?? [],
+    targetProjectId,
+  );
+
+  const mergedLabelOffsets = {
+    ...(localProject.croquiSettings?.labelOffsets ?? {}),
+    ...(pkg.project.croquiSettings?.labelOffsets ?? {}),
+  };
+
+  const mergedProject: Project = {
+    ...localProject,
+    croquiSettings: {
+      ...(localProject.croquiSettings ?? {
+        basemapMode: 'SATELLITE',
+        satOpacity: 0.78,
+        showGrid: true,
+        showPrunings: true,
+        showClearances: true,
+      }),
+      labelOffsets: mergedLabelOffsets,
+    },
+    updatedAt: now,
+  };
+
+  await db.transaction(
+    'rw',
+    [
+      db.projects,
+      db.points,
+      db.spans,
+      db.fences,
+      db.croquiAnnotations,
+      db.photos,
+      db.tracks,
+      db.prunings,
+      db.serviceDrops,
+      db.clearances,
+      db.chatMessages,
+      db.manualSketches,
+      db.vectorDrawings,
+      db.technicalSections,
+      db.highwayOccupations,
+      db.transmissionCrossings,
+      db.cemigBlocks,
+    ],
+    async () => {
+      await db.projects.put(mergedProject);
+      if (ptsRes.merged.length) await db.points.bulkPut(ptsRes.merged);
+      if (spansRes.merged.length) await db.spans.bulkPut(spansRes.merged);
+      if (fencesRes.merged.length) await db.fences.bulkPut(fencesRes.merged);
+      if (annRes.merged.length) await db.croquiAnnotations.bulkPut(annRes.merged);
+      if (photosRes.merged.length) await db.photos.bulkPut(photosRes.merged);
+      if (tracksRes.merged.length) await db.tracks.bulkPut(tracksRes.merged);
+      if (prunRes.merged.length) await db.prunings.bulkPut(prunRes.merged);
+      if (sdRes.merged.length) await db.serviceDrops.bulkPut(sdRes.merged);
+      if (clRes.merged.length) await db.clearances.bulkPut(clRes.merged);
+      if (chatRes.merged.length) await db.chatMessages.bulkPut(chatRes.merged);
+      if (sketchRes.merged.length) await db.manualSketches.bulkPut(sketchRes.merged);
+      if (drawRes.merged.length) await db.vectorDrawings.bulkPut(drawRes.merged);
+      if (secRes.merged.length) await db.technicalSections.bulkPut(secRes.merged);
+      if (hwRes.merged.length) await db.highwayOccupations.bulkPut(hwRes.merged);
+      if (ltRes.merged.length) await db.transmissionCrossings.bulkPut(ltRes.merged);
+      if (blkRes.merged.length) await db.cemigBlocks.bulkPut(blkRes.merged);
+    },
+  );
+
+  const mergedTotalRecords =
+    ptsRes.merged.length +
+    spansRes.merged.length +
+    fencesRes.merged.length +
+    photosRes.merged.length +
+    drawRes.merged.length +
+    blkRes.merged.length;
+
+  return {
+    project: mergedProject,
+    addedPoints: ptsRes.added,
+    updatedPoints: ptsRes.updated,
+    addedPhotos: photosRes.added,
+    mergedTotalRecords,
+  };
+}

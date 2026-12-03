@@ -21,6 +21,7 @@ interface TopTelemetryBarProps {
   onSelectProject: (projectId: string) => void;
   onCreateProject: (name: string, municipality: string) => void;
   onOpenServicesManager: () => void;
+  onOpenLocalSync?: () => void;
   onToggleSunlight: () => void;
   onOpenRtkConfig: () => void;
 }
@@ -34,6 +35,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
   onSelectProject,
   onCreateProject,
   onOpenServicesManager,
+  onOpenLocalSync,
   onToggleSunlight,
   onOpenRtkConfig,
 }) => {
@@ -105,6 +107,18 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
           >
             Meus Serviços
           </button>
+
+          {onOpenLocalSync && (
+            <button
+              type="button"
+              onClick={onOpenLocalSync}
+              title="Sincronizar via Wi-Fi Local (Hotspot)"
+              className="px-2 py-1 sm:py-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 text-sky-400 text-[10px] sm:text-[11px] font-black shrink-0 hover:bg-sky-500/25 transition whitespace-nowrap flex items-center gap-1"
+            >
+              <Wifi className="w-3 h-3" />
+              <span className="hidden sm:inline">Wi-Fi Sync</span>
+            </button>
+          )}
 
           <button
             type="button"

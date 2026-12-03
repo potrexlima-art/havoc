@@ -145,6 +145,8 @@ interface FieldModulesPanelProps {
   ) => Promise<void>;
   onExportHavocPackage?: () => Promise<void>;
   onImportHavocPackage?: (file: File) => Promise<void>;
+  onMergeHavocPackage?: (file: File) => Promise<void>;
+  onOpenLocalSync?: () => void;
 }
 
 export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
@@ -194,11 +196,14 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
   onSaveSurveyorProfile,
   onExportHavocPackage,
   onImportHavocPackage,
+  onMergeHavocPackage,
+  onOpenLocalSync,
 }) => {
   const [subTab, setSubTab] = useState<FieldSubTab>(initialSubTab);
   const [croquiFormat, setCroquiFormat] = useState<CroquiSheetFormat>('A4');
   const [croquiOrientation, setCroquiOrientation] = useState<'LANDSCAPE' | 'PORTRAIT'>('LANDSCAPE');
   const [croquiScalePct, setCroquiScalePct] = useState<number>(100);
+  const havocMergeInputRef = useRef<HTMLInputElement | null>(null);
 
   // Weather state
   const [weather, setWeather] = useState<WeatherSnapshot | undefined>(
@@ -1158,13 +1163,23 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
               <div className="rounded-2xl border border-sky-500/40 bg-sky-500/10 p-4 space-y-2.5 text-xs">
                 <div>
                   <h4 className="font-black text-sm text-sky-300">
-                    Integração Celular ↔ Computador (Pacote Portátil .havoc)
+                    Colaboração em Campo &amp; Pacote Portátil (.havoc)
                   </h4>
                   <p className="opacity-80 mt-0.5">
-                    Exporte o serviço completo em um único arquivo (.havoc) com postes, vãos, cercas, podas, afastamentos, croqui, topógrafo/assinatura e todas as fotos em Base64 para abrir e editar no PC ou celular.
+                    Sincronize em tempo real via Wi-Fi Local (Hotspot) entre celular e tablet sem internet, ou exporte/mescle o pacote completo (.havoc) sem duplicar pontos ou fotos.
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  {onOpenLocalSync && (
+                    <button
+                      type="button"
+                      onClick={onOpenLocalSync}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-500 text-slate-950 font-black flex items-center gap-1.5 shadow"
+                    >
+                      <Radio className="w-4 h-4" />
+                      Sincronizar via Wi-Fi Local (Hotspot)
+                    </button>
+                  )}
                   {onExportHavocPackage && (
                     <button
                       type="button"
@@ -1172,7 +1187,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                       className="px-3.5 py-2 rounded-xl bg-sky-500 text-slate-950 font-black flex items-center gap-1.5 shadow"
                     >
                       <Download className="w-4 h-4" />
-                      Exportar Projeto Completo (.havoc)
+                      Exportar Pacote de Serviço (.havoc)
                     </button>
                   )}
                   {onImportHavocPackage && (
@@ -1194,6 +1209,29 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                           const f = e.target.files?.[0];
                           e.target.value = '';
                           if (f) void onImportHavocPackage(f);
+                        }}
+                      />
+                    </>
+                  )}
+                  {onMergeHavocPackage && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => havocMergeInputRef.current?.click()}
+                        className="px-3.5 py-2 rounded-xl border border-emerald-400/60 text-emerald-200 font-bold flex items-center gap-1.5"
+                      >
+                        <Upload className="w-4 h-4" />
+                        Mesclar Pacote Recebido (.havoc)
+                      </button>
+                      <input
+                        ref={havocMergeInputRef}
+                        type="file"
+                        accept=".havoc,.json"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = '';
+                          if (f) void onMergeHavocPackage(f);
                         }}
                       />
                     </>
@@ -1378,6 +1416,25 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                     : 'Ativar Simulador RTK NMEA'}
                 </button>
               </div>
+
+              <label className="flex items-start gap-2.5 rounded-xl border border-sky-500/35 bg-sky-500/10 p-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.tabletRamSaverMode)}
+                  onChange={(e) =>
+                    onUpdateSettings({ tabletRamSaverMode: e.target.checked })
+                  }
+                  className="mt-0.5 w-4 h-4 accent-sky-400"
+                />
+                <div className="space-y-0.5">
+                  <div className="font-black text-xs text-sky-300">
+                    Modo Tablet / Economia de RAM (Otimizado para 4GB RAM)
+                  </div>
+                  <p className="text-[11px] opacity-80">
+                    Limita o DPR do canvas interativo a 1.5x (preservando 300 DPI nas pranchas finais), reduz cache de tiles em memória, limita fotos a 2048px e ativa rejeição de palma para caneta capacitiva e mouse Bluetooth.
+                  </p>
+                </div>
+              </label>
 
               <div className="rounded-xl bg-slate-950 border border-slate-800 p-2.5 font-mono text-[11px] max-h-36 overflow-y-auto havoc-scroll text-emerald-400">
                 {nmeaLog.length > 0 ? (

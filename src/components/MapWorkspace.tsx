@@ -142,7 +142,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = ({
   const [showLayerMenu, setShowLayerMenu] = useState(false);
   const [captureMode, setCaptureMode] = useState<CaptureMode>('GPS_RTK');
   const [manualTarget, setManualTarget] = useState<ManualTargetKind>('POLE');
-  const [directTapCapture, setDirectTapCapture] = useState(false);
+  const [directTapCapture, setDirectTapCapture] = useState(true);
   const [dragPolesEnabled, setDragPolesEnabled] = useState(false);
   const [clearanceVertices, setClearanceVertices] = useState<
     Array<{
@@ -180,6 +180,10 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = ({
   onMovePointRef.current = onMovePoint;
   const onSelectPointRef = useRef(onSelectPoint);
   onSelectPointRef.current = onSelectPoint;
+  const captureModeRef = useRef(captureMode);
+  captureModeRef.current = captureMode;
+  const directTapCaptureRef = useRef(directTapCapture);
+  directTapCaptureRef.current = directTapCapture;
 
   const demInputRef = useRef<HTMLInputElement | null>(null);
   const mbtilesInputRef = useRef<HTMLInputElement | null>(null);
@@ -314,8 +318,8 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = ({
     const onTap = (ev: L.LeafletMouseEvent) => {
       const z = sampleElevation(dem, ev.latlng.lat, ev.latlng.lng);
       setCursorInfo({ lat: ev.latlng.lat, lng: ev.latlng.lng, elev: z });
-      if (captureMode === 'MANUAL_CROSSHAIR') {
-        if (directTapCapture) {
+      if (captureModeRef.current === 'MANUAL_CROSSHAIR') {
+        if (directTapCaptureRef.current) {
           captureAtRef.current(ev.latlng.lat, ev.latlng.lng);
         } else {
           map.panTo(ev.latlng, { animate: true });
