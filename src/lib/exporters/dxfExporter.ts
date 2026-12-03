@@ -24,30 +24,32 @@ import {
   resolveRemovalAnnotation,
 } from '../remoCemigFormatting';
 import { planRealScaleSheets } from '../sheetPagination';
+import { resolveLabelWorldOffset } from '../croquiViewport';
 import type { ExportBundle } from './types';
 
 function resolveLabelUtmOffset(
   labelOffsets:
-    | Record<string, { dx: number; dy: number; dE?: number; dN?: number }>
+    | Record<
+        string,
+        {
+          worldOffsetX?: number;
+          worldOffsetY?: number;
+          dx?: number;
+          dy?: number;
+          dE?: number;
+          dN?: number;
+        }
+      >
     | undefined,
   key: string,
 ): { dE: number; dN: number; moved: boolean } {
-  const entry = labelOffsets?.[key];
-  if (!entry) return { dE: 0, dN: 0, moved: false };
-  const dE =
-    typeof entry.dE === 'number' && Number.isFinite(entry.dE)
-      ? entry.dE
-      : safeNum(entry.dx, 0) * 0.12;
-  const dN =
-    typeof entry.dN === 'number' && Number.isFinite(entry.dN)
-      ? entry.dN
-      : -safeNum(entry.dy, 0) * 0.12;
+  const { worldOffsetX, worldOffsetY, hasCustomOffset } = resolveLabelWorldOffset(
+    labelOffsets?.[key],
+  );
   return {
-    dE,
-    dN,
-    moved:
-      Math.hypot(dE, dN) > 0.25 ||
-      Math.hypot(safeNum(entry.dx, 0), safeNum(entry.dy, 0)) > 3,
+    dE: worldOffsetX,
+    dN: worldOffsetY,
+    moved: hasCustomOffset,
   };
 }
 
@@ -1053,8 +1055,12 @@ export function generateDxfString(bundle: ExportBundle): string {
     out.push('0', 'SEQEND');
 
     const poleOff = resolveLabelUtmOffset(labelOffsets, `pole:${pt.id}`);
-    const poleLblE = ptCoords.easting + 1.2 + poleOff.dE;
-    const poleLblN = ptCoords.northing + 0.2 + poleOff.dN;
+    const poleLblE = poleOff.moved
+      ? ptCoords.easting + poleOff.dE
+      : ptCoords.easting + 1.2;
+    const poleLblN = poleOff.moved
+      ? ptCoords.northing + poleOff.dN
+      : ptCoords.northing + 0.2;
     if (poleOff.moved) {
       out.push(
         '0',
@@ -1098,8 +1104,12 @@ export function generateDxfString(bundle: ExportBundle): string {
     const curbTag = formatPoleCurbClearanceTag(pt);
     if (curbTag) {
       const curbOff = resolveLabelUtmOffset(labelOffsets, `curb:${pt.id}`);
-      const curbE = ptCoords.easting + 2.2 + curbOff.dE;
-      const curbN = ptCoords.northing - 2.6 + curbOff.dN;
+      const curbE = curbOff.moved
+        ? ptCoords.easting + curbOff.dE
+        : ptCoords.easting + 2.2;
+      const curbN = curbOff.moved
+        ? ptCoords.northing + curbOff.dN
+        : ptCoords.northing - 2.6;
       out.push(
         '0',
         'LINE',
@@ -1488,10 +1498,10 @@ export function generateDxfString(bundle: ExportBundle): string {
     );
 
     const baseMidE = (a.easting + b.easting) / 2;
-    const baseMidN = (a.northing + b.northing) / 2 + 0.9;
+    const baseMidN = (a.northing + b.northing) / 2;
     const spanOff = resolveLabelUtmOffset(labelOffsets, `span:${sp.id}`);
-    const effMidE = baseMidE + spanOff.dE;
-    const effMidN = baseMidN + spanOff.dN;
+    const effMidE = spanOff.moved ? baseMidE + spanOff.dE : baseMidE;
+    const effMidN = spanOff.moved ? baseMidN + spanOff.dN : baseMidN + 0.9;
     const midE = effMidE.toFixed(3);
     const midN = effMidN.toFixed(3);
     const midZ = ((a.elevation + b.elevation) / 2).toFixed(3);

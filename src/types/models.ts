@@ -120,8 +120,11 @@ export interface SurveyorProfile {
 }
 
 export interface LabelOffsetEntry {
-  dx: number;
-  dy: number;
+  worldOffsetX?: number;
+  worldOffsetY?: number;
+  /** @deprecated Legacy pixel/UTM aliases kept for backwards compatibility */
+  dx?: number;
+  dy?: number;
   dE?: number;
   dN?: number;
 }

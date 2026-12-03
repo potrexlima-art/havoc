@@ -61,11 +61,17 @@ import {
   type VectorDrawingStroke,
   type VectorDrawingTool,
 } from '../types/models';
+import { SATELLITE_PROVIDERS } from '../lib/satelliteProviders';
 import {
-  SATELLITE_PROVIDERS,
-  latLngToMercatorM,
-  mercatorMToLatLng,
-} from '../lib/satelliteProviders';
+  canvasDeltaToWorldOffset,
+  canvasToWorld,
+  computeVisibleWorldBounds,
+  createCroquiViewport,
+  mercatorToCanvas,
+  resolveAnchoredLabelCanvasPos,
+  resolveLabelWorldOffset,
+  worldToCanvas,
+} from '../lib/croquiViewport';
 import {
   buildClearanceSeedFromVertices,
   type CapturedCoordTarget,
@@ -344,8 +350,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     key: string;
     startX: number;
     startY: number;
-    origDx: number;
-    origDy: number;
+    origWorldOffsetX: number;
+    origWorldOffsetY: number;
     moved: boolean;
   } | null>(null);
 
@@ -375,8 +381,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   const [hoverSvgPos, setHoverSvgPos] = useState<{ x: number; y: number } | null>(null);
   const [draggingLabel, setDraggingLabel] = useState<{
     key: string;
-    dx: number;
-    dy: number;
+    worldOffsetX: number;
+    worldOffsetY: number;
   } | null>(null);
   const [sectionVertices, setSectionVertices] = useState<
     Array<{ easting: number; northing: number }>
@@ -629,93 +635,36 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     ],
   );
 
-  // Synchronized EPSG:3857 Web Mercator <-> UTM <-> SVG projection (1:1 aligned with Leaflet tiles, or locked to active real-scale export sheet)
+  // Synchronized EPSG:3857 Web Mercator <-> UTM <-> SVG projection (single shared viewport & worldToCanvas)
   const proj = useMemo(() => {
-    const cx = exportSheetOverride
-      ? exportSheetOverride.centerE
-      : (baseExtent.minE + baseExtent.maxE) / 2 + panUtm.dE;
-    const cy = exportSheetOverride
-      ? exportSheetOverride.centerN
-      : (baseExtent.minN + baseExtent.maxN) / 2 + panUtm.dN;
-    const sw = utmToLatLng(
-      baseExtent.minE,
-      baseExtent.minN,
-      project.utmZone,
-      project.utmHemisphere,
-    );
-    const ne = utmToLatLng(
-      baseExtent.maxE,
-      baseExtent.maxN,
-      project.utmZone,
-      project.utmHemisphere,
-    );
-    const centerLl = utmToLatLng(
-      cx,
-      cy,
-      project.utmZone,
-      project.utmHemisphere,
-    );
-    const swM = latLngToMercatorM(sw.lat, sw.lng);
-    const neM = latLngToMercatorM(ne.lat, ne.lng);
-    const centerM = latLngToMercatorM(centerLl.lat, centerLl.lng);
-    const cosLat = Math.max(0.2, Math.cos((centerLl.lat * Math.PI) / 180));
-
-    const spanMx = Math.max(45 / cosLat, Math.abs(neM.mx - swM.mx));
-    const spanMy = Math.max(45 / cosLat, Math.abs(neM.my - swM.my));
-    const baseMercScale = Math.min(
-      (DRAW_W - PAD * 2) / spanMx,
-      (H - PAD * 2) / spanMy,
-    );
-    const mercScale = exportSheetOverride
-      ? Math.min(
-          DRAW_W / Math.max(10, exportSheetOverride.groundW_m),
-          H / Math.max(10, exportSheetOverride.groundH_m),
-        ) * cosLat
-      : baseMercScale * zoom;
-    const scalePxPerM = mercScale / cosLat;
-
-    const viewCx = DRAW_W / 2;
-    const viewCy = H / 2;
-
-    const mercToSvg = (mx: number, my: number) => ({
-      x: viewCx + (mx - centerM.mx) * mercScale,
-      y: viewCy - (my - centerM.my) * mercScale,
+    const viewport = createCroquiViewport({
+      baseExtent,
+      zoom,
+      panDE: panUtm.dE,
+      panDN: panUtm.dN,
+      drawW: DRAW_W,
+      drawH: H,
+      pad: PAD,
+      utmZone: project.utmZone,
+      utmHemisphere: project.utmHemisphere,
+      exportSheetOverride,
     });
 
-    const toSvg = (e: number, n: number) => {
-      const ll = utmToLatLng(e, n, project.utmZone, project.utmHemisphere);
-      const m = latLngToMercatorM(ll.lat, ll.lng);
-      return mercToSvg(m.mx, m.my);
-    };
-
-    const toUtm = (x: number, y: number) => {
-      const mx = centerM.mx + (x - viewCx) / mercScale;
-      const my = centerM.my - (y - viewCy) / mercScale;
-      const ll = mercatorMToLatLng(mx, my);
-      const u = latLngToUtm(ll.lat, ll.lng, project.utmZone);
-      return {
-        easting: u.easting,
-        northing: u.northing,
-      };
-    };
-
-    const nw = toUtm(0, 0);
-    const se = toUtm(DRAW_W, H);
-    const visibleBounds: UtmBounds = {
-      minE: Math.min(nw.easting, se.easting),
-      maxE: Math.max(nw.easting, se.easting),
-      minN: Math.min(nw.northing, se.northing),
-      maxN: Math.max(nw.northing, se.northing),
-    };
+    const mercToSvg = (mx: number, my: number) =>
+      mercatorToCanvas(mx, my, viewport);
+    const toSvg = (e: number, n: number) => worldToCanvas(e, n, viewport);
+    const toUtm = (x: number, y: number) => canvasToWorld(x, y, viewport);
+    const visibleBounds = computeVisibleWorldBounds(viewport);
 
     return {
+      viewport,
       toSvg,
       toUtm,
       mercToSvg,
-      scalePxPerM,
+      scalePxPerM: viewport.scalePxPerM,
       visibleBounds,
-      cx,
-      cy,
+      cx: viewport.cx,
+      cy: viewport.cy,
     };
   }, [
     baseExtent,
@@ -1100,32 +1049,47 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 
   const labelOffsets = project.croquiSettings?.labelOffsets ?? {};
 
-  const getEffectiveLabelOffset = (key: string) => {
+  const getEffectiveLabelWorldOffset = (key: string) => {
     if (draggingLabel && draggingLabel.key === key) {
-      return { dx: draggingLabel.dx, dy: draggingLabel.dy };
-    }
-    const saved = labelOffsets[key];
-    if (!saved) return { dx: 0, dy: 0 };
-    if (
-      exportSheetOverride &&
-      typeof saved.dE === 'number' &&
-      typeof saved.dN === 'number' &&
-      Number.isFinite(saved.dE) &&
-      Number.isFinite(saved.dN)
-    ) {
       return {
-        dx: Number((saved.dE * proj.scalePxPerM).toFixed(1)),
-        dy: Number((-saved.dN * proj.scalePxPerM).toFixed(1)),
+        worldOffsetX: draggingLabel.worldOffsetX,
+        worldOffsetY: draggingLabel.worldOffsetY,
+        hasCustomOffset: true,
       };
     }
-    return { dx: saved.dx, dy: saved.dy };
+    return resolveLabelWorldOffset(labelOffsets[key], proj.scalePxPerM);
+  };
+
+  const resolveLabelPosition = (
+    baseWorldX: number,
+    baseWorldY: number,
+    defaultCanvasDx: number,
+    defaultCanvasDy: number,
+    key: string,
+  ) => {
+    const eff = getEffectiveLabelWorldOffset(key);
+    return resolveAnchoredLabelCanvasPos(
+      baseWorldX,
+      baseWorldY,
+      defaultCanvasDx,
+      defaultCanvasDy,
+      eff.hasCustomOffset
+        ? { worldOffsetX: eff.worldOffsetX, worldOffsetY: eff.worldOffsetY }
+        : undefined,
+      proj.viewport,
+    );
   };
 
   const resetAllLabelOffsets = () => {
     onUpdateProjectCroquiSettings?.({ labelOffsets: {} });
   };
 
-  const startLabelDrag = (ev: React.PointerEvent, key: string) => {
+  const startLabelDrag = (
+    ev: React.PointerEvent,
+    key: string,
+    defaultCanvasDx = 0,
+    defaultCanvasDy = 0,
+  ) => {
     if (tool !== 'SELECT' || !onUpdateProjectCroquiSettings) return;
     ev.stopPropagation();
     try {
@@ -1133,14 +1097,17 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     } catch {
       // Ignore synthetic events where pointerId cannot be captured
     }
-    const cur = getEffectiveLabelOffset(key);
+    const eff = getEffectiveLabelWorldOffset(key);
+    const startWorld = eff.hasCustomOffset
+      ? { worldOffsetX: eff.worldOffsetX, worldOffsetY: eff.worldOffsetY }
+      : canvasDeltaToWorldOffset(defaultCanvasDx, defaultCanvasDy, proj.viewport);
     labelDragRef.current = {
       active: true,
       key,
       startX: ev.clientX,
       startY: ev.clientY,
-      origDx: cur.dx,
-      origDy: cur.dy,
+      origWorldOffsetX: startWorld.worldOffsetX,
+      origWorldOffsetY: startWorld.worldOffsetY,
       moved: false,
     };
   };
@@ -1705,10 +1672,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         W,
         H,
       );
+      const deltaWorld = canvasDeltaToWorldOffset(dxSvg, dySvg, proj.viewport);
       setDraggingLabel({
         key: labelDragRef.current.key,
-        dx: Number((labelDragRef.current.origDx + dxSvg).toFixed(1)),
-        dy: Number((labelDragRef.current.origDy + dySvg).toFixed(1)),
+        worldOffsetX: Number(
+          (labelDragRef.current.origWorldOffsetX + deltaWorld.worldOffsetX).toFixed(3),
+        ),
+        worldOffsetY: Number(
+          (labelDragRef.current.origWorldOffsetY + deltaWorld.worldOffsetY).toFixed(3),
+        ),
       });
       return;
     }
@@ -1870,10 +1842,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
           labelOffsets: {
             ...(project.croquiSettings?.labelOffsets ?? {}),
             [activeLbl.key]: {
-              dx: draggingLabel.dx,
-              dy: draggingLabel.dy,
-              dE: Number((draggingLabel.dx / Math.max(0.05, proj.scalePxPerM)).toFixed(3)),
-              dN: Number((-draggingLabel.dy / Math.max(0.05, proj.scalePxPerM)).toFixed(3)),
+              worldOffsetX: draggingLabel.worldOffsetX,
+              worldOffsetY: draggingLabel.worldOffsetY,
+              dE: draggingLabel.worldOffsetX,
+              dN: draggingLabel.worldOffsetY,
             },
           },
         });
@@ -3670,17 +3642,25 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               const layout = labelLayouts.spanLayouts.get(sp.id);
               const isMovingSpan =
                 draggingPolePos?.id === a.id || draggingPolePos?.id === b.id;
-              const spanDragOff = getEffectiveLabelOffset(`span:${sp.id}`);
-              const baseLx = isMovingSpan
-                ? (p1.x + p2.x) / 2
-                : layout?.x ?? (p1.x + p2.x) / 2;
-              const baseLy = isMovingSpan
-                ? (p1.y + p2.y) / 2
-                : layout?.y ?? (p1.y + p2.y) / 2;
-              const lx = baseLx + spanDragOff.dx;
-              const ly = baseLy + spanDragOff.dy;
+              const midWorldE = (effA.easting + effB.easting) / 2;
+              const midWorldN = (effA.northing + effB.northing) / 2;
+              const defaultSpanDx =
+                isMovingSpan || !layout ? 0 : layout.x - (p1.x + p2.x) / 2;
+              const defaultSpanDy =
+                isMovingSpan || !layout ? 0 : layout.y - (p1.y + p2.y) / 2;
+              const spanLbl = resolveLabelPosition(
+                midWorldE,
+                midWorldN,
+                defaultSpanDx,
+                defaultSpanDy,
+                `span:${sp.id}`,
+              );
+              const baseLx = spanLbl.baseX;
+              const baseLy = spanLbl.baseY;
+              const lx = spanLbl.x;
+              const ly = spanLbl.y;
               const spanNeedsLeader =
-                Math.hypot(spanDragOff.dx, spanDragOff.dy) > 5;
+                spanLbl.hasCustomOffset && Math.hypot(spanLbl.dx, spanLbl.dy) > 5;
               const angle = layout?.angleDeg ?? 0;
               const liveLengthM = isMovingSpan
                 ? Number(utmDistanceM(effA, effB).toFixed(2))
@@ -3747,7 +3727,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   )}
                   <g
                     transform={`translate(${lx},${ly}) rotate(${angle})`}
-                    onPointerDown={(ev) => startLabelDrag(ev, `span:${sp.id}`)}
+                    onPointerDown={(ev) =>
+                      startLabelDrag(ev, `span:${sp.id}`, defaultSpanDx, defaultSpanDy)
+                    }
                     onClick={(ev) => {
                       if (justDraggedLabelRef.current) ev.stopPropagation();
                     }}
@@ -3978,10 +3960,18 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               const color = resolvePoleSymbolColor(symKind);
               const isSelected = firstPoint?.id === pt.id;
               const layout = labelLayouts.poleLayouts.get(pt.id);
-              const poleDragOff = getEffectiveLabelOffset(`pole:${pt.id}`);
-              const lx = (layout?.dx ?? 13) + poleDragOff.dx;
-              const ly = (layout?.dy ?? -12) + poleDragOff.dy;
-              const hasCustomOffset = poleDragOff.dx !== 0 || poleDragOff.dy !== 0;
+              const defaultPoleDx = layout?.dx ?? 13;
+              const defaultPoleDy = layout?.dy ?? -12;
+              const poleLbl = resolveLabelPosition(
+                effE,
+                effN,
+                defaultPoleDx,
+                defaultPoleDy,
+                `pole:${pt.id}`,
+              );
+              const lx = poleLbl.dx;
+              const ly = poleLbl.dy;
+              const hasCustomOffset = poleLbl.hasCustomOffset;
 
               return (
                 <g
@@ -4126,7 +4116,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   {/* Offset Callout Box (Draggable) */}
                   <g
                     transform={`translate(${lx},${ly})`}
-                    onPointerDown={(ev) => startLabelDrag(ev, `pole:${pt.id}`)}
+                    onPointerDown={(ev) =>
+                      startLabelDrag(ev, `pole:${pt.id}`, defaultPoleDx, defaultPoleDy)
+                    }
                     onClick={(ev) => {
                       if (justDraggedLabelRef.current) ev.stopPropagation();
                     }}
@@ -4181,9 +4173,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   {(() => {
                     const curbTag = formatPoleCurbClearanceTag(pt);
                     if (!curbTag) return null;
-                    const curbOff = getEffectiveLabelOffset(`curb:${pt.id}`);
-                    const cx = 14 + curbOff.dx;
-                    const cy = 22 + curbOff.dy;
+                    const curbLbl = resolveLabelPosition(
+                      effE,
+                      effN,
+                      14,
+                      22,
+                      `curb:${pt.id}`,
+                    );
+                    const cx = curbLbl.dx;
+                    const cy = curbLbl.dy;
                     const tagW = Math.max(96, Math.min(200, curbTag.text.length * 4.5 + 12));
                     const tagCol = curbTag.isAlert ? '#F87171' : '#38BDF8';
                     return (
@@ -4203,7 +4201,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                         </g>
                         <g
                           transform={`translate(${cx},${cy})`}
-                          onPointerDown={(ev) => startLabelDrag(ev, `curb:${pt.id}`)}
+                          onPointerDown={(ev) =>
+                            startLabelDrag(ev, `curb:${pt.id}`, 14, 22)
+                          }
                           onClick={(ev) => {
                             if (justDraggedLabelRef.current) ev.stopPropagation();
                           }}
@@ -4477,14 +4477,18 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                       })
                       .join(' ')
                   : null;
-                const lblSvg = proj.toSvg(
+                const clLbl = resolveLabelPosition(
                   footprint.labelAnchor.easting,
                   footprint.labelAnchor.northing,
+                  0,
+                  0,
+                  `clearance:${record.id}`,
                 );
-                const clOff = getEffectiveLabelOffset(`clearance:${record.id}`);
-                const clX = lblSvg.x + clOff.dx;
-                const clY = lblSvg.y + clOff.dy;
-                const clMoved = Math.hypot(clOff.dx, clOff.dy) > 4;
+                const lblSvg = { x: clLbl.baseX, y: clLbl.baseY };
+                const clX = clLbl.x;
+                const clY = clLbl.y;
+                const clMoved =
+                  clLbl.hasCustomOffset && Math.hypot(clLbl.dx, clLbl.dy) > 4;
                 const strokeCol = footprint.unsafe ? '#EF4444' : '#F59E0B';
                 const fillCol = footprint.unsafe
                   ? 'rgba(239,68,68,0.16)'
@@ -4968,9 +4972,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   const p2 = proj.toSvg(b.easting, b.northing);
                   const col = resolveCadStatusColor(sp.status);
                   const layout = labelLayouts.spanLayouts.get(sp.id);
-                  const off = getEffectiveLabelOffset(`span:${sp.id}`);
-                  const lx = (layout?.x ?? (p1.x + p2.x) / 2) + off.dx;
-                  const ly = (layout?.y ?? (p1.y + p2.y) / 2) + off.dy;
+                  const spanLbl = resolveLabelPosition(
+                    (a.easting + b.easting) / 2,
+                    (a.northing + b.northing) / 2,
+                    layout ? layout.x - (p1.x + p2.x) / 2 : 0,
+                    layout ? layout.y - (p1.y + p2.y) / 2 : 0,
+                    `span:${sp.id}`,
+                  );
+                  const lx = spanLbl.x;
+                  const ly = spanLbl.y;
                   return (
                     <g key={`m-sp-${sp.id}`}>
                       <line
@@ -4982,6 +4992,18 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                         strokeWidth={3}
                         strokeDasharray={sp.status === 'RETIRAR' ? '7 5' : undefined}
                       />
+                      {spanLbl.hasCustomOffset && Math.hypot(spanLbl.dx, spanLbl.dy) > 5 && (
+                        <line
+                          x1={spanLbl.baseX}
+                          y1={spanLbl.baseY}
+                          x2={lx}
+                          y2={ly}
+                          stroke={col}
+                          strokeWidth={0.9}
+                          strokeDasharray="2 2"
+                          opacity={0.85}
+                        />
+                      )}
                       <text
                         x={lx}
                         y={ly}
@@ -5037,16 +5059,59 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   const symKind = resolvePoleSymbolKind(pt.status, pt.poleType);
                   const col = resolvePoleSymbolColor(symKind);
                   const layout = labelLayouts.poleLayouts.get(pt.id);
-                  const off = getEffectiveLabelOffset(`pole:${pt.id}`);
-                  const lx = (layout?.dx ?? 13) + off.dx;
-                  const ly = (layout?.dy ?? -12) + off.dy;
+                  const poleLbl = resolveLabelPosition(
+                    pt.easting,
+                    pt.northing,
+                    layout?.dx ?? 13,
+                    layout?.dy ?? -12,
+                    `pole:${pt.id}`,
+                  );
+                  const lx = poleLbl.dx;
+                  const ly = poleLbl.dy;
+                  const curbTag = formatPoleCurbClearanceTag(pt);
+                  const curbLbl = curbTag
+                    ? resolveLabelPosition(pt.easting, pt.northing, 14, 22, `curb:${pt.id}`)
+                    : null;
                   return (
                     <g key={`m-pt-${pt.id}`} transform={`translate(${x},${y})`}>
+                      {poleLbl.hasCustomOffset && (
+                        <line
+                          x1={0}
+                          y1={0}
+                          x2={lx + 10}
+                          y2={ly + 12}
+                          stroke={col}
+                          strokeWidth={0.9}
+                          strokeDasharray="2 2"
+                        />
+                      )}
                       <CroquiSymbol kind={symKind} />
                       <CompositePoleAttachments pt={pt} color={col} />
                       <text x={lx} y={ly + 10} fontSize={9} fontWeight="bold" fill={col}>
                         {pt.code}
                       </text>
+                      {curbTag && curbLbl && (
+                        <>
+                          <line
+                            x1={0}
+                            y1={0}
+                            x2={curbLbl.dx + 8}
+                            y2={curbLbl.dy + 7}
+                            stroke={curbTag.isAlert ? '#DC2626' : '#0284C7'}
+                            strokeWidth={0.8}
+                            strokeDasharray="2 2"
+                          />
+                          <text
+                            x={curbLbl.dx}
+                            y={curbLbl.dy + 9}
+                            fontSize={7.2}
+                            fontWeight="bold"
+                            fill={curbTag.isAlert ? '#DC2626' : '#0284C7'}
+                          >
+                            {curbTag.text}
+                          </text>
+                        </>
+                      )}
                     </g>
                   );
                 })}
