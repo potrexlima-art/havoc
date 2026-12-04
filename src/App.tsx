@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   Bot,
   Compass,
@@ -12,10 +13,12 @@ import {
 import { db } from './db/database';
 import { ensureDemoProject } from './db/seedDemo';
 import {
+  createNewProject,
   deleteProjectCascade,
   duplicateProjectWithData,
   loadIsolatedProjectData,
   migrateOrphanRecordsToDefaultService,
+  persistIsolatedServiceSnapshot,
 } from './db/projectService';
 import {
   createSyntheticMgDem,
@@ -31,6 +34,10 @@ import {
   startGpsWatch,
   type GpsFixSample,
 } from './lib/geolocation';
+import {
+  isAppInteracting,
+  runOrDeferAfterInteraction,
+} from './lib/interactionGuard';
 import {
   recalculatePointMove,
   type CapturedCoordTarget,
@@ -48,14 +55,57 @@ import {
 import { classifyAiIntent } from './lib/aiIntentRouter';
 import { askCemigAssistant, getEnvGeminiApiKey } from './lib/cemigRag';
 import {
+  exportLightweightSyncPackage,
   exportProjectToHavocPackage,
   findConflictingProject,
   importHavocPackage,
   mergeHavocPackage,
   parseHavocPackageText,
+  upsertServiceFromHostPackage,
   type HavocProjectPackage,
 } from './lib/havocPackage';
-import { exportTextFileNativeOrWeb } from './lib/exporters/exportFileHelper';
+import {
+  createHostSessionId,
+  fetchSyncDeltasFromHost,
+  generateRoomCode,
+  getLocalDeviceSenderId,
+  mergeEntityUpsertByTimestamp,
+  publishHostDelta,
+  pushSyncDeltaToHost,
+  removeEntityById,
+  startLocalSyncHost,
+  stopLocalSyncHost,
+  subscribeHostIncomingDelta,
+  subscribeHostIncomingSync,
+  subscribeHostPhotoSignals,
+  syncClientWithHost,
+  updateLocalSyncHostPackage,
+  validateIncomingSyncHeader,
+  type CanvasUpdatePayload,
+  type LocalSyncHostSession,
+  type SyncDeltaEvent,
+  type SyncDeltaType,
+} from './lib/localWifiSync';
+import { globalPhotoSyncQueue } from './lib/photoSyncQueue';
+import {
+  clearSyncSessionConfig,
+  enqueueOutboxDelta,
+  flushOutboxDeltasToHost,
+  loadSyncSessionConfig,
+  saveFullServiceSnapshotToDisk,
+  saveSyncSessionConfig,
+} from './lib/syncPersistence';
+import {
+  buildServiceExportFilename,
+  exportFileNativeOrWeb,
+  exportTextFileNativeOrWeb,
+} from './lib/exporters/exportFileHelper';
+import { generateDxfString } from './lib/exporters/dxfExporter';
+import { generatePdfBlob } from './lib/exporters/pdfExporter';
+import {
+  getElectronAPI,
+  openFileNativeDesktop,
+} from './utils/nativePlatform';
 import { startHybridSpeechRecognition } from './lib/voiceRecognitionService';
 import { TopTelemetryBar } from './components/TopTelemetryBar';
 import { MapWorkspace } from './components/MapWorkspace';
@@ -69,7 +119,10 @@ import {
 } from './components/FieldModulesPanel';
 import { PointCaptureModal } from './components/PointCaptureModal';
 import { ServicesManagerModal } from './components/ServicesManagerModal';
-import { LocalSyncModal } from './components/LocalSyncModal';
+import {
+  LocalSyncModal,
+  type ActiveClientConnection,
+} from './components/LocalSyncModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import type {
   AppSettings,
@@ -217,39 +270,105 @@ export function App() {
   const hasAutoCenteredGpsRef = useRef(false);
   const hasCustomDemRef = useRef(false);
 
-  const activeProject = projects.find((p) => p.id === settings.activeProjectId);
+  // Sessão colaborativa elevada em App.tsx (Host com autoridade + loop delta ~300ms)
+  const [syncRole, setSyncRole] = useState<'NONE' | 'HOST' | 'CLIENT'>('NONE');
+  const [hostSession, setHostSession] = useState<LocalSyncHostSession | null>(null);
+  const [hostSessionId, setHostSessionId] = useState<string>('');
+  const [syncRevision, setSyncRevision] = useState<number>(1);
+  const [clientConnection, setClientConnection] =
+    useState<ActiveClientConnection | null>(null);
+  const [syncStatusMessage, setSyncStatusMessage] = useState<string>('');
+  const [completedServicePrompt, setCompletedServicePrompt] =
+    useState<Project | null>(null);
 
-  const showToast = (msg: string) => {
+  const syncRoleRef = useRef<'NONE' | 'HOST' | 'CLIENT'>('NONE');
+  const hostSessionRef = useRef<LocalSyncHostSession | null>(null);
+  const hostSessionIdRef = useRef<string>('');
+  const syncRevisionRef = useRef<number>(1);
+  const clientConnectionRef = useRef<ActiveClientConnection | null>(null);
+  const activeProjectIdRef = useRef<string>('');
+  const lastDeltaSeqRef = useRef<number>(0);
+  const hostPackageSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const diskBackupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+  const autoReconnectInFlightRef = useRef<boolean>(false);
+
+  syncRoleRef.current = syncRole;
+  hostSessionRef.current = hostSession;
+  hostSessionIdRef.current = hostSessionId;
+  syncRevisionRef.current = syncRevision;
+  clientConnectionRef.current = clientConnection;
+
+  const activeProject = projects.find((p) => p.id === settings.activeProjectId);
+  activeProjectIdRef.current = activeProject?.id ?? settings.activeProjectId ?? '';
+
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(''), 3500);
-  };
+  }, []);
 
-  const loadProjectData = useCallback(async (projectId: string) => {
+  /**
+   * Reset síncrono e total de todo estado ativo em memória antes de abrir ou criar qualquer serviço,
+   * eliminando definitivamente pontos/vãos/desenhos fantasmas entre serviços.
+   */
+  const resetActiveServiceState = useCallback(() => {
+    setPoints([]);
+    setSpans([]);
+    setAnnotations([]);
+    setPhotos([]);
+    setTracks([]);
+    setActiveTrackPoints([]);
+    setPrunings([]);
+    setServiceDrops([]);
+    setClearances([]);
+    setFences([]);
+    setManualSketches([]);
+    setVectorDrawings([]);
+    setTechnicalSections([]);
+    setHighwayOccupations([]);
+    setTransmissionCrossings([]);
+    setCemigBlocks([]);
+    setChatMessages([]);
     setCroquiSnapshot('');
     setEditingPoint(null);
     setCaptureLatLng(null);
+    setCaptureModalOpen(false);
     setVoiceDraft(null);
     setPendingPruningCoord(null);
     setPendingClearanceSeed(null);
-
-    const data = await loadIsolatedProjectData(projectId);
-    setPoints(data.points);
-    setSpans(data.spans);
-    setAnnotations(data.annotations);
-    setPhotos(data.photos);
-    setTracks(data.tracks);
-    setPrunings(data.prunings);
-    setServiceDrops(data.serviceDrops);
-    setClearances(data.clearances);
-    setFences(data.fences);
-    setManualSketches(data.manualSketches ?? []);
-    setVectorDrawings(data.vectorDrawings ?? []);
-    setTechnicalSections(data.technicalSections ?? []);
-    setHighwayOccupations(data.highwayOccupations ?? []);
-    setTransmissionCrossings(data.transmissionCrossings ?? []);
-    setCemigBlocks(data.cemigBlocks ?? []);
-    setChatMessages(data.chatMessages);
   }, []);
+
+  const loadProjectData = useCallback(
+    async (projectId: string) => {
+      resetActiveServiceState();
+      const data = await loadIsolatedProjectData(projectId);
+      setPoints(data.points);
+      setSpans(data.spans);
+      setAnnotations(data.annotations);
+      setPhotos(data.photos);
+      setTracks(data.tracks);
+      setPrunings(data.prunings);
+      setServiceDrops(data.serviceDrops);
+      setClearances(data.clearances);
+      setFences(data.fences);
+      setManualSketches(data.manualSketches ?? []);
+      setVectorDrawings(data.vectorDrawings ?? []);
+      setTechnicalSections(data.technicalSections ?? []);
+      setHighwayOccupations(data.highwayOccupations ?? []);
+      setTransmissionCrossings(data.transmissionCrossings ?? []);
+      setCemigBlocks(data.cemigBlocks ?? []);
+      setChatMessages(data.chatMessages);
+
+      const proj = await db.projects.get(projectId);
+      if (proj) {
+        persistIsolatedServiceSnapshot(proj, data);
+      }
+    },
+    [resetActiveServiceState],
+  );
 
   // Boot offline-first DB and DEM
   useEffect(() => {
@@ -306,7 +425,10 @@ export function App() {
 
   // Compass sensor listener
   useEffect(() => {
+    let lastHeadingTs = 0;
     const onOrientation = (ev: DeviceOrientationEvent) => {
+      const now = Date.now();
+      if (isAppInteracting() || now - lastHeadingTs < 1000) return;
       const evAny = ev as DeviceOrientationEvent & {
         webkitCompassHeading?: number;
       };
@@ -317,6 +439,7 @@ export function App() {
             ? (360 - ev.alpha) % 360
             : null;
       if (heading !== null && Number.isFinite(heading)) {
+        lastHeadingTs = now;
         setTelemetry((prev) => ({
           ...prev,
           headingDeg: Number(heading.toFixed(1)),
@@ -327,7 +450,19 @@ export function App() {
     return () => window.removeEventListener('deviceorientation', onOrientation);
   }, []);
 
-  const applyDeviceGpsSample = useCallback((sample: GpsFixSample) => {
+  const lastGpsUiUpdateRef = useRef<number>(0);
+
+  const applyDeviceGpsSample = useCallback((sample: GpsFixSample, forceImmediate = false) => {
+    const now = Date.now();
+    if (
+      !forceImmediate &&
+      hasAutoCenteredGpsRef.current &&
+      (isAppInteracting() || now - lastGpsUiUpdateRef.current < 1000)
+    ) {
+      return;
+    }
+    lastGpsUiUpdateRef.current = now;
+
     const { lat, lng, altitude, accuracy, heading, speed } = sample;
     const utm = latLngToUtm(lat, lng);
 
@@ -401,7 +536,7 @@ export function App() {
     try {
       const sample = await fetchSingleGpsPosition();
       hasAutoCenteredGpsRef.current = false;
-      applyDeviceGpsSample(sample);
+      applyDeviceGpsSample(sample, true);
       setFocusLatLng({ lat: sample.lat, lng: sample.lng });
       showToast(`GPS atualizado (±${sample.accuracy.toFixed(1)}m)!`);
     } catch (err) {
@@ -498,44 +633,707 @@ export function App() {
     });
   }, [isRecordingTrack, telemetry.lat, telemetry.lng, telemetry.elevation, telemetry.accuracyM]);
 
-  const updateSettings = async (patch: Partial<AppSettings>) => {
-    const next = { ...settings, ...patch };
-    setSettings(next);
-    await db.settings.put(next);
-  };
+  const updateSettings = useCallback(async (patch: Partial<AppSettings>) => {
+    let nextSettings: AppSettings | null = null;
+    setSettings((prev) => {
+      nextSettings = { ...prev, ...patch };
+      return nextSettings;
+    });
+    if (nextSettings) {
+      await db.settings.put(nextSettings);
+    }
+  }, []);
+
+  const scheduleDiskBackup = useCallback((projectId: string) => {
+    if (!projectId) return;
+    if (diskBackupTimerRef.current) {
+      clearTimeout(diskBackupTimerRef.current);
+    }
+    diskBackupTimerRef.current = setTimeout(() => {
+      void saveFullServiceSnapshotToDisk(projectId);
+    }, 200);
+  }, []);
+
+  const scheduleHostPackageRefresh = useCallback((projectId: string) => {
+    if (syncRoleRef.current !== 'HOST' || !hostSessionRef.current) return;
+    if (hostPackageSyncTimerRef.current) {
+      clearTimeout(hostPackageSyncTimerRef.current);
+    }
+    hostPackageSyncTimerRef.current = setTimeout(() => {
+      const sess = hostSessionRef.current;
+      if (syncRoleRef.current !== 'HOST' || !sess) return;
+      if (isAppInteracting()) {
+        scheduleHostPackageRefresh(projectId);
+        return;
+      }
+      void updateLocalSyncHostPackage(sess, projectId, {
+        hostSessionId: hostSessionIdRef.current,
+        activeServiceId: projectId,
+        revision: syncRevisionRef.current,
+      });
+    }, 350);
+  }, []);
+
+  const emitLocalDelta = useCallback(
+    (type: SyncDeltaType, payload: unknown, serviceIdOverride?: string) => {
+      const role = syncRoleRef.current;
+      const targetServiceId = serviceIdOverride || activeProjectIdRef.current;
+      if (!targetServiceId) return;
+
+      // Garante cópia de segurança redundante imediata em disco a cada alteração
+      scheduleDiskBackup(targetServiceId);
+
+      if (role === 'NONE') return;
+
+      const delta: SyncDeltaEvent = {
+        senderId: getLocalDeviceSenderId(),
+        header: {
+          hostSessionId: hostSessionIdRef.current,
+          activeServiceId: targetServiceId,
+          revision: syncRevisionRef.current,
+        },
+        type,
+        timestampMs: Date.now(),
+        payload,
+      };
+
+      if (role === 'HOST' && hostSessionRef.current) {
+        void publishHostDelta(hostSessionRef.current, delta).catch(() => {});
+        scheduleHostPackageRefresh(targetServiceId);
+      } else if (role === 'CLIENT' && clientConnectionRef.current) {
+        void pushSyncDeltaToHost(
+          clientConnectionRef.current.hostUrl,
+          clientConnectionRef.current.roomCode,
+          delta,
+        ).catch(() => {
+          enqueueOutboxDelta(delta);
+        });
+      }
+    },
+    [scheduleDiskBackup, scheduleHostPackageRefresh],
+  );
+
+  const broadcastHostServiceChanged = useCallback(async (project: Project) => {
+    if (syncRoleRef.current !== 'HOST' || !hostSessionRef.current) return;
+    const nextRevision = syncRevisionRef.current + 1;
+    syncRevisionRef.current = nextRevision;
+    setSyncRevision(nextRevision);
+
+    const header = {
+      hostSessionId: hostSessionIdRef.current,
+      activeServiceId: project.id,
+      revision: nextRevision,
+    };
+
+    try {
+      const { pkg } = await exportLightweightSyncPackage(project.id, header);
+      await updateLocalSyncHostPackage(hostSessionRef.current, project.id, header);
+      const delta: SyncDeltaEvent = {
+        senderId: getLocalDeviceSenderId(),
+        header,
+        type: 'FORCE_LOAD_HOST_SERVICE',
+        timestampMs: Date.now(),
+        payload: pkg,
+      };
+      await publishHostDelta(hostSessionRef.current, delta);
+      setSyncStatusMessage(
+        `Host definiu serviço ativo "${project.name}" (rev ${nextRevision}).`,
+      );
+    } catch {
+      // ignore non-fatal broadcast issue
+    }
+  }, []);
+
+  const applyIncomingDelta = useCallback(
+    async (delta: SyncDeltaEvent) => {
+      if (!delta || delta.senderId === getLocalDeviceSenderId()) return;
+      const role = syncRoleRef.current;
+      if (role === 'NONE') return;
+
+      const validation = validateIncomingSyncHeader(
+        delta.header,
+        {
+          role: role === 'HOST' ? 'HOST' : 'CLIENT',
+          hostSessionId: hostSessionIdRef.current,
+          activeServiceId: activeProjectIdRef.current,
+          revision: syncRevisionRef.current,
+        },
+        delta.type,
+      );
+
+      if (!validation.accept) {
+        return;
+      }
+
+      if (
+        delta.type === 'FORCE_LOAD_HOST_SERVICE' ||
+        delta.type === 'HOST_ACTIVE_SERVICE_CHANGED'
+      ) {
+        const incomingPkg = delta.payload as HavocProjectPackage | undefined;
+        if (!incomingPkg?.project?.id) return;
+        // Salva primeiro na pasta local do Cliente o serviço que estava aberto antes de trocar
+        if (activeProjectIdRef.current) {
+          await saveFullServiceSnapshotToDisk(activeProjectIdRef.current);
+        }
+        resetActiveServiceState();
+        const switchedId = await upsertServiceFromHostPackage(incomingPkg);
+        syncRevisionRef.current = delta.header.revision;
+        setSyncRevision(delta.header.revision);
+        activeProjectIdRef.current = switchedId;
+        const all = await db.projects.toArray();
+        setProjects(all);
+        await updateSettings({ activeProjectId: switchedId });
+        setDem(
+          createSyntheticMgDem(
+            incomingPkg.project.centerLat,
+            incomingPkg.project.centerLng,
+          ),
+        );
+        setFocusLatLng({
+          lat: incomingPkg.project.centerLat,
+          lng: incomingPkg.project.centerLng,
+        });
+        await loadProjectData(switchedId);
+        void saveFullServiceSnapshotToDisk(switchedId);
+        setSyncStatusMessage(
+          `Host abriu o serviço "${incomingPkg.project.name}" (rev ${delta.header.revision}).`,
+        );
+        showToast(`Host abriu o serviço: "${incomingPkg.project.name}"`);
+        return;
+      }
+
+      if (delta.type === 'POINT_UPSERT') {
+        const pt = delta.payload as SurveyPoint | undefined;
+        if (!pt?.id || pt.projectId !== activeProjectIdRef.current) return;
+        setPoints((prev) => mergeEntityUpsertByTimestamp(prev, pt).next);
+        void db.points.put(pt);
+        scheduleDiskBackup(activeProjectIdRef.current);
+        if (role === 'HOST') {
+          scheduleHostPackageRefresh(activeProjectIdRef.current);
+        }
+        return;
+      }
+
+      if (delta.type === 'POINT_DELETE') {
+        const { pointId } = (delta.payload ?? {}) as { pointId?: string };
+        if (!pointId) return;
+        setPoints((prev) => removeEntityById(prev, pointId));
+        void db.points.delete(pointId);
+        scheduleDiskBackup(activeProjectIdRef.current);
+        if (role === 'HOST') {
+          scheduleHostPackageRefresh(activeProjectIdRef.current);
+        }
+        return;
+      }
+
+      if (delta.type === 'CANVAS_UPDATE') {
+        const cu = delta.payload as CanvasUpdatePayload | undefined;
+        if (!cu || !cu.entity) return;
+
+        if (cu.entity === 'span') {
+          if (cu.op === 'delete' && cu.id) {
+            setSpans((prev) => removeEntityById(prev, cu.id!));
+            void db.spans.delete(cu.id);
+          } else if (cu.op === 'upsert' && cu.item) {
+            const sp = cu.item as NetworkSpan;
+            if (sp.projectId === activeProjectIdRef.current) {
+              setSpans((prev) => mergeEntityUpsertByTimestamp(prev, sp).next);
+              void db.spans.put(sp);
+            }
+          }
+        } else if (cu.entity === 'vectorDrawing') {
+          if (cu.op === 'delete' && cu.id) {
+            setVectorDrawings((prev) => removeEntityById(prev, cu.id!));
+            void db.vectorDrawings.delete(cu.id);
+          } else if (cu.op === 'upsert' && cu.item) {
+            const vd = cu.item as VectorDrawingStroke;
+            if (vd.projectId === activeProjectIdRef.current) {
+              setVectorDrawings((prev) => mergeEntityUpsertByTimestamp(prev, vd).next);
+              void db.vectorDrawings.put(vd);
+            }
+          }
+        } else if (cu.entity === 'fence') {
+          if (cu.op === 'delete' && cu.id) {
+            setFences((prev) => removeEntityById(prev, cu.id!));
+            void db.fences.delete(cu.id);
+          } else if (cu.op === 'upsert' && cu.item) {
+            const fn = cu.item as FenceRecord;
+            if (fn.projectId === activeProjectIdRef.current) {
+              setFences((prev) => mergeEntityUpsertByTimestamp(prev, fn).next);
+              void db.fences.put(fn);
+            }
+          }
+        } else if (cu.entity === 'annotation') {
+          if (cu.op === 'delete' && cu.id) {
+            setAnnotations((prev) => removeEntityById(prev, cu.id!));
+            void db.croquiAnnotations.delete(cu.id);
+          } else if (cu.op === 'upsert' && cu.item) {
+            const ann = cu.item as CroquiAnnotation;
+            if (ann.projectId === activeProjectIdRef.current) {
+              setAnnotations((prev) => mergeEntityUpsertByTimestamp(prev, ann).next);
+              void db.croquiAnnotations.put(ann);
+            }
+          }
+        } else if (cu.entity === 'cemigBlock') {
+          if (cu.op === 'delete' && cu.id) {
+            setCemigBlocks((prev) => removeEntityById(prev, cu.id!));
+            void db.cemigBlocks.delete(cu.id);
+          } else if (cu.op === 'upsert' && cu.item) {
+            const blk = cu.item as PlacedCemigBlock;
+            if (blk.projectId === activeProjectIdRef.current) {
+              setCemigBlocks((prev) => mergeEntityUpsertByTimestamp(prev, blk).next);
+              void db.cemigBlocks.put(blk);
+            }
+          }
+        }
+
+        scheduleDiskBackup(activeProjectIdRef.current);
+        if (role === 'HOST') {
+          scheduleHostPackageRefresh(activeProjectIdRef.current);
+        }
+      }
+    },
+    [
+      loadProjectData,
+      resetActiveServiceState,
+      scheduleDiskBackup,
+      scheduleHostPackageRefresh,
+      showToast,
+      updateSettings,
+    ],
+  );
+
+  // Listeners em tempo real quando HOST ativo (permanece ativo mesmo com modal fechado)
+  useEffect(() => {
+    if (syncRole !== 'HOST' || !hostSession) return;
+    let deltaHandle: { remove: () => Promise<void> } | null = null;
+    let pkgHandle: { remove: () => Promise<void> } | null = null;
+    let sigHandle: { remove: () => Promise<void> } | null = null;
+
+    globalPhotoSyncQueue.setOnPhotoSynced(() => {
+      const pid = activeProjectIdRef.current;
+      if (pid) {
+        void db.photos
+          .where('projectId')
+          .equals(pid)
+          .toArray()
+          .then((phs) => setPhotos(phs.filter((x) => x.projectId === pid)));
+      }
+    });
+
+    const dSub = subscribeHostIncomingDelta(hostSession, (delta) => {
+      void applyIncomingDelta(delta);
+    });
+    if (dSub) {
+      void dSub.then((h) => {
+        deltaHandle = h;
+      });
+    }
+
+    const pSub = subscribeHostIncomingSync(async (json) => {
+      try {
+        const pkg = parseHavocPackageText(json);
+        const currentServiceId = activeProjectIdRef.current;
+        if (!currentServiceId || pkg.project.id !== currentServiceId) {
+          return;
+        }
+        const validation = validateIncomingSyncHeader(
+          pkg.syncHeader ?? {
+            hostSessionId: hostSessionIdRef.current,
+            activeServiceId: pkg.project.id,
+            revision: syncRevisionRef.current,
+          },
+          {
+            role: 'HOST',
+            hostSessionId: hostSessionIdRef.current,
+            activeServiceId: currentServiceId,
+            revision: syncRevisionRef.current,
+          },
+          'FULL_PACKAGE_PUSH',
+        );
+        if (!validation.accept) return;
+
+        const res = await mergeHavocPackage(currentServiceId, pkg, {
+          strictServiceId: true,
+        });
+        const missing = pkg.data.photos
+          .filter((ph) => !ph.dataUrl)
+          .map((ph) => ({ pointId: ph.pointId, photoId: ph.id }));
+        if (missing.length > 0) {
+          void globalPhotoSyncQueue.enqueueMissingFromList(
+            missing,
+            hostSession.baseUrl,
+            hostSession.roomCode,
+          );
+        }
+        await updateLocalSyncHostPackage(hostSession, currentServiceId, {
+          hostSessionId: hostSessionIdRef.current,
+          activeServiceId: currentServiceId,
+          revision: syncRevisionRef.current,
+        });
+        await loadProjectData(currentServiceId);
+        setSyncStatusMessage(
+          `Sync Wi-Fi: +${res.addedPoints} pts, ${res.updatedPoints} atualizados.`,
+        );
+      } catch {
+        // Ignore invalid or cross-service push
+      }
+    });
+    if (pSub) {
+      void pSub.then((h) => {
+        pkgHandle = h;
+      });
+    }
+
+    const sSub = subscribeHostPhotoSignals((signal) => {
+      void globalPhotoSyncQueue.enqueueSignal(
+        signal,
+        hostSession.baseUrl,
+        hostSession.roomCode,
+      );
+    });
+    if (sSub) {
+      void sSub.then((h) => {
+        sigHandle = h;
+      });
+    }
+
+    return () => {
+      void deltaHandle?.remove();
+      void pkgHandle?.remove();
+      void sigHandle?.remove();
+      globalPhotoSyncQueue.setOnPhotoSynced(undefined);
+    };
+  }, [syncRole, hostSession, applyIncomingDelta, loadProjectData]);
+
+  // Loop de tempo real (~250ms) quando CLIENTE conectado
+  useEffect(() => {
+    if (syncRole !== 'CLIENT' || !clientConnection) return;
+
+    globalPhotoSyncQueue.setOnPhotoSynced(() => {
+      const pid = activeProjectIdRef.current;
+      if (pid) {
+        void db.photos
+          .where('projectId')
+          .equals(pid)
+          .toArray()
+          .then((phs) => setPhotos(phs.filter((x) => x.projectId === pid)));
+      }
+    });
+
+    let inFlight = false;
+    const timer = setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const res = await fetchSyncDeltasFromHost(
+          clientConnection.hostUrl,
+          clientConnection.roomCode,
+          lastDeltaSeqRef.current,
+        );
+        if (res.latestSeq > lastDeltaSeqRef.current) {
+          lastDeltaSeqRef.current = res.latestSeq;
+        }
+        for (const d of res.deltas) {
+          await applyIncomingDelta(d);
+        }
+      } catch {
+        // retry on next 250ms tick
+      } finally {
+        inFlight = false;
+      }
+    }, 250);
+
+    return () => {
+      clearInterval(timer);
+      globalPhotoSyncQueue.setOnPhotoSynced(undefined);
+    };
+  }, [syncRole, clientConnection, applyIncomingDelta]);
+
+  const handleStartHostSession = useCallback(
+    async (opts?: { roomCode?: string; hostSessionId?: string; port?: number }) => {
+      const pid = activeProjectIdRef.current;
+      if (!pid) {
+        throw new Error('Nenhum serviço ativo para hospedar.');
+      }
+      const newSessionId = opts?.hostSessionId || createHostSessionId();
+      const roomCode = opts?.roomCode || generateRoomCode();
+      const port = opts?.port ?? 8765;
+      syncRevisionRef.current = 1;
+      setSyncRevision(1);
+      hostSessionIdRef.current = newSessionId;
+      setHostSessionId(newSessionId);
+
+      const sess = await startLocalSyncHost(pid, roomCode, port, {
+        hostSessionId: newSessionId,
+        activeServiceId: pid,
+        revision: 1,
+      });
+      setClientConnection(null);
+      setHostSession(sess);
+      setSyncRole('HOST');
+      saveSyncSessionConfig({
+        role: 'host',
+        lastHostIp: sess.ip,
+        lastHostPort: sess.port,
+        lastRoomCode: sess.roomCode,
+        hostSessionId: newSessionId,
+        updatedAt: Date.now(),
+      });
+      setSyncStatusMessage(
+        `Host ativo em ${sess.ip}:${sess.port} • Código ${sess.roomCode}`,
+      );
+      showToast(`Host Wi-Fi iniciado (Código ${sess.roomCode})`);
+      return sess;
+    },
+    [showToast],
+  );
+
+  const handleStopHostSession = useCallback(async () => {
+    if (hostPackageSyncTimerRef.current) {
+      clearTimeout(hostPackageSyncTimerRef.current);
+      hostPackageSyncTimerRef.current = null;
+    }
+    await stopLocalSyncHost(hostSessionRef.current);
+    setHostSession(null);
+    setSyncRole('NONE');
+    setHostSessionId('');
+    clearSyncSessionConfig();
+    setSyncStatusMessage('Servidor Host encerrado.');
+  }, []);
+
+  const handleConnectClient = useCallback(
+    async (hostUrl: string, roomCode: string) => {
+      const localPid = activeProjectIdRef.current;
+      if (!localPid) {
+        throw new Error('Nenhum serviço local selecionado.');
+      }
+      const res = await syncClientWithHost(hostUrl, roomCode, localPid, {
+        hostSessionId: hostSessionIdRef.current,
+        activeServiceId: localPid,
+        revision: syncRevisionRef.current,
+      });
+
+      const resolvedHostSessionId =
+        res.hostHeader?.hostSessionId ?? `host-${roomCode.trim()}`;
+      const resolvedRevision = res.hostHeader?.revision ?? 1;
+      hostSessionIdRef.current = resolvedHostSessionId;
+      setHostSessionId(resolvedHostSessionId);
+      syncRevisionRef.current = resolvedRevision;
+      setSyncRevision(resolvedRevision);
+      lastDeltaSeqRef.current = res.latestDeltaSeq;
+
+      const conn: ActiveClientConnection = {
+        hostUrl: hostUrl.trim(),
+        roomCode: roomCode.trim(),
+        hostSessionId: resolvedHostSessionId,
+        connectedAt: new Date().toISOString(),
+      };
+      setHostSession(null);
+      setClientConnection(conn);
+      setSyncRole('CLIENT');
+      saveSyncSessionConfig({
+        role: 'client',
+        lastHostIp: hostUrl.trim(),
+        lastHostPort: 8765,
+        lastRoomCode: roomCode.trim(),
+        hostSessionId: resolvedHostSessionId,
+        updatedAt: Date.now(),
+      });
+
+      let finalServiceId = localPid;
+      if (res.switchedToServiceId) {
+        await saveFullServiceSnapshotToDisk(localPid);
+        resetActiveServiceState();
+        finalServiceId = res.switchedToServiceId;
+        activeProjectIdRef.current = res.switchedToServiceId;
+        const all = await db.projects.toArray();
+        setProjects(all);
+        await updateSettings({ activeProjectId: res.switchedToServiceId });
+        setDem(createSyntheticMgDem(res.project.centerLat, res.project.centerLng));
+        setFocusLatLng({
+          lat: res.project.centerLat,
+          lng: res.project.centerLng,
+        });
+        await loadProjectData(res.switchedToServiceId);
+      } else {
+        const all = await db.projects.toArray();
+        setProjects(all);
+        await loadProjectData(localPid);
+      }
+      void saveFullServiceSnapshotToDisk(finalServiceId);
+
+      // Reconcilia deltas pendentes criados offline (Outbox) para o serviço ativo
+      const flushed = await flushOutboxDeltasToHost(
+        hostUrl.trim(),
+        roomCode.trim(),
+        finalServiceId,
+      ).catch(() => 0);
+
+      const summary = res.switchedToServiceId
+        ? `Conectado ao Host! Serviço alterado para "${res.project.name}" (${res.addedPoints} pts${flushed ? `, ${flushed} offline enviados` : ''}).`
+        : `Conectado ao Host! +${res.addedPoints} pts, ${res.updatedPoints} atualiz.${flushed ? `, ${flushed} offline enviados` : ''}.`;
+      setSyncStatusMessage(summary);
+      showToast(summary);
+      return { summary };
+    },
+    [loadProjectData, resetActiveServiceState, showToast, updateSettings],
+  );
+
+  const handleDisconnectClient = useCallback(() => {
+    setClientConnection(null);
+    setSyncRole('NONE');
+    setHostSessionId('');
+    lastDeltaSeqRef.current = 0;
+    clearSyncSessionConfig();
+    setSyncStatusMessage('Desconectado do Host.');
+  }, []);
+
+  // Reconexão Automática Wi-Fi sem refazer pareamento (Boot / App Resume / Online / Loop 2s)
+  useEffect(() => {
+    if (!ready) return;
+
+    const tryAutoRestoreSession = async () => {
+      if (syncRoleRef.current !== 'NONE' || autoReconnectInFlightRef.current) return;
+      const cfg = loadSyncSessionConfig();
+      if (!cfg) return;
+      autoReconnectInFlightRef.current = true;
+      try {
+        if (cfg.role === 'host') {
+          await handleStartHostSession({
+            roomCode: cfg.lastRoomCode || generateRoomCode(),
+            hostSessionId: cfg.hostSessionId || undefined,
+            port: cfg.lastHostPort || 8765,
+          });
+        } else if (cfg.role === 'client' && cfg.lastHostIp) {
+          await handleConnectClient(cfg.lastHostIp, cfg.lastRoomCode);
+        }
+      } catch {
+        // Silencioso; o loop de 2s tentará novamente quando o Wi-Fi estiver disponível
+      } finally {
+        autoReconnectInFlightRef.current = false;
+      }
+    };
+
+    void tryAutoRestoreSession();
+
+    const retryInterval = setInterval(() => {
+      if (syncRoleRef.current === 'NONE') {
+        const cfg = loadSyncSessionConfig();
+        if (cfg && (cfg.role === 'host' || (cfg.role === 'client' && cfg.lastHostIp))) {
+          void tryAutoRestoreSession();
+        }
+      }
+    }, 2000);
+
+    const onResumeOrNetwork = () => {
+      void tryAutoRestoreSession();
+    };
+    window.addEventListener('online', onResumeOrNetwork);
+    window.addEventListener('focus', onResumeOrNetwork);
+    const onVisChange = () => {
+      if (document.visibilityState === 'visible') onResumeOrNetwork();
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+
+    // Capacitor App / Network plugins se registrados nativamente
+    const capPlugins = (
+      Capacitor as unknown as {
+        Plugins?: {
+          App?: {
+            addListener?: (
+              ev: string,
+              cb: (s: { isActive: boolean }) => void,
+            ) => Promise<{ remove: () => void }>;
+          };
+          Network?: {
+            addListener?: (
+              ev: string,
+              cb: (s: { connected: boolean }) => void,
+            ) => Promise<{ remove: () => void }>;
+          };
+        };
+      }
+    ).Plugins;
+    let appSub: { remove: () => void } | null = null;
+    let netSub: { remove: () => void } | null = null;
+    if (capPlugins?.App?.addListener) {
+      void capPlugins.App.addListener('appStateChange', (s) => {
+        if (s?.isActive) onResumeOrNetwork();
+      }).then((h) => {
+        appSub = h;
+      });
+    }
+    if (capPlugins?.Network?.addListener) {
+      void capPlugins.Network.addListener('networkStatusChange', (s) => {
+        if (s?.connected) onResumeOrNetwork();
+      }).then((h) => {
+        netSub = h;
+      });
+    }
+
+    return () => {
+      clearInterval(retryInterval);
+      window.removeEventListener('online', onResumeOrNetwork);
+      window.removeEventListener('focus', onResumeOrNetwork);
+      document.removeEventListener('visibilitychange', onVisChange);
+      appSub?.remove();
+      netSub?.remove();
+    };
+  }, [ready, handleStartHostSession, handleConnectClient]);
 
   const handleSelectProject = async (projectId: string) => {
+    if (syncRoleRef.current === 'CLIENT') {
+      showToast('Controlado pelo Host da sessão');
+      return;
+    }
+    if (activeProjectIdRef.current && activeProjectIdRef.current !== projectId) {
+      await saveFullServiceSnapshotToDisk(activeProjectIdRef.current);
+    }
+    resetActiveServiceState();
+    activeProjectIdRef.current = projectId;
     await updateSettings({ activeProjectId: projectId });
     const proj = projects.find((p) => p.id === projectId);
     if (proj) {
       setDem(createSyntheticMgDem(proj.centerLat, proj.centerLng));
       setFocusLatLng({ lat: proj.centerLat, lng: proj.centerLng });
       await loadProjectData(projectId);
+      if (syncRoleRef.current === 'HOST') {
+        await broadcastHostServiceChanged(proj);
+      }
     }
   };
 
   const handleCreateProject = async (name: string, municipality: string) => {
-    const now = new Date().toISOString();
+    if (syncRoleRef.current === 'CLIENT') {
+      showToast('Controlado pelo Host da sessão');
+      return;
+    }
+    // Preserva intacto o serviço atual na pasta antes de abrir área limpa
+    if (activeProjectIdRef.current) {
+      await saveFullServiceSnapshotToDisk(activeProjectIdRef.current);
+    }
+    resetActiveServiceState();
     const utm = latLngToUtm(telemetry.lat, telemetry.lng);
-    const proj: Project = {
-      id: `proj-${Date.now()}`,
+    const proj = await createNewProject({
       name,
       municipality,
       concessionaire: 'CEMIG-D',
       utmZone: utm.zone,
-      utmHemisphere: utm.hemisphere,
-      datum: 'SIRGAS 2000',
       centerLat: telemetry.lat,
       centerLng: telemetry.lng,
-      createdAt: now,
-      updatedAt: now,
-    };
-    await db.projects.put(proj);
+    });
+    activeProjectIdRef.current = proj.id;
     setProjects((prev) => [...prev, proj]);
     await updateSettings({ activeProjectId: proj.id });
     setDem(createSyntheticMgDem(proj.centerLat, proj.centerLng));
+    setFocusLatLng({ lat: proj.centerLat, lng: proj.centerLng });
     await loadProjectData(proj.id);
-    showToast(`Projeto "${name}" criado!`);
+    await saveFullServiceSnapshotToDisk(proj.id);
+    if (syncRoleRef.current === 'HOST') {
+      await broadcastHostServiceChanged(proj);
+    }
+    showToast(`Projeto "${name}" criado com área 100% limpa!`);
   };
 
   const handleCreateServiceFromModal = async (input: {
@@ -546,7 +1344,15 @@ export function App() {
     utmZone: number;
     responsibleName: string;
   }) => {
-    const now = new Date().toISOString();
+    if (syncRoleRef.current === 'CLIENT') {
+      showToast('Controlado pelo Host da sessão');
+      return;
+    }
+    // Preserva intacto o serviço atual na pasta antes de gerar novo serviceId
+    if (activeProjectIdRef.current) {
+      await saveFullServiceSnapshotToDisk(activeProjectIdRef.current);
+    }
+    resetActiveServiceState();
     const utm = latLngToUtm(telemetry.lat, telemetry.lng, input.utmZone);
     const defaultSurv = settings.defaultSurveyorProfile;
     const surveyor: SurveyorProfile = {
@@ -559,31 +1365,47 @@ export function App() {
       equipment: defaultSurv?.equipment || 'GNSS RTK / Havoc Mobile',
       signatureDataUrl: defaultSurv?.signatureDataUrl,
     };
-    const proj: Project = {
-      id: `proj-${Date.now()}`,
+    const proj = await createNewProject({
       name: input.name,
-      serviceOrder: input.serviceOrder || undefined,
+      serviceOrder: input.serviceOrder,
       municipality: input.municipality,
       concessionaire: input.concessionaire || 'CEMIG-D',
-      responsibleEngineer: surveyor.fullName || undefined,
-      crea: surveyor.registryNumber || undefined,
-      surveyor,
       utmZone: input.utmZone || utm.zone,
-      utmHemisphere: utm.hemisphere,
-      datum: 'SIRGAS 2000',
       centerLat: telemetry.lat,
       centerLng: telemetry.lng,
-      createdAt: now,
-      updatedAt: now,
-    };
-    await db.projects.put(proj);
+      responsibleName: surveyor.fullName,
+      surveyor,
+    });
+    activeProjectIdRef.current = proj.id;
     setProjects((prev) => [...prev, proj]);
     await updateSettings({ activeProjectId: proj.id });
     setDem(createSyntheticMgDem(proj.centerLat, proj.centerLng));
     setFocusLatLng({ lat: proj.centerLat, lng: proj.centerLng });
     await loadProjectData(proj.id);
-    showToast(`Novo serviço "${proj.name}" iniciado com área limpa!`);
+    await saveFullServiceSnapshotToDisk(proj.id);
+    if (syncRoleRef.current === 'HOST') {
+      await broadcastHostServiceChanged(proj);
+    }
+    showToast(`Novo serviço "${proj.name}" iniciado com área 100% limpa!`);
   };
+
+  const handleCompleteService = useCallback(
+    async (projectId: string) => {
+      const target = projects.find((p) => p.id === projectId) ?? (await db.projects.get(projectId));
+      if (!target) return;
+      const updated: Project = {
+        ...target,
+        serviceStatus: 'concluido',
+        updatedAt: new Date().toISOString(),
+      };
+      await db.projects.put(updated);
+      setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      await saveFullServiceSnapshotToDisk(updated.id);
+      setCompletedServicePrompt(updated);
+      showToast(`Serviço "${updated.name}" salvo e marcado como Concluído!`);
+    },
+    [projects, showToast],
+  );
 
   const handleUpdateServiceHeader = async (
     proj: Project,
@@ -618,22 +1440,36 @@ export function App() {
       updatedAt: new Date().toISOString(),
     };
     await db.projects.put(updated);
+    persistIsolatedServiceSnapshot(updated);
     setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
     showToast(`Cabeçalho de "${updated.name}" atualizado!`);
   };
 
   const handleDuplicateService = async (projectId: string) => {
+    if (syncRoleRef.current === 'CLIENT') {
+      showToast('Controlado pelo Host da sessão');
+      return;
+    }
+    resetActiveServiceState();
     const cloned = await duplicateProjectWithData(projectId);
     if (!cloned) return;
+    activeProjectIdRef.current = cloned.id;
     setProjects((prev) => [...prev, cloned]);
     await updateSettings({ activeProjectId: cloned.id });
     setDem(createSyntheticMgDem(cloned.centerLat, cloned.centerLng));
     setFocusLatLng({ lat: cloned.centerLat, lng: cloned.centerLng });
     await loadProjectData(cloned.id);
+    if (syncRoleRef.current === 'HOST') {
+      await broadcastHostServiceChanged(cloned);
+    }
     showToast(`Serviço duplicado: "${cloned.name}"!`);
   };
 
   const handleDeleteService = async (projectId: string) => {
+    if (syncRoleRef.current === 'CLIENT') {
+      showToast('Controlado pelo Host da sessão');
+      return;
+    }
     if (projects.length <= 1) {
       showToast('Mantenha pelo menos um serviço cadastrado.');
       return;
@@ -642,11 +1478,16 @@ export function App() {
     await deleteProjectCascade(projectId);
     setProjects(remaining);
     if (settings.activeProjectId === projectId && remaining[0]) {
+      resetActiveServiceState();
       const nextProj = remaining[0];
+      activeProjectIdRef.current = nextProj.id;
       await updateSettings({ activeProjectId: nextProj.id });
       setDem(createSyntheticMgDem(nextProj.centerLat, nextProj.centerLng));
       setFocusLatLng({ lat: nextProj.centerLat, lng: nextProj.centerLng });
       await loadProjectData(nextProj.id);
+      if (syncRoleRef.current === 'HOST') {
+        await broadcastHostServiceChanged(nextProj);
+      }
     }
     showToast('Serviço excluído permanentemente.');
   };
@@ -692,8 +1533,10 @@ export function App() {
       croquiSettings: merged,
       updatedAt: new Date().toISOString(),
     };
-    await db.projects.put(updated);
     setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    runOrDeferAfterInteraction(`croqui-settings-${updated.id}`, () => {
+      void db.projects.put(updated);
+    });
   };
 
   const handleUpdateProjectRoadProfile = async (
@@ -848,6 +1691,83 @@ export function App() {
     }
   };
 
+  // Electron Desktop Native Menu Actions (Novo Projeto, Abrir .havoc, Exportar DXF/PDF)
+  useEffect(() => {
+    const api = getElectronAPI();
+    if (!api) return;
+    return api.onMenuAction(async (action) => {
+      if (action === 'NEW_PROJECT') {
+        if (syncRoleRef.current === 'CLIENT') {
+          showToast('Controlado pelo Host da sessão');
+          return;
+        }
+        setServicesModalOpen(true);
+        return;
+      }
+      if (action === 'OPEN_HAVOC') {
+        try {
+          const picked = await openFileNativeDesktop({
+            dialogTitle: 'Abrir Pacote de Projeto Havoc (.havoc)',
+            filters: [{ name: 'Pacote Havoc (.havoc)', extensions: ['havoc', 'json'] }],
+          });
+          if (picked.canceled || !picked.content) return;
+          const pkg = parseHavocPackageText(picked.content);
+          const conflict = await findConflictingProject(pkg);
+          if (conflict) {
+            setPendingImportPkg({ pkg, existingName: conflict.name });
+            return;
+          }
+          await finalizeHavocImport(pkg, 'REPLACE');
+        } catch (err) {
+          showToast(
+            err instanceof Error ? err.message : 'Falha ao abrir arquivo .havoc.',
+          );
+        }
+        return;
+      }
+      if (!activeProject) return;
+      const bundle = {
+        project: activeProject,
+        points,
+        spans,
+        fences,
+        annotations,
+        photos,
+        prunings,
+        serviceDrops,
+        clearances,
+        manualSketches,
+        vectorDrawings,
+        technicalSections,
+        highwayOccupations,
+        transmissionCrossings,
+        cemigBlocks,
+        croquiSnapshotDataUrl: croquiSnapshot ?? undefined,
+      };
+      if (action === 'EXPORT_DXF') {
+        try {
+          const dxfText = generateDxfString(bundle);
+          const filename = buildServiceExportFilename(activeProject.name, 'CROQUI_CEMIG', 'dxf');
+          const res = await exportTextFileNativeOrWeb(dxfText, filename, 'application/dxf;charset=utf-8');
+          showToast(`DXF salvo: ${res.savedPath ?? filename}`);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Exportação DXF cancelada.');
+        }
+        return;
+      }
+      if (action === 'EXPORT_PDF') {
+        try {
+          const pdfBlob = generatePdfBlob(bundle);
+          const filename = buildServiceExportFilename(activeProject.name, 'RELATORIO_CEMIG', 'pdf');
+          const res = await exportFileNativeOrWeb({ filename, blob: pdfBlob, mimeType: 'application/pdf' });
+          showToast(`PDF salvo: ${res.savedPath ?? filename}`);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Exportação PDF cancelada.');
+        }
+      }
+    });
+  });
+
   const handleMergeHavocPackageFile = async (file: File) => {
     if (!activeProject) return;
     try {
@@ -900,6 +1820,16 @@ export function App() {
     await db.croquiAnnotations.put(updated);
     setAnnotations((prev) =>
       prev.map((a) => (a.id === updated.id ? updated : a)),
+    );
+    emitLocalDelta(
+      'CANVAS_UPDATE',
+      {
+        entity: 'annotation',
+        op: 'upsert',
+        item: updated,
+        updatedAt: Date.now(),
+      } satisfies CanvasUpdatePayload,
+      updated.projectId,
     );
     showToast('Texto do croqui atualizado!');
   };
@@ -968,6 +1898,7 @@ export function App() {
       );
       return [...pointPhotos, ...kept];
     });
+    emitLocalDelta('POINT_UPSERT', point, point.projectId);
     showToast(`${point.code} salvo offline!`);
   };
 
@@ -984,6 +1915,23 @@ export function App() {
     setPoints((prev) => prev.filter((p) => p.id !== pointId));
     setSpans((prev) => prev.filter((s) => !linkedSpans.includes(s.id)));
     setFences((prev) => prev.filter((f) => !linkedFences.includes(f.id)));
+    emitLocalDelta('POINT_DELETE', { pointId });
+    for (const sid of linkedSpans) {
+      emitLocalDelta('CANVAS_UPDATE', {
+        entity: 'span',
+        op: 'delete',
+        id: sid,
+        updatedAt: Date.now(),
+      } satisfies CanvasUpdatePayload);
+    }
+    for (const fid of linkedFences) {
+      emitLocalDelta('CANVAS_UPDATE', {
+        entity: 'fence',
+        op: 'delete',
+        id: fid,
+        updatedAt: Date.now(),
+      } satisfies CanvasUpdatePayload);
+    }
   };
 
   const handleMovePoint = async (
@@ -1034,6 +1982,31 @@ export function App() {
       const spanMap = new Map(updatedSpans.map((s) => [s.id, s]));
       setSpans((prev) => prev.map((s) => spanMap.get(s.id) ?? s));
     }
+    emitLocalDelta('POINT_UPSERT', updatedPoint, updatedPoint.projectId);
+    for (const sp of updatedSpans) {
+      emitLocalDelta(
+        'CANVAS_UPDATE',
+        {
+          entity: 'span',
+          op: 'upsert',
+          item: sp,
+          updatedAt: Date.now(),
+        } satisfies CanvasUpdatePayload,
+        sp.projectId,
+      );
+    }
+    for (const fn of updatedFences) {
+      emitLocalDelta(
+        'CANVAS_UPDATE',
+        {
+          entity: 'fence',
+          op: 'upsert',
+          item: fn,
+          updatedAt: Date.now(),
+        } satisfies CanvasUpdatePayload,
+        fn.projectId,
+      );
+    }
     showToast(
       `${updatedPoint.code} reposicionado!${updatedSpans.length ? ` ${updatedSpans.length} vão(s) recalculado(s).` : ''}`,
     );
@@ -1075,6 +2048,16 @@ export function App() {
         };
         await db.fences.put(fence);
         setFences((prev) => [...prev, fence]);
+        emitLocalDelta(
+          'CANVAS_UPDATE',
+          {
+            entity: 'fence',
+            op: 'upsert',
+            item: fence,
+            updatedAt: Date.now(),
+          } satisfies CanvasUpdatePayload,
+          fence.projectId,
+        );
         return `${fence.wireCount}${fence.fenceType} (${a.code} ↔ ${b.code})`;
       }
     }
@@ -1106,6 +2089,16 @@ export function App() {
           existingSpan
             ? prev.map((s) => (s.id === span.id ? span : s))
             : [...prev, span],
+        );
+        emitLocalDelta(
+          'CANVAS_UPDATE',
+          {
+            entity: 'span',
+            op: 'upsert',
+            item: span,
+            updatedAt: Date.now(),
+          } satisfies CanvasUpdatePayload,
+          span.projectId,
         );
         return `${a.code} → ${b.code}`;
       }
@@ -1168,6 +2161,7 @@ export function App() {
     setPoints((prev) =>
       existing ? prev.map((p) => (p.id === pt.id ? pt : p)) : [...prev, pt],
     );
+    emitLocalDelta('POINT_UPSERT', pt, pt.projectId);
 
     // Auto-connect from previous sequence point if creating a new point
     if (!existing && seq > 1) {
@@ -1186,6 +2180,16 @@ export function App() {
         };
         await db.spans.put(span);
         setSpans((prev) => [...prev, span]);
+        emitLocalDelta(
+          'CANVAS_UPDATE',
+          {
+            entity: 'span',
+            op: 'upsert',
+            item: span,
+            updatedAt: Date.now(),
+          } satisfies CanvasUpdatePayload,
+          span.projectId,
+        );
       }
     }
 
@@ -1283,7 +2287,7 @@ export function App() {
           CARREGANDO BANCO DE SERVIÇOS ISOLADOS...
         </div>
         <div className="mt-10 text-xs font-bold text-slate-300 border-t border-slate-800 pt-3">
-          Desenvolvido por <span className="text-amber-400">Brayan Lima Silva</span>
+          Desenvolvido por <span className="text-amber-400">Brayan Silva e Neudson Miranda</span>
         </div>
       </div>
     );
@@ -1304,9 +2308,11 @@ export function App() {
         telemetry={telemetry}
         isOnline={isOnline}
         sunlightMode={settings.sunlightMode}
+        syncRole={syncRole}
         onSelectProject={handleSelectProject}
         onCreateProject={handleCreateProject}
         onOpenServicesManager={() => setServicesModalOpen(true)}
+        onCompleteService={() => void handleCompleteService(activeProject.id)}
         onOpenLocalSync={() => setLocalSyncOpen(true)}
         onToggleSunlight={() =>
           updateSettings({ sunlightMode: !settings.sunlightMode })
@@ -1327,6 +2333,7 @@ export function App() {
         {activeTab === 'MAP' && (
           <ErrorBoundary title="Erro ao renderizar o Mapa">
             <MapWorkspace
+              key={activeProject.id}
               points={points}
               spans={spans}
               photos={photos}
@@ -1399,6 +2406,7 @@ export function App() {
 
         {activeTab === 'CROQUI' && (
           <CroquiWorkspace
+            key={activeProject.id}
             project={activeProject}
             points={points}
             spans={spans}
@@ -1425,38 +2433,106 @@ export function App() {
             onAddSpan={async (sp) => {
               await db.spans.put(sp);
               setSpans((prev) => [...prev, sp]);
+              emitLocalDelta(
+                'CANVAS_UPDATE',
+                {
+                  entity: 'span',
+                  op: 'upsert',
+                  item: sp,
+                  updatedAt: Date.now(),
+                } satisfies CanvasUpdatePayload,
+                sp.projectId,
+              );
             }}
             onUpdateSpan={async (sp) => {
               await db.spans.put(sp);
               setSpans((prev) => prev.map((s) => (s.id === sp.id ? sp : s)));
+              emitLocalDelta(
+                'CANVAS_UPDATE',
+                {
+                  entity: 'span',
+                  op: 'upsert',
+                  item: sp,
+                  updatedAt: Date.now(),
+                } satisfies CanvasUpdatePayload,
+                sp.projectId,
+              );
               showToast('Condutores BT/MT do vão atualizados!');
             }}
             onDeleteSpan={async (id) => {
               await db.spans.delete(id);
               setSpans((prev) => prev.filter((s) => s.id !== id));
+              emitLocalDelta('CANVAS_UPDATE', {
+                entity: 'span',
+                op: 'delete',
+                id,
+                updatedAt: Date.now(),
+              } satisfies CanvasUpdatePayload);
             }}
             onAddFence={async (fn) => {
               await db.fences.put(fn);
               setFences((prev) => [...prev, fn]);
+              emitLocalDelta(
+                'CANVAS_UPDATE',
+                {
+                  entity: 'fence',
+                  op: 'upsert',
+                  item: fn,
+                  updatedAt: Date.now(),
+                } satisfies CanvasUpdatePayload,
+                fn.projectId,
+              );
               showToast(`Cerca ${fn.wireCount}${fn.fenceType} lançada!`);
             }}
             onUpdateFence={async (fn) => {
               await db.fences.put(fn);
               setFences((prev) => prev.map((f) => (f.id === fn.id ? fn : f)));
+              emitLocalDelta(
+                'CANVAS_UPDATE',
+                {
+                  entity: 'fence',
+                  op: 'upsert',
+                  item: fn,
+                  updatedAt: Date.now(),
+                } satisfies CanvasUpdatePayload,
+                fn.projectId,
+              );
               showToast('Cerca atualizada!');
             }}
             onDeleteFence={async (id) => {
               await db.fences.delete(id);
               setFences((prev) => prev.filter((f) => f.id !== id));
+              emitLocalDelta('CANVAS_UPDATE', {
+                entity: 'fence',
+                op: 'delete',
+                id,
+                updatedAt: Date.now(),
+              } satisfies CanvasUpdatePayload);
             }}
             onAddAnnotation={async (ann) => {
               await db.croquiAnnotations.put(ann);
               setAnnotations((prev) => [...prev, ann]);
+              emitLocalDelta(
+                'CANVAS_UPDATE',
+                {
+                  entity: 'annotation',
+                  op: 'upsert',
+                  item: ann,
+                  updatedAt: Date.now(),
+                } satisfies CanvasUpdatePayload,
+                ann.projectId,
+              );
             }}
             onUpdateAnnotation={handleUpdateAnnotation}
             onDeleteAnnotation={async (id) => {
               await db.croquiAnnotations.delete(id);
               setAnnotations((prev) => prev.filter((a) => a.id !== id));
+              emitLocalDelta('CANVAS_UPDATE', {
+                entity: 'annotation',
+                op: 'delete',
+                id,
+                updatedAt: Date.now(),
+              } satisfies CanvasUpdatePayload);
             }}
             onSelectPoint={(pt) => {
               setEditingPoint(pt);
@@ -1491,10 +2567,26 @@ export function App() {
             onAddVectorDrawing={async (stroke) => {
               await db.vectorDrawings.put(stroke);
               setVectorDrawings((prev) => [...prev, stroke]);
+              emitLocalDelta(
+                'CANVAS_UPDATE',
+                {
+                  entity: 'vectorDrawing',
+                  op: 'upsert',
+                  item: stroke,
+                  updatedAt: Date.now(),
+                } satisfies CanvasUpdatePayload,
+                stroke.projectId,
+              );
             }}
             onDeleteVectorDrawing={async (id) => {
               await db.vectorDrawings.delete(id);
               setVectorDrawings((prev) => prev.filter((v) => v.id !== id));
+              emitLocalDelta('CANVAS_UPDATE', {
+                entity: 'vectorDrawing',
+                op: 'delete',
+                id,
+                updatedAt: Date.now(),
+              } satisfies CanvasUpdatePayload);
             }}
             onAddTechnicalSection={async (sec) => {
               await db.technicalSections.put(sec);
@@ -1508,15 +2600,41 @@ export function App() {
             onAddCemigBlock={async (blk) => {
               await db.cemigBlocks.put(blk);
               setCemigBlocks((prev) => [...prev, blk]);
+              emitLocalDelta(
+                'CANVAS_UPDATE',
+                {
+                  entity: 'cemigBlock',
+                  op: 'upsert',
+                  item: blk,
+                  updatedAt: Date.now(),
+                } satisfies CanvasUpdatePayload,
+                blk.projectId,
+              );
               showToast(`Bloco ${blk.kind} inserido no croqui!`);
             }}
             onUpdateCemigBlock={async (blk) => {
               await db.cemigBlocks.put(blk);
               setCemigBlocks((prev) => prev.map((b) => (b.id === blk.id ? blk : b)));
+              emitLocalDelta(
+                'CANVAS_UPDATE',
+                {
+                  entity: 'cemigBlock',
+                  op: 'upsert',
+                  item: blk,
+                  updatedAt: Date.now(),
+                } satisfies CanvasUpdatePayload,
+                blk.projectId,
+              );
             }}
             onDeleteCemigBlock={async (id) => {
               await db.cemigBlocks.delete(id);
               setCemigBlocks((prev) => prev.filter((b) => b.id !== id));
+              emitLocalDelta('CANVAS_UPDATE', {
+                entity: 'cemigBlock',
+                op: 'delete',
+                id,
+                updatedAt: Date.now(),
+              } satisfies CanvasUpdatePayload);
             }}
             onUpdatePointBlockTransform={async (pointId, patch) => {
               const target = points.find((p) => p.id === pointId);
@@ -1528,6 +2646,7 @@ export function App() {
               };
               await db.points.put(updated);
               setPoints((prev) => prev.map((p) => (p.id === pointId ? updated : p)));
+              emitLocalDelta('POINT_UPSERT', updated, updated.projectId);
             }}
             onOpenClearance={() => {
               setFieldSubTab('CLEARANCE');
@@ -1822,15 +2941,62 @@ export function App() {
         activeProjectId={activeProject.id}
         defaultSurveyor={settings.defaultSurveyorProfile}
         sunlightMode={settings.sunlightMode}
+        isClientControlledByHost={syncRole === 'CLIENT'}
         onClose={() => setServicesModalOpen(false)}
         onSelectProject={handleSelectProject}
         onCreateService={handleCreateServiceFromModal}
         onUpdateServiceHeader={handleUpdateServiceHeader}
         onDuplicateService={handleDuplicateService}
         onDeleteService={handleDeleteService}
+        onCompleteService={handleCompleteService}
         onExportHavocPackage={handleExportHavocPackage}
         onImportHavocPackage={handleImportHavocPackage}
       />
+
+      {/* Pop-Up Pós-Conclusão de Serviço */}
+      {completedServicePrompt && (
+        <div className="fixed inset-0 z-[1160] bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-emerald-500/50 bg-slate-900 text-slate-100 p-5 shadow-2xl space-y-3 text-xs">
+            <h3 className="font-black text-sm text-emerald-400">
+              Serviço Concluído e Salvo na Pasta!
+            </h3>
+            <p className="opacity-85 leading-relaxed">
+              O serviço <b>&quot;{completedServicePrompt.name}&quot;</b> foi marcado como{' '}
+              <b>Concluído</b> e gravado em disco. Você pode reabrir e editá-lo a qualquer momento. O que deseja fazer agora?
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setCompletedServicePrompt(null);
+                  setServicesModalOpen(true);
+                }}
+                className="flex-1 px-3 py-2 rounded-xl bg-amber-500 text-slate-950 font-black"
+              >
+                Voltar à Lista de Serviços
+              </button>
+              <button
+                type="button"
+                disabled={syncRole === 'CLIENT'}
+                onClick={() => {
+                  setCompletedServicePrompt(null);
+                  setServicesModalOpen(true);
+                }}
+                className="flex-1 px-3 py-2 rounded-xl bg-emerald-500 text-slate-950 font-black disabled:opacity-40"
+              >
+                Iniciar Novo Serviço
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCompletedServicePrompt(null)}
+              className="w-full py-1.5 rounded-lg border border-slate-700 opacity-75"
+            >
+              Continuar neste serviço
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* .havoc Import Conflict Resolution Modal */}
       {pendingImportPkg && (
@@ -1890,9 +3056,20 @@ export function App() {
               : []
           }
           allPoints={points}
+          allSpans={spans}
           onAddFence={async (fn) => {
             await db.fences.put(fn);
             setFences((prev) => [...prev, fn]);
+            emitLocalDelta(
+              'CANVAS_UPDATE',
+              {
+                entity: 'fence',
+                op: 'upsert',
+                item: fn,
+                updatedAt: Date.now(),
+              } satisfies CanvasUpdatePayload,
+              fn.projectId,
+            );
             showToast(`Cerca ${fn.wireCount}${fn.fenceType} vinculada ao croqui!`);
           }}
           surveyorProfile={
@@ -1916,7 +3093,17 @@ export function App() {
           isOpen={localSyncOpen}
           project={activeProject}
           sunlightMode={settings.sunlightMode}
+          syncRole={syncRole}
+          hostSession={hostSession}
+          hostSessionId={hostSessionId}
+          syncRevision={syncRevision}
+          clientConnection={clientConnection}
+          statusMessage={syncStatusMessage}
           onClose={() => setLocalSyncOpen(false)}
+          onStartHostSession={handleStartHostSession}
+          onStopHostSession={handleStopHostSession}
+          onConnectClient={handleConnectClient}
+          onDisconnectClient={handleDisconnectClient}
           onExportHavocPackage={() => handleExportHavocPackage(activeProject.id)}
           onMergedProjectData={async (summaryMsg) => {
             const all = await db.projects.toArray();

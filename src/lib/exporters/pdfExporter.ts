@@ -268,7 +268,7 @@ export function generatePdfBlob(
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
     doc.text(
-      '3.2. Afastamento e Caracterização Viária (Padrão CEMIG / Remo)',
+      '3.2. Afastamento e Caracterização Viária (Padrão Técnico CEMIG ND-3.1 / ND-3.2)',
       14,
       y,
     );
@@ -577,7 +577,7 @@ export function generatePdfBlob(
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(100, 116, 139);
     doc.text(
-      `Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Lima Silva | Página ${p}/${totalPages}`,
+      `Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda | Página ${p}/${totalPages}`,
       105,
       291,
       { align: 'center' },

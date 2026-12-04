@@ -3,7 +3,10 @@ import { Camera, ImagePlus, Maximize2, Trash2, X } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import type { AttachedPhoto } from '../types/models';
 import { formatPhotoSequenceLabel, readFileAsDataUrl } from '../lib/photoAttachments';
-import { captureNativeHighResPhoto } from '../lib/nativeCameraService';
+import {
+  captureNativeHighResPhoto,
+  enqueuePhotoProcessing,
+} from '../lib/nativeCameraService';
 
 export interface PhotoStampContext {
   label: string;
@@ -50,24 +53,26 @@ export const PhotoGalleryEditor: React.FC<PhotoGalleryEditorProps> = ({
   const listId = `cap-sugg-${code.replace(/[^a-zA-Z0-9]/g, '')}`;
 
   const appendRawDataUrl = async (raw: string, indexOffset = 0, batch = 1) => {
-    const next = [...photos];
-    const index = next.length + indexOffset;
-    const total = photos.length + batch;
-    const label = formatPhotoSequenceLabel(code, index, total);
-    const stamped = stampPhoto
-      ? await stampPhoto(raw, { label, index, total })
-      : { dataUrl: raw, thumbnailDataUrl: raw };
-    await onChange([
-      ...next,
-      {
-        id: `aph-${Date.now()}-${indexOffset}-${Math.random().toString(36).slice(2, 6)}`,
-        dataUrl: stamped.dataUrl,
-        thumbnailDataUrl: stamped.thumbnailDataUrl ?? stamped.dataUrl,
-        timestamp: new Date().toISOString(),
-        utm,
-        caption: '',
-      },
-    ]);
+    return enqueuePhotoProcessing(async () => {
+      const next = [...photos];
+      const index = next.length + indexOffset;
+      const total = photos.length + batch;
+      const label = formatPhotoSequenceLabel(code, index, total);
+      const stamped = stampPhoto
+        ? await stampPhoto(raw, { label, index, total })
+        : { dataUrl: raw, thumbnailDataUrl: raw };
+      await onChange([
+        ...next,
+        {
+          id: `aph-${Date.now()}-${indexOffset}-${Math.random().toString(36).slice(2, 6)}`,
+          dataUrl: stamped.dataUrl,
+          thumbnailDataUrl: stamped.thumbnailDataUrl ?? stamped.dataUrl,
+          timestamp: new Date().toISOString(),
+          utm,
+          caption: '',
+        },
+      ]);
+    });
   };
 
   const handleNativeCameraClick = async () => {

@@ -93,8 +93,9 @@ function drawTechnicalHudOverlay(
 }
 
 export interface RenderWatermarkedPhotoOptions {
-  /** Limite máximo de largura/altura (ex.: 2048px no Modo Tablet / Economia de RAM) */
+  /** Limite máximo de largura/altura no lado maior (padrão: 1600px) */
   maxDimension?: number;
+  /** Qualidade JPEG (padrão: 0.80) */
   jpegQuality?: number;
 }
 
@@ -104,45 +105,50 @@ export async function renderWatermarkedPhoto(
   options?: RenderWatermarkedPhotoOptions,
 ): Promise<{ dataUrl: string; thumbnailDataUrl: string }> {
   const img = await loadImage(imageSource);
-  const rawW = Math.max(640, img.naturalWidth || img.width);
-  const rawH = Math.max(480, img.naturalHeight || img.height);
-  const maxDim = options?.maxDimension;
+  const rawW = Math.max(1, img.naturalWidth || img.width || 640);
+  const rawH = Math.max(1, img.naturalHeight || img.height || 480);
+  const maxDim = options?.maxDimension ?? 1600;
   const scale =
-    maxDim && maxDim > 0 && Math.max(rawW, rawH) > maxDim
+    maxDim > 0 && Math.max(rawW, rawH) > maxDim
       ? maxDim / Math.max(rawW, rawH)
       : 1;
-  const w = Math.max(640, Math.round(rawW * scale));
-  const h = Math.max(480, Math.round(rawH * scale));
+  const w = Math.max(1, Math.round(rawW * scale));
+  const h = Math.max(1, Math.round(rawH * scale));
 
   const canvas = document.createElement('canvas');
   const thumbCanvas = document.createElement('canvas');
+  let ctx: CanvasRenderingContext2D | null = null;
+  let tCtx: CanvasRenderingContext2D | null = null;
   try {
     canvas.width = w;
     canvas.height = h;
-    const ctx = canvas.getContext('2d');
+    ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D indisponível.');
 
     ctx.drawImage(img, 0, 0, w, h);
     drawTechnicalHudOverlay(ctx, w, h, meta);
 
-    const quality = options?.jpegQuality ?? 0.92;
+    const quality = options?.jpegQuality ?? 0.80;
     const dataUrl = canvas.toDataURL('image/jpeg', quality);
 
-    // Thumbnail for fast UI & KMZ embedding
-    const thumbW = 360;
-    const thumbH = Math.round((h / w) * thumbW);
+    // Lightweight 200px thumbnail for fast UI & KMZ embedding
+    const thumbScale = Math.min(1, 200 / Math.max(w, h));
+    const thumbW = Math.max(1, Math.round(w * thumbScale));
+    const thumbH = Math.max(1, Math.round(h * thumbScale));
     thumbCanvas.width = thumbW;
     thumbCanvas.height = thumbH;
-    const tCtx = thumbCanvas.getContext('2d');
+    tCtx = thumbCanvas.getContext('2d');
     tCtx?.drawImage(canvas, 0, 0, thumbW, thumbH);
-    const thumbnailDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.8);
+    const thumbnailDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.78);
 
     return { dataUrl, thumbnailDataUrl };
   } finally {
     canvas.width = 0;
     canvas.height = 0;
+    ctx = null;
     thumbCanvas.width = 0;
     thumbCanvas.height = 0;
+    tCtx = null;
   }
 }
 

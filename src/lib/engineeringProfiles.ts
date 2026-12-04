@@ -133,7 +133,7 @@ export function generateTechnicalSectionPdfBlob(
   doc.setFontSize(7.5);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Lima Silva',
+    'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda',
     148.5,
     203,
     { align: 'center' },
@@ -214,7 +214,7 @@ export function generateHighwayOccupationPdfBlob(
   doc.setFontSize(7.5);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Lima Silva',
+    'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda',
     148.5,
     203,
     { align: 'center' },
@@ -298,7 +298,7 @@ export function generateTransmissionCrossingPdfBlob(
   doc.setFontSize(7.5);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Lima Silva',
+    'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda',
     148.5,
     203,
     { align: 'center' },

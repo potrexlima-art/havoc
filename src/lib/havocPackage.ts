@@ -2,6 +2,7 @@ import { db } from '../db/database';
 import {
   deleteProjectCascade,
   loadIsolatedProjectData,
+  persistIsolatedServiceSnapshot,
   type IsolatedProjectData,
 } from '../db/projectService';
 import { buildServiceExportFilename } from './exporters/exportFileHelper';
@@ -25,13 +26,33 @@ import type {
   VectorDrawingStroke,
 } from '../types/models';
 
+export interface SyncPackageHeader {
+  hostSessionId: string;
+  activeServiceId: string;
+  revision: number;
+}
+
 export interface HavocProjectPackage {
   format: 'HAVOC_PROJECT_PACKAGE';
   version: 1;
+  serviceId?: string;
+  syncHeader?: SyncPackageHeader;
   exportedAt: string;
   appCredit: string;
   project: Project;
   data: IsolatedProjectData;
+  syncState?: {
+    lightweight: true;
+    serviceId?: string;
+    points: Array<{
+      id: string;
+      code: string;
+      timestamp: string;
+      utmX: number;
+      utmY: number;
+      photoIds: string[];
+    }>;
+  };
 }
 
 export function buildHavocPackageObject(
@@ -41,10 +62,103 @@ export function buildHavocPackageObject(
   return {
     format: 'HAVOC_PROJECT_PACKAGE',
     version: 1,
+    serviceId: project.id,
     exportedAt: new Date().toISOString(),
-    appCredit: 'Havoc — Desenvolvido por Brayan Lima Silva',
+    appCredit: 'Havoc — Desenvolvido por Brayan Silva e Neudson Miranda',
     project,
     data,
+  };
+}
+
+/**
+ * Removes all Base64/DataUrl image strings from a HavocProjectPackage so network
+ * sync payloads (`syncState`) remain 100% lightweight, keeping only metadata
+ * (`photoIds`, `timestamp`, `utmX`, `utmY`).
+ */
+export function stripPhotosFromSyncPackage(
+  pkg: HavocProjectPackage,
+): HavocProjectPackage {
+  const photosByPoint = new Map<string, string[]>();
+  const lightPhotos: FieldPhoto[] = pkg.data.photos.map((ph) => {
+    const arr = photosByPoint.get(ph.pointId) ?? [];
+    arr.push(ph.id);
+    photosByPoint.set(ph.pointId, arr);
+    return {
+      ...ph,
+      dataUrl: '',
+      thumbnailDataUrl: '',
+      localFileUri: undefined,
+    };
+  });
+
+  const stripAttached = (list?: PruningRecord['photos']) =>
+    (list ?? []).map((a) => ({
+      ...a,
+      dataUrl: '',
+      thumbnailDataUrl: undefined,
+    }));
+
+  const lightPrunings: PruningRecord[] = pkg.data.prunings.map((pd) => ({
+    ...pd,
+    photoDataUrl: undefined,
+    photoThumbnailDataUrl: undefined,
+    photos: stripAttached(pd.photos),
+  }));
+
+  const lightFences: FenceRecord[] = (pkg.data.fences ?? []).map((fn) => ({
+    ...fn,
+    photos: stripAttached(fn.photos),
+  }));
+
+  const lightSketches: ManualSketchRecord[] = (pkg.data.manualSketches ?? []).map(
+    (sk) => ({
+      ...sk,
+      dataUrl: '',
+    }),
+  );
+
+  return {
+    ...pkg,
+    data: {
+      ...pkg.data,
+      photos: lightPhotos,
+      prunings: lightPrunings,
+      fences: lightFences,
+      manualSketches: lightSketches,
+    },
+    syncState: {
+      lightweight: true,
+      serviceId: pkg.project.id,
+      points: pkg.data.points.map((pt) => ({
+        id: pt.id,
+        code: pt.code,
+        timestamp: pt.updatedAt || pt.createdAt,
+        utmX: pt.easting,
+        utmY: pt.northing,
+        photoIds: photosByPoint.get(pt.id) ?? [],
+      })),
+    },
+  };
+}
+
+export async function exportLightweightSyncPackage(
+  projectId: string,
+  syncHeader?: SyncPackageHeader,
+): Promise<{ json: string; pkg: HavocProjectPackage; fullPhotos: FieldPhoto[] }> {
+  const project = await db.projects.get(projectId);
+  if (!project) {
+    throw new Error('Serviço não encontrado para sincronização.');
+  }
+  const data = await loadIsolatedProjectData(projectId);
+  const fullPkg = buildHavocPackageObject(project, data);
+  const lightPkg = stripPhotosFromSyncPackage(fullPkg);
+  if (syncHeader) {
+    lightPkg.syncHeader = syncHeader;
+  }
+  return {
+    json: JSON.stringify(lightPkg),
+    pkg: lightPkg,
+    fullPhotos: data.photos,
   };
 }
 
@@ -90,6 +204,17 @@ export function parseHavocPackageText(rawText: string): HavocProjectPackage {
   return {
     format: 'HAVOC_PROJECT_PACKAGE',
     version: 1,
+    serviceId: typeof obj.serviceId === 'string' ? obj.serviceId : obj.project.id,
+    syncHeader:
+      obj.syncHeader &&
+      typeof obj.syncHeader.hostSessionId === 'string' &&
+      typeof obj.syncHeader.activeServiceId === 'string'
+        ? {
+            hostSessionId: obj.syncHeader.hostSessionId,
+            activeServiceId: obj.syncHeader.activeServiceId,
+            revision: Number(obj.syncHeader.revision ?? 0),
+          }
+        : undefined,
     exportedAt: obj.exportedAt ?? new Date().toISOString(),
     appCredit: obj.appCredit ?? 'Havoc',
     project: obj.project,
@@ -480,13 +605,188 @@ export function mergeCollectionsById<
 }
 
 /**
+ * Grava/substitui um serviço completo enviado pelo Host sob seu `serviceId` (`pkg.project.id`),
+ * mantendo total isolamento (nunca mesclando com arrays de outro serviço) e preservando
+ * mídias já baixadas localmente para o mesmo `photo.id`.
+ */
+export async function upsertServiceFromHostPackage(
+  pkg: HavocProjectPackage,
+): Promise<string> {
+  const hostServiceId = pkg.project.id;
+  if (!hostServiceId) {
+    throw new Error('Pacote do Host sem serviceId válido.');
+  }
+  const now = new Date().toISOString();
+  const hostProject: Project = {
+    ...pkg.project,
+    id: hostServiceId,
+    updatedAt: pkg.project.updatedAt || now,
+  };
+
+  const existingPhotos = await db.photos
+    .where('projectId')
+    .equals(hostServiceId)
+    .toArray();
+  const existingPhotosById = new Map(existingPhotos.map((p) => [p.id, p]));
+
+  const points = (pkg.data.points ?? []).map((x) => ({ ...x, projectId: hostServiceId }));
+  const spans = (pkg.data.spans ?? []).map((x) => ({ ...x, projectId: hostServiceId }));
+  const fences = (pkg.data.fences ?? []).map((x) => ({ ...x, projectId: hostServiceId }));
+  const annotations = (pkg.data.annotations ?? []).map((x) => ({
+    ...x,
+    projectId: hostServiceId,
+  }));
+  const photos: FieldPhoto[] = (pkg.data.photos ?? []).map((ph) => {
+    const localPh = existingPhotosById.get(ph.id);
+    if (!ph.dataUrl && localPh) {
+      return {
+        ...ph,
+        projectId: hostServiceId,
+        dataUrl: localPh.dataUrl,
+        thumbnailDataUrl: localPh.thumbnailDataUrl || localPh.dataUrl,
+        localFileUri: localPh.localFileUri,
+      };
+    }
+    return { ...ph, projectId: hostServiceId };
+  });
+  const tracks = (pkg.data.tracks ?? []).map((x) => ({ ...x, projectId: hostServiceId }));
+  const prunings = (pkg.data.prunings ?? []).map((x) => ({ ...x, projectId: hostServiceId }));
+  const serviceDrops = (pkg.data.serviceDrops ?? []).map((x) => ({
+    ...x,
+    projectId: hostServiceId,
+  }));
+  const clearances = (pkg.data.clearances ?? []).map((x) => ({
+    ...x,
+    projectId: hostServiceId,
+  }));
+  const chatMessages = (pkg.data.chatMessages ?? []).map((x) => ({
+    ...x,
+    projectId: hostServiceId,
+  }));
+  const manualSketches = (pkg.data.manualSketches ?? []).map((x) => ({
+    ...x,
+    projectId: hostServiceId,
+  }));
+  const vectorDrawings = (pkg.data.vectorDrawings ?? []).map((x) => ({
+    ...x,
+    projectId: hostServiceId,
+  }));
+  const technicalSections = (pkg.data.technicalSections ?? []).map((x) => ({
+    ...x,
+    projectId: hostServiceId,
+  }));
+  const highwayOccupations = (pkg.data.highwayOccupations ?? []).map((x) => ({
+    ...x,
+    projectId: hostServiceId,
+  }));
+  const transmissionCrossings = (pkg.data.transmissionCrossings ?? []).map((x) => ({
+    ...x,
+    projectId: hostServiceId,
+  }));
+  const cemigBlocks = (pkg.data.cemigBlocks ?? []).map((x) => ({
+    ...x,
+    projectId: hostServiceId,
+  }));
+
+  await db.transaction(
+    'rw',
+    [
+      db.projects,
+      db.points,
+      db.spans,
+      db.fences,
+      db.croquiAnnotations,
+      db.photos,
+      db.tracks,
+      db.prunings,
+      db.serviceDrops,
+      db.clearances,
+      db.chatMessages,
+      db.manualSketches,
+      db.vectorDrawings,
+      db.technicalSections,
+      db.highwayOccupations,
+      db.transmissionCrossings,
+      db.cemigBlocks,
+    ],
+    async () => {
+      await Promise.all([
+        db.points.where('projectId').equals(hostServiceId).delete(),
+        db.spans.where('projectId').equals(hostServiceId).delete(),
+        db.fences.where('projectId').equals(hostServiceId).delete(),
+        db.croquiAnnotations.where('projectId').equals(hostServiceId).delete(),
+        db.photos.where('projectId').equals(hostServiceId).delete(),
+        db.tracks.where('projectId').equals(hostServiceId).delete(),
+        db.prunings.where('projectId').equals(hostServiceId).delete(),
+        db.serviceDrops.where('projectId').equals(hostServiceId).delete(),
+        db.clearances.where('projectId').equals(hostServiceId).delete(),
+        db.chatMessages.where('projectId').equals(hostServiceId).delete(),
+        db.manualSketches.where('projectId').equals(hostServiceId).delete(),
+        db.vectorDrawings.where('projectId').equals(hostServiceId).delete(),
+        db.technicalSections.where('projectId').equals(hostServiceId).delete(),
+        db.highwayOccupations.where('projectId').equals(hostServiceId).delete(),
+        db.transmissionCrossings.where('projectId').equals(hostServiceId).delete(),
+        db.cemigBlocks.where('projectId').equals(hostServiceId).delete(),
+      ]);
+      await db.projects.put(hostProject);
+      if (points.length) await db.points.bulkPut(points);
+      if (spans.length) await db.spans.bulkPut(spans);
+      if (fences.length) await db.fences.bulkPut(fences);
+      if (annotations.length) await db.croquiAnnotations.bulkPut(annotations);
+      if (photos.length) await db.photos.bulkPut(photos);
+      if (tracks.length) await db.tracks.bulkPut(tracks);
+      if (prunings.length) await db.prunings.bulkPut(prunings);
+      if (serviceDrops.length) await db.serviceDrops.bulkPut(serviceDrops);
+      if (clearances.length) await db.clearances.bulkPut(clearances);
+      if (chatMessages.length) await db.chatMessages.bulkPut(chatMessages);
+      if (manualSketches.length) await db.manualSketches.bulkPut(manualSketches);
+      if (vectorDrawings.length) await db.vectorDrawings.bulkPut(vectorDrawings);
+      if (technicalSections.length)
+        await db.technicalSections.bulkPut(technicalSections);
+      if (highwayOccupations.length)
+        await db.highwayOccupations.bulkPut(highwayOccupations);
+      if (transmissionCrossings.length)
+        await db.transmissionCrossings.bulkPut(transmissionCrossings);
+      if (cemigBlocks.length) await db.cemigBlocks.bulkPut(cemigBlocks);
+    },
+  );
+
+  persistIsolatedServiceSnapshot(hostProject, {
+    points,
+    spans,
+    fences,
+    annotations,
+    photos,
+    tracks,
+    prunings,
+    serviceDrops,
+    clearances,
+    chatMessages,
+    manualSketches,
+    vectorDrawings,
+    technicalSections,
+    highwayOccupations,
+    transmissionCrossings,
+    cemigBlocks,
+  });
+
+  return hostServiceId;
+}
+
+/**
  * Mescla um pacote `.havoc` recebido (via Wi-Fi Local ou Quick Share / Bluetooth)
  * no projeto ativo sem duplicar pontos já existentes, resolvendo conflitos por `id` e `updatedAt`.
  */
 export async function mergeHavocPackage(
   targetProjectId: string,
   pkg: HavocProjectPackage,
+  options?: { strictServiceId?: boolean },
 ): Promise<MergeHavocPackageResult> {
+  if (options?.strictServiceId && pkg.project.id !== targetProjectId) {
+    throw new Error(
+      `CROSS_SERVICE_REJECTED: serviço recebido (${pkg.project.id}) difere do serviço ativo (${targetProjectId}).`,
+    );
+  }
   const localProject = await db.projects.get(targetProjectId);
   if (!localProject) {
     throw new Error('Projeto ativo não encontrado para mesclagem.');
@@ -506,7 +806,24 @@ export async function mergeHavocPackage(
     pkg.data.annotations,
     targetProjectId,
   );
-  const photosRes = mergeCollectionsById(localData.photos, pkg.data.photos, targetProjectId);
+  const localPhotosById = new Map(localData.photos.map((p) => [p.id, p]));
+  const incomingPhotosPreserved: FieldPhoto[] = pkg.data.photos.map((ph) => {
+    const existing = localPhotosById.get(ph.id);
+    if (!ph.dataUrl && existing) {
+      return {
+        ...ph,
+        dataUrl: existing.dataUrl,
+        thumbnailDataUrl: existing.thumbnailDataUrl || existing.dataUrl,
+        localFileUri: existing.localFileUri,
+      };
+    }
+    return ph;
+  });
+  const photosRes = mergeCollectionsById(
+    localData.photos,
+    incomingPhotosPreserved,
+    targetProjectId,
+  );
   const tracksRes = mergeCollectionsById(localData.tracks, pkg.data.tracks, targetProjectId);
   const prunRes = mergeCollectionsById(localData.prunings, pkg.data.prunings, targetProjectId);
   const sdRes = mergeCollectionsById(

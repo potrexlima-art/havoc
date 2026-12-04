@@ -119,6 +119,17 @@ export async function renderCroquiSvgToA4CanvasPng(
     .querySelectorAll('[data-havoc-ui-only="true"]')
     .forEach((el) => el.remove());
 
+  // Remove screen sidebar legend during dedicated sheet export so the map/croqui fills 100% of the useful page area
+  const hasScreenLegend = Boolean(
+    clone.querySelector('[data-havoc-screen-legend="true"]'),
+  );
+  if (hasScreenLegend) {
+    clone
+      .querySelectorAll('[data-havoc-screen-legend="true"]')
+      .forEach((el) => el.remove());
+    clone.setAttribute('viewBox', '0 0 910 760');
+  }
+
   const xml = new XMLSerializer().serializeToString(clone);
   const svgBlob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
   const svgUrl = URL.createObjectURL(svgBlob);
@@ -267,7 +278,7 @@ export async function renderCroquiSvgToA4CanvasPng(
       ctx.fillStyle = '#F59E0B';
       ctx.font = `bold ${Math.round(3.6 * pxPerMm)}px sans-serif`;
       ctx.fillText(
-        `CROQUI GEORREFERENCIADO — PADRÃO REMO / ${options.project.concessionaire || 'CEMIG-D'} (${dims.format} • ${dims.dpi} DPI)`,
+        `CROQUI GEORREFERENCIADO — PADRÃO TÉCNICO CEMIG (ND-3.1 / ND-3.2) (${dims.format} • ${dims.dpi} DPI)`,
         sx + Math.round(3 * pxPerMm),
         sy + Math.round(5.2 * pxPerMm),
       );
@@ -301,7 +312,7 @@ export async function renderCroquiSvgToA4CanvasPng(
       ctx.fillStyle = '#475569';
       ctx.font = `${Math.round(2.2 * pxPerMm)}px sans-serif`;
       ctx.fillText(
-        'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Lima Silva',
+        'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda',
         sx + Math.round(3 * pxPerMm),
         sy + stampH - Math.round(1.6 * pxPerMm),
       );
@@ -388,7 +399,7 @@ export function generateCroquiA4PdfBlob(
       m + 20,
     );
     doc.text(
-      'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Lima Silva',
+      'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda',
       dims.widthMm / 2,
       dims.heightMm - m - 3,
       { align: 'center' },

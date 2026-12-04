@@ -26,6 +26,7 @@ import {
   type GnssFixQuality,
   type GuyWireType,
   type LiveTelemetry,
+  type NetworkSpan,
   type PoleAiAnalysis,
   type PolePathology,
   type PolePhysicalCondition,
@@ -54,6 +55,7 @@ import { startHybridSpeechRecognition } from '../lib/voiceRecognitionService';
 import {
   captureHighResFromStream,
   captureNativeHighResPhoto,
+  enqueuePhotoProcessing,
   openMaxResCameraStream,
   persistStampedPhotoToDevice,
 } from '../lib/nativeCameraService';
@@ -86,6 +88,7 @@ interface PointCaptureModalProps {
   nextSequenceNumber: number;
   existingPhotos: FieldPhoto[];
   allPoints?: SurveyPoint[];
+  allSpans?: NetworkSpan[];
   onAddFence?: (fence: FenceRecord) => Promise<void>;
   surveyorProfile?: SurveyorProfile;
   onSaveSurveyorProfile?: (
@@ -123,6 +126,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   nextSequenceNumber,
   existingPhotos,
   allPoints = [],
+  allSpans = [],
   onAddFence,
   surveyorProfile,
   onSaveSurveyorProfile,
@@ -212,6 +216,12 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   );
   const [luminaireArm, setLuminaireArm] = useState(
     existingPoint?.luminaireArm ?? 'Braço curvo 2,0m',
+  );
+  const [transformerNumber, setTransformerNumber] = useState(
+    existingPoint?.transformerNumber ?? '',
+  );
+  const [transformerOwnership, setTransformerOwnership] = useState<'CEMIG' | 'PARTICULAR'>(
+    existingPoint?.transformerOwnership ?? 'CEMIG',
   );
   const [transformerCode, setTransformerCode] = useState(
     existingPoint?.transformerCode ?? '',
@@ -325,6 +335,15 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     existingPoint?.hasBtSectioning ??
       initialVoiceDraft?.hasBtSectioning ??
       false,
+  );
+  const [btSectioningSpanId, setBtSectioningSpanId] = useState<string>(
+    existingPoint?.btSectioningSpanId ?? '',
+  );
+  const [btSectioningLabel, setBtSectioningLabel] = useState<
+    'NONE' | 'SECCIONAMENTO BT' | 'CONECTAR BT'
+  >(existingPoint?.btSectioningLabel ?? 'NONE');
+  const [hasDeadEndArrows, setHasDeadEndArrows] = useState<boolean>(
+    existingPoint?.hasDeadEndArrows ?? false,
   );
   const [elevation, setElevation] = useState<number>(initElev);
   const [notes, setNotes] = useState(
@@ -569,28 +588,30 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     indexOffset = 0,
     batchSize = 1,
   ) => {
-    const idx = photos.length + indexOffset;
-    const total = photos.length + batchSize;
-    const meta = buildWatermarkMeta(idx, total);
-    const { dataUrl, thumbnailDataUrl } = await renderWatermarkedPhoto(
-      imageSource,
-      meta,
-      tabletRamSaverMode ? { maxDimension: 2048, jpegQuality: 0.88 } : undefined,
-    );
-    const newId = `ph-${Date.now()}-${indexOffset}-${Math.random().toString(36).slice(2, 6)}`;
-    const localFileUri = await persistStampedPhotoToDevice(newId, dataUrl);
-    const newPhoto: FieldPhoto = {
-      id: newId,
-      projectId: project.id,
-      pointId,
-      dataUrl,
-      thumbnailDataUrl,
-      localFileUri,
-      watermark: meta,
-      caption: '',
-      createdAt: meta.capturedAt,
-    };
-    setPhotos((prev) => [...prev, newPhoto]);
+    return enqueuePhotoProcessing(async () => {
+      const idx = photos.length + indexOffset;
+      const total = photos.length + batchSize;
+      const meta = buildWatermarkMeta(idx, total);
+      const { dataUrl, thumbnailDataUrl } = await renderWatermarkedPhoto(
+        imageSource,
+        meta,
+        { maxDimension: 1600, jpegQuality: 0.80 },
+      );
+      const newId = `ph-${Date.now()}-${indexOffset}-${Math.random().toString(36).slice(2, 6)}`;
+      const localFileUri = await persistStampedPhotoToDevice(newId, dataUrl);
+      const newPhoto: FieldPhoto = {
+        id: newId,
+        projectId: project.id,
+        pointId,
+        dataUrl,
+        thumbnailDataUrl,
+        localFileUri,
+        watermark: meta,
+        caption: '',
+        createdAt: meta.capturedAt,
+      };
+      setPhotos((prev) => [...prev, newPhoto]);
+    });
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -745,6 +766,8 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
             : undefined,
         pathologies: pathologies.length > 0 ? pathologies : undefined,
         transformerKva: transformerKva ? Number(transformerKva) : undefined,
+        transformerNumber: transformerNumber.trim() || undefined,
+        transformerOwnership: transformerKva ? transformerOwnership : undefined,
         transformerPhase: transformerKva ? transformerPhase : undefined,
         transformerCategory: transformerKva ? transformerCategory : undefined,
         blockRotationDeg: existingPoint?.blockRotationDeg,
@@ -754,6 +777,9 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
         hasSurgeArrester,
         hasSurgeArresterBt,
         hasBtSectioning,
+        btSectioningSpanId: hasBtSectioning && btSectioningSpanId ? btSectioningSpanId : undefined,
+        btSectioningLabel: hasBtSectioning ? btSectioningLabel : undefined,
+        hasDeadEndArrows,
         switchType: switchType || undefined,
         luminaireType: luminaireType.trim() || undefined,
         luminaireCode: luminaireCode.trim() || undefined,
@@ -1127,7 +1153,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
               <span className="text-[11px] font-black uppercase tracking-wider text-sky-400">
                 2. Estrutura da Rede (MT / BT)
               </span>
-              <div className="flex gap-1 text-[11px]">
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
                 {(
                   [
                     ['PASSANTE', 'Passante'],
@@ -1147,6 +1173,18 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                     {lbl}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => setHasDeadEndArrows((v) => !v)}
+                  className={`px-2.5 py-0.5 rounded-lg font-bold border ${
+                    hasDeadEndArrows
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                      : 'border-slate-700 opacity-70'
+                  }`}
+                  title="Desenha setas de encabeçamento encostadas no poste (automático também em CE2/CE3/CE4/SI4/N4/M4)"
+                >
+                  Encabeçamento de Rede {hasDeadEndArrows ? '✓' : ''}
+                </button>
               </div>
             </div>
 
@@ -1525,47 +1563,124 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
               4. Equipamentos, Proteção e Blocos CEMIG
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-              <div>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-[11px] font-semibold opacity-75">
-                  Transformador (kVA)
+                  Transformador (kVA — Padrão ND-3.1)
                 </label>
-                <input
-                  type="number"
-                  step="0.5"
-                  value={transformerKva}
-                  onChange={(e) => setTransformerKva(e.target.value)}
-                  placeholder="Ex: 45, 75, 112.5"
-                  className={`mt-1 w-full rounded-lg border px-2.5 py-1.5 text-xs ${inputBg}`}
-                />
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold opacity-75 block mb-1">
-                  Fases do Trafo
-                </label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(
-                    [
-                      ['MONOFASICO', '1Φ Mono'],
-                      ['TRIFASICO', '3Φ Trif.'],
-                    ] as const
-                  ).map(([ph, lbl]) => (
+                <div className="flex flex-wrap gap-1">
+                  {[15, 30, 45, 75, 112.5, 150].map((kvaOpt) => (
                     <button
-                      key={ph}
+                      key={kvaOpt}
                       type="button"
-                      onClick={() => setTransformerPhase(ph)}
-                      className={`py-1.5 rounded-lg text-[11px] font-bold border ${
-                        transformerPhase === ph
-                          ? 'border-amber-500 bg-amber-500/20 text-amber-300'
-                          : 'border-slate-700 opacity-75'
+                      onClick={() => {
+                        setTransformerKva(String(kvaOpt));
+                        setHasSurgeArrester(true);
+                      }}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${
+                        transformerKva === String(kvaOpt)
+                          ? 'border-amber-400 bg-amber-500 text-slate-950'
+                          : kvaOpt === 75
+                            ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                            : 'border-slate-700 opacity-80'
                       }`}
                     >
-                      {lbl}
+                      {kvaOpt === 75 ? '75★' : kvaOpt}
                     </button>
                   ))}
+                  {transformerKva && (
+                    <button
+                      type="button"
+                      onClick={() => setTransformerKva('')}
+                      className="px-2 py-0.5 rounded-md text-[10px] font-bold border border-red-500/40 text-red-400"
+                    >
+                      Limpar
+                    </button>
+                  )}
                 </div>
               </div>
-              <div className="sm:col-span-2">
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                <div>
+                  <label className="text-[11px] font-semibold opacity-75">
+                    Potência (kVA)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={transformerKva}
+                    onChange={(e) => setTransformerKva(e.target.value)}
+                    placeholder="75 (padrão)"
+                    className={`mt-1 w-full rounded-lg border px-2.5 py-1.5 text-xs ${inputBg}`}
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold opacity-75">
+                    Número do Trafo
+                  </label>
+                  <input
+                    type="text"
+                    value={transformerNumber}
+                    onChange={(e) => setTransformerNumber(e.target.value)}
+                    placeholder="Ex: 419305"
+                    className={`mt-1 w-full rounded-lg border px-2.5 py-1.5 text-xs font-mono ${inputBg}`}
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold opacity-75 block mb-1">
+                    Propriedade Trafo
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        ['CEMIG', 'CEMIG'],
+                        ['PARTICULAR', 'Part. (P-)'],
+                      ] as const
+                    ).map(([own, lbl]) => (
+                      <button
+                        key={own}
+                        type="button"
+                        onClick={() => setTransformerOwnership(own)}
+                        className={`py-1.5 rounded-lg text-[10px] font-bold border ${
+                          transformerOwnership === own
+                            ? 'border-sky-400 bg-sky-500/20 text-sky-300'
+                            : 'border-slate-700 opacity-75'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold opacity-75 block mb-1">
+                    Fases do Trafo
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        ['MONOFASICO', '1Φ Mono'],
+                        ['TRIFASICO', '3Φ Trif.'],
+                      ] as const
+                    ).map(([ph, lbl]) => (
+                      <button
+                        key={ph}
+                        type="button"
+                        onClick={() => setTransformerPhase(ph)}
+                        className={`py-1.5 rounded-lg text-[10px] font-bold border ${
+                          transformerPhase === ph
+                            ? 'border-amber-500 bg-amber-500/20 text-amber-300'
+                            : 'border-slate-700 opacity-75'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div>
                 <label className="text-[11px] font-semibold opacity-75 block mb-1">
                   Categoria do Transformador
                 </label>
@@ -1663,21 +1778,79 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
             </div>
 
             {/* BLOCO 5 — SECCIONAMENTO BT */}
-            <div className="pt-2 border-t border-slate-700/50 flex items-center justify-between">
-              <span className="text-[11px] font-black uppercase tracking-wider text-emerald-400">
-                5. Seccionamento de BT no Poste
-              </span>
-              <button
-                type="button"
-                onClick={() => setHasBtSectioning((v) => !v)}
-                className={`px-3 py-1 rounded-full text-[11px] font-black border transition ${
-                  hasBtSectioning
-                    ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                    : 'border-slate-600 opacity-70'
-                }`}
-              >
-                {hasBtSectioning ? 'SIM — BT Seccionada' : 'NÃO'}
-              </button>
+            <div className="pt-2 border-t border-slate-700/50 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-black uppercase tracking-wider text-emerald-400">
+                  5. Seccionamento de BT no Poste (—||—)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setHasBtSectioning((v) => !v)}
+                  className={`px-3 py-1 rounded-full text-[11px] font-black border transition ${
+                    hasBtSectioning
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                      : 'border-slate-600 opacity-70'
+                  }`}
+                >
+                  {hasBtSectioning ? 'SIM — BT Seccionada' : 'NÃO'}
+                </button>
+              </div>
+              {hasBtSectioning && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[10px] font-semibold opacity-75">
+                      Rótulo no Croqui / DXF
+                    </label>
+                    <select
+                      value={btSectioningLabel}
+                      onChange={(e) =>
+                        setBtSectioningLabel(
+                          e.target.value as 'NONE' | 'SECCIONAMENTO BT' | 'CONECTAR BT',
+                        )
+                      }
+                      className={`mt-1 w-full rounded-lg border px-2 py-1.5 text-[11px] ${inputBg}`}
+                    >
+                      <option value="NONE">Apenas símbolo (—||—)</option>
+                      <option value="SECCIONAMENTO BT">SECCIONAMENTO BT</option>
+                      <option value="CONECTAR BT">CONECTAR BT</option>
+                    </select>
+                  </div>
+                  {existingPoint && (
+                    <div>
+                      <label className="text-[10px] font-semibold opacity-75">
+                        Vão Seccionado
+                      </label>
+                      <select
+                        value={btSectioningSpanId}
+                        onChange={(e) => setBtSectioningSpanId(e.target.value)}
+                        className={`mt-1 w-full rounded-lg border px-2 py-1.5 text-[11px] ${inputBg}`}
+                      >
+                        <option value="">Automático (1º vão conectado)</option>
+                        {allSpans
+                          .filter(
+                            (s) =>
+                              s.fromPointId === existingPoint.id ||
+                              s.toPointId === existingPoint.id,
+                          )
+                          .map((s) => {
+                            const otherId =
+                              s.fromPointId === existingPoint.id
+                                ? s.toPointId
+                                : s.fromPointId;
+                            const otherCode =
+                              allPoints.find((p) => p.id === otherId)?.code ??
+                              otherId;
+                            return (
+                              <option key={s.id} value={s.id}>
+                                Sentido → {otherCode} ({s.lengthM.toFixed(1)}m)
+                              </option>
+                            );
+                          })}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

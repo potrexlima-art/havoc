@@ -1,4 +1,5 @@
 import { db } from './database';
+import { getElectronAPI } from '../utils/nativePlatform';
 import type {
   ChatMessage,
   ClearanceRecord,
@@ -14,10 +15,158 @@ import type {
   PruningRecord,
   ServiceDropRecord,
   SurveyPoint,
+  SurveyorProfile,
   TechnicalSectionRecord,
   TransmissionCrossingRecord,
   VectorDrawingStroke,
 } from '../types/models';
+
+export const SERVICE_STORAGE_PREFIX = 'havoc_service_';
+
+export function generateServiceId(): string {
+  try {
+    if (
+      typeof globalThis !== 'undefined' &&
+      globalThis.crypto &&
+      typeof globalThis.crypto.randomUUID === 'function'
+    ) {
+      return `svc-${globalThis.crypto.randomUUID()}`;
+    }
+  } catch {
+    // fallback below
+  }
+  return `svc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function getServiceStorageKey(serviceId: string): string {
+  return `${SERVICE_STORAGE_PREFIX}${serviceId}`;
+}
+
+export function persistIsolatedServiceSnapshot(
+  project: Project,
+  data?: Partial<IsolatedProjectData>,
+): void {
+  const serviceId = project.id;
+  if (!serviceId) return;
+
+  const lightweightSnapshot = {
+    serviceId,
+    updatedAt: Date.now(),
+    project,
+    counts: {
+      points: data?.points?.length ?? 0,
+      spans: data?.spans?.length ?? 0,
+      fences: data?.fences?.length ?? 0,
+      annotations: data?.annotations?.length ?? 0,
+      vectorDrawings: data?.vectorDrawings?.length ?? 0,
+      cemigBlocks: data?.cemigBlocks?.length ?? 0,
+      prunings: data?.prunings?.length ?? 0,
+      clearances: data?.clearances?.length ?? 0,
+      photos: data?.photos?.length ?? 0,
+    },
+  };
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(
+        getServiceStorageKey(serviceId),
+        JSON.stringify(lightweightSnapshot),
+      );
+    }
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+
+  const electronApi = getElectronAPI();
+  if (electronApi) {
+    void electronApi
+      .storageWrite({
+        relativePath: `services/${getServiceStorageKey(serviceId)}.json`,
+        content: JSON.stringify(lightweightSnapshot, null, 2),
+        isBase64: false,
+      })
+      .catch(() => {
+        // Non-blocking mirror
+      });
+  }
+}
+
+export function removeIsolatedServiceSnapshot(serviceId: string): void {
+  if (!serviceId) return;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(getServiceStorageKey(serviceId));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export interface CreateServiceProjectInput {
+  name: string;
+  serviceOrder?: string;
+  municipality: string;
+  concessionaire?: string;
+  utmZone?: number;
+  centerLat?: number;
+  centerLng?: number;
+  responsibleName?: string;
+  surveyor?: SurveyorProfile;
+}
+
+export async function createNewProject(
+  input: CreateServiceProjectInput,
+): Promise<Project> {
+  const now = new Date().toISOString();
+  const serviceId = generateServiceId();
+  const cleanResponsible = input.responsibleName?.trim() || undefined;
+  const proj: Project = {
+    id: serviceId,
+    name: input.name.trim(),
+    serviceOrder: input.serviceOrder?.trim() || undefined,
+    serviceStatus: 'em_andamento',
+    municipality: input.municipality.trim() || 'Minas Gerais',
+    concessionaire: input.concessionaire?.trim() || 'CEMIG-D',
+    utmZone: input.utmZone ?? 23,
+    utmHemisphere: 'S',
+    datum: 'SIRGAS 2000',
+    responsibleEngineer: cleanResponsible,
+    surveyor: input.surveyor
+      ? {
+          ...input.surveyor,
+          fullName: cleanResponsible || input.surveyor.fullName,
+        }
+      : cleanResponsible
+        ? {
+            fullName: cleanResponsible,
+            title: 'Topógrafo / Técnico',
+            registryNumber: '',
+            artTrtNumber: '',
+            company: '',
+            fieldTeam: '',
+            equipment: 'GNSS RTK / Havoc Mobile',
+          }
+        : undefined,
+    centerLat: input.centerLat ?? -19.9227,
+    centerLng: input.centerLng ?? -43.9451,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await db.projects.put(proj);
+  persistIsolatedServiceSnapshot(proj, {
+    points: [],
+    spans: [],
+    fences: [],
+    annotations: [],
+    vectorDrawings: [],
+    cemigBlocks: [],
+    prunings: [],
+    clearances: [],
+    photos: [],
+  });
+  return proj;
+}
 
 export interface ProjectSummary {
   project: Project;
@@ -211,7 +360,7 @@ export async function duplicateProjectWithData(
   const data = await loadIsolatedProjectData(sourceProjectId);
   const now = new Date().toISOString();
   const suffix = Date.now().toString(36);
-  const newProjectId = `proj-${Date.now()}`;
+  const newProjectId = generateServiceId();
 
   const clonedProject: Project = {
     ...src,
@@ -390,6 +539,7 @@ export async function duplicateProjectWithData(
     },
   );
 
+  persistIsolatedServiceSnapshot(clonedProject, data);
   return clonedProject;
 }
 
@@ -437,4 +587,5 @@ export async function deleteProjectCascade(projectId: string): Promise<void> {
       ]);
     },
   );
+  removeIsolatedServiceSnapshot(projectId);
 }

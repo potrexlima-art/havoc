@@ -1498,7 +1498,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                 Versão 1.0.0 • Offline-First (CEMIG-MG / SIRGAS 2000)
               </div>
               <div className="text-xs font-bold text-slate-300 pt-1">
-                Desenvolvido por Brayan Lima Silva
+                Desenvolvido por Brayan Silva e Neudson Miranda
               </div>
             </div>
           </div>

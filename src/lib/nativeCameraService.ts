@@ -1,6 +1,10 @@
 import { Capacitor } from '@capacitor/core';
 import { Camera, CameraResultType, CameraSource } from '@capacitor/camera';
 import { Directory, Filesystem } from '@capacitor/filesystem';
+import {
+  isElectronDesktop,
+  persistPhotoToDesktopStorage,
+} from '../utils/nativePlatform';
 
 /**
  * Captura foto na resolução nativa do sensor no Android via @capacitor/camera
@@ -37,6 +41,9 @@ export async function persistStampedPhotoToDevice(
   photoId: string,
   jpegDataUrl: string,
 ): Promise<string | undefined> {
+  if (isElectronDesktop()) {
+    return persistPhotoToDesktopStorage(photoId, jpegDataUrl);
+  }
   if (!Capacitor.isNativePlatform()) {
     return undefined;
   }
@@ -83,10 +90,22 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+let photoProcessingChain: Promise<unknown> = Promise.resolve();
+
+/**
+ * Executa o processamento/redimensionamento/carimbo de fotos estritamente
+ * uma por vez em fila sequencial, evitando picos de memória RAM em tablets de 4GB.
+ */
+export function enqueuePhotoProcessing<T>(task: () => Promise<T>): Promise<T> {
+  const next = photoProcessingChain.then(task, task);
+  photoProcessingChain = next.catch(() => {});
+  return next;
+}
+
 /**
  * Captura foto em resolução máxima do sensor a partir de um MediaStream WebRTC:
  * usa ImageCapture.takePhoto() quando disponível (foto cheia do sensor),
- * com fallback para o frame completo (videoWidth x videoHeight) em JPEG 0.92,
+ * com fallback para o frame completo (videoWidth x videoHeight) em JPEG 0.80,
  * limpando o canvas temporário imediatamente após o uso.
  */
 export async function captureHighResFromStream(
@@ -113,15 +132,17 @@ export async function captureHighResFromStream(
   }
 
   const canvas = document.createElement('canvas');
+  let ctx: CanvasRenderingContext2D | null = null;
   try {
-    canvas.width = video.videoWidth || 1920;
-    canvas.height = video.videoHeight || 1080;
-    const ctx = canvas.getContext('2d');
+    canvas.width = video.videoWidth || 1600;
+    canvas.height = video.videoHeight || 1200;
+    ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Contexto Canvas 2D indisponível.');
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.92);
+    return canvas.toDataURL('image/jpeg', 0.80);
   } finally {
     canvas.width = 0;
     canvas.height = 0;
+    ctx = null;
   }
 }

@@ -2,6 +2,29 @@ import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { sanitizeFilename, triggerBlobDownload } from './downloadHelper';
+import {
+  isElectronDesktop,
+  saveFileNativeDesktop,
+} from '../../utils/nativePlatform';
+
+function buildExtensionFilters(filename: string) {
+  const ext = filename.split('.').pop()?.toLowerCase() ?? '';
+  const map: Record<string, string> = {
+    dxf: 'Desenho AutoCAD (.dxf)',
+    pdf: 'Documento PDF (.pdf)',
+    zip: 'Pacote ZIP (.zip)',
+    havoc: 'Projeto Havoc (.havoc)',
+    kml: 'Google Earth KML (.kml)',
+    kmz: 'Google Earth KMZ (.kmz)',
+    docx: 'Documento Word (.docx)',
+    xlsx: 'Planilha Excel (.xlsx)',
+    png: 'Imagem PNG (.png)',
+  };
+  if (ext && map[ext]) {
+    return [{ name: map[ext], extensions: [ext] }];
+  }
+  return undefined;
+}
 
 export function buildServiceExportFilename(
   projectName: string,
@@ -30,7 +53,7 @@ function blobToBase64(blob: Blob): Promise<string> {
 }
 
 export interface NativeExportResult {
-  mode: 'NATIVE_SHARE' | 'WEB_DOWNLOAD';
+  mode: 'NATIVE_SHARE' | 'ELECTRON_DIALOG' | 'WEB_DOWNLOAD';
   filename: string;
   uri?: string;
   savedPath?: string;
@@ -43,6 +66,26 @@ export async function exportFileNativeOrWeb(opts: {
   dialogTitle?: string;
 }): Promise<NativeExportResult> {
   const { filename, blob, dialogTitle } = opts;
+
+  if (isElectronDesktop()) {
+    const base64Data = await blobToBase64(blob);
+    const res = await saveFileNativeDesktop({
+      filename,
+      content: base64Data,
+      isBase64: true,
+      dialogTitle: dialogTitle ?? `Salvar ${filename}`,
+      filters: buildExtensionFilters(filename),
+      revealInFolder: true,
+    });
+    if (res.canceled) {
+      throw new Error('Salvamento cancelado pelo usuário.');
+    }
+    return {
+      mode: 'ELECTRON_DIALOG',
+      filename,
+      savedPath: res.filePath ?? filename,
+    };
+  }
 
   if (Capacitor.isNativePlatform()) {
     const base64Data = await blobToBase64(blob);
@@ -66,13 +109,15 @@ export async function exportFileNativeOrWeb(opts: {
       data: base64Data,
       directory: Directory.Cache,
     });
+    const uriRes = await Filesystem.getUri({
+      path: filename,
+      directory: Directory.Cache,
+    }).catch(() => ({ uri: writeRes.uri }));
 
     try {
       await Share.share({
         title: filename,
-        text: `Arquivo técnico exportado pelo Havoc: ${filename}`,
-        url: writeRes.uri,
-        files: [writeRes.uri],
+        files: [uriRes.uri],
         dialogTitle: dialogTitle ?? `Compartilhar / Salvar ${filename}`,
       });
     } catch {
@@ -82,7 +127,7 @@ export async function exportFileNativeOrWeb(opts: {
     return {
       mode: 'NATIVE_SHARE',
       filename,
-      uri: savedUri ?? writeRes.uri,
+      uri: savedUri ?? uriRes.uri,
       savedPath,
     };
   }
@@ -101,6 +146,25 @@ export async function exportTextFileNativeOrWeb(
   mimeType = 'text/plain;charset=utf-8',
   dialogTitle?: string,
 ): Promise<NativeExportResult> {
+  if (isElectronDesktop()) {
+    const res = await saveFileNativeDesktop({
+      filename,
+      content,
+      isBase64: false,
+      dialogTitle: dialogTitle ?? `Salvar ${filename}`,
+      filters: buildExtensionFilters(filename),
+      revealInFolder: true,
+    });
+    if (res.canceled) {
+      throw new Error('Salvamento cancelado pelo usuário.');
+    }
+    return {
+      mode: 'ELECTRON_DIALOG',
+      filename,
+      savedPath: res.filePath ?? filename,
+    };
+  }
+
   if (Capacitor.isNativePlatform()) {
     let savedPath = `Cache/${filename}`;
     let savedUri: string | undefined;
@@ -124,13 +188,15 @@ export async function exportTextFileNativeOrWeb(
       directory: Directory.Cache,
       encoding: Encoding.UTF8,
     });
+    const uriRes = await Filesystem.getUri({
+      path: filename,
+      directory: Directory.Cache,
+    }).catch(() => ({ uri: cacheRes.uri }));
 
     try {
       await Share.share({
         title: filename,
-        text: `Arquivo técnico exportado pelo Havoc: ${filename}`,
-        url: cacheRes.uri,
-        files: [cacheRes.uri],
+        files: [uriRes.uri],
         dialogTitle: dialogTitle ?? `Salvar / Compartilhar ${filename}`,
       });
     } catch {
@@ -140,7 +206,7 @@ export async function exportTextFileNativeOrWeb(
     return {
       mode: 'NATIVE_SHARE',
       filename,
-      uri: savedUri ?? cacheRes.uri,
+      uri: savedUri ?? uriRes.uri,
       savedPath,
     };
   }

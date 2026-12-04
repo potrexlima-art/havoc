@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Download,
   QrCode,
+  Radio,
   RefreshCw,
   Upload,
   Wifi,
@@ -11,22 +12,36 @@ import {
 import type { Project } from '../types/models';
 import { generateQrMatrix } from '../lib/qrSvg';
 import {
-  generateRoomCode,
   parseSyncQrPayload,
-  startLocalSyncHost,
-  stopLocalSyncHost,
-  subscribeHostIncomingSync,
-  syncClientWithHost,
-  updateLocalSyncHostPackage,
   type LocalSyncHostSession,
 } from '../lib/localWifiSync';
 import { mergeHavocPackage, parseHavocPackageText } from '../lib/havocPackage';
+
+export interface ActiveClientConnection {
+  hostUrl: string;
+  roomCode: string;
+  hostSessionId: string;
+  connectedAt: string;
+}
 
 interface LocalSyncModalProps {
   isOpen: boolean;
   project: Project;
   sunlightMode: boolean;
+  syncRole: 'NONE' | 'HOST' | 'CLIENT';
+  hostSession: LocalSyncHostSession | null;
+  hostSessionId: string;
+  syncRevision: number;
+  clientConnection: ActiveClientConnection | null;
+  statusMessage?: string;
   onClose: () => void;
+  onStartHostSession: () => Promise<LocalSyncHostSession>;
+  onStopHostSession: () => Promise<void>;
+  onConnectClient: (
+    hostUrl: string,
+    roomCode: string,
+  ) => Promise<{ summary: string }>;
+  onDisconnectClient: () => void;
   onExportHavocPackage: () => Promise<void>;
   onMergedProjectData: (summaryMsg: string) => Promise<void>;
 }
@@ -35,17 +50,31 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({
   isOpen,
   project,
   sunlightMode,
+  syncRole,
+  hostSession,
+  hostSessionId,
+  syncRevision,
+  clientConnection,
+  statusMessage = '',
   onClose,
+  onStartHostSession,
+  onStopHostSession,
+  onConnectClient,
+  onDisconnectClient,
   onExportHavocPackage,
   onMergedProjectData,
 }) => {
-  const [role, setRole] = useState<'HOST' | 'CLIENT'>('HOST');
-  const [hostSession, setHostSession] = useState<LocalSyncHostSession | null>(null);
-  const [clientUrl, setClientUrl] = useState('192.168.43.1:8765');
-  const [clientCode, setClientCode] = useState('');
-  const [autoSync, setAutoSync] = useState(false);
+  const [selectedTab, setSelectedTab] = useState<'HOST' | 'CLIENT'>(
+    syncRole === 'CLIENT' ? 'CLIENT' : 'HOST',
+  );
+  const [clientUrl, setClientUrl] = useState(
+    clientConnection?.hostUrl ?? '192.168.43.1:8765',
+  );
+  const [clientCode, setClientCode] = useState(
+    clientConnection?.roomCode ?? '',
+  );
   const [busy, setBusy] = useState(false);
-  const [statusMsg, setStatusMsg] = useState('');
+  const [localStatusMsg, setLocalStatusMsg] = useState('');
   const [qrInputText, setQrInputText] = useState('');
   const mergeFileRef = useRef<HTMLInputElement | null>(null);
 
@@ -54,67 +83,20 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({
     [hostSession],
   );
 
-  // Subscribe to incoming pushes while Host is active
-  useEffect(() => {
-    if (!hostSession) return;
-    let subHandle: { remove: () => Promise<void> } | null = null;
-    const subPromise = subscribeHostIncomingSync(async (json) => {
-      try {
-        const pkg = parseHavocPackageText(json);
-        const res = await mergeHavocPackage(project.id, pkg);
-        await updateLocalSyncHostPackage(hostSession, project.id);
-        await onMergedProjectData(
-          `Sync Wi-Fi: +${res.addedPoints} pontos, ${res.updatedPoints} atualizados, +${res.addedPhotos} fotos`,
-        );
-        setStatusMsg(
-          `Recebido do Cliente: +${res.addedPoints} pts, ${res.updatedPoints} atualiz., +${res.addedPhotos} fotos.`,
-        );
-      } catch {
-        // ignore malformed payload
-      }
-    });
-    if (subPromise) {
-      void subPromise.then((h) => {
-        subHandle = h;
-      });
-    }
-
-    const interval = setInterval(() => {
-      void updateLocalSyncHostPackage(hostSession, project.id);
-    }, 4000);
-
-    return () => {
-      clearInterval(interval);
-      void subHandle?.remove();
-    };
-  }, [hostSession, project.id, onMergedProjectData]);
-
-  // Client auto-sync polling
-  useEffect(() => {
-    if (role !== 'CLIENT' || !autoSync || !clientUrl.trim() || !clientCode.trim()) {
-      return;
-    }
-    const timer = setInterval(() => {
-      void handleClientSync(true);
-    }, 5000);
-    return () => clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [role, autoSync, clientUrl, clientCode, project.id]);
-
   if (!isOpen) return null;
+
+  const effectiveStatus = localStatusMsg || statusMessage;
 
   const handleStartHost = async () => {
     setBusy(true);
-    setStatusMsg('');
+    setLocalStatusMsg('');
     try {
-      const code = generateRoomCode();
-      const session = await startLocalSyncHost(project.id, code, 8765);
-      setHostSession(session);
-      setStatusMsg(
-        `Host ativo em ${session.ip}:${session.port} • Código ${session.roomCode}`,
+      const session = await onStartHostSession();
+      setLocalStatusMsg(
+        `Host ativo em ${session.ip}:${session.port} • Código ${session.roomCode} • Tempo real 300ms habilitado`,
       );
     } catch (err) {
-      setStatusMsg(
+      setLocalStatusMsg(
         `Erro ao iniciar Host: ${err instanceof Error ? err.message : 'desconhecido'}`,
       );
     } finally {
@@ -123,26 +105,27 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({
   };
 
   const handleStopHost = async () => {
-    await stopLocalSyncHost(hostSession);
-    setHostSession(null);
-    setStatusMsg('Servidor Wi-Fi local encerrado.');
+    setBusy(true);
+    try {
+      await onStopHostSession();
+      setLocalStatusMsg('Servidor Wi-Fi local encerrado.');
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const handleClientSync = async (silent = false) => {
-    if (!silent) setBusy(true);
+  const handleClientSync = async () => {
+    setBusy(true);
+    setLocalStatusMsg('');
     try {
-      const res = await syncClientWithHost(clientUrl, clientCode, project.id);
-      const summary = `Sincronizado com Host! +${res.addedPoints} pontos, ${res.updatedPoints} atualizados, +${res.addedPhotos} fotos.`;
-      setStatusMsg(summary);
-      await onMergedProjectData(summary);
+      const res = await onConnectClient(clientUrl, clientCode);
+      setLocalStatusMsg(res.summary);
     } catch (err) {
-      if (!silent) {
-        setStatusMsg(
-          `Erro na sincronização: ${err instanceof Error ? err.message : 'verifique IP/Hotspot'}`,
-        );
-      }
+      setLocalStatusMsg(
+        `Erro na sincronização: ${err instanceof Error ? err.message : 'verifique IP/Hotspot'}`,
+      );
     } finally {
-      if (!silent) setBusy(false);
+      setBusy(false);
     }
   };
 
@@ -152,7 +135,7 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({
     if (parsed) {
       setClientUrl(parsed.baseUrl);
       setClientCode(parsed.roomCode);
-      setStatusMsg('QR Code lido! Clique em "Conectar e Sincronizar".');
+      setLocalStatusMsg('QR Code lido! Clique em "Conectar e Sincronizar".');
     }
   };
 
@@ -160,16 +143,22 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (syncRole === 'CLIENT') {
+      setLocalStatusMsg(
+        'Controlado pelo Host da sessão. Desconecte antes de mesclar pacote offline.',
+      );
+      return;
+    }
     setBusy(true);
     try {
       const text = await file.text();
       const pkg = parseHavocPackageText(text);
       const res = await mergeHavocPackage(project.id, pkg);
       const summary = `Mesclagem offline concluída: +${res.addedPoints} pontos novos, ${res.updatedPoints} atualizados, +${res.addedPhotos} fotos.`;
-      setStatusMsg(summary);
+      setLocalStatusMsg(summary);
       await onMergedProjectData(summary);
     } catch (err) {
-      setStatusMsg(
+      setLocalStatusMsg(
         `Erro ao mesclar .havoc: ${err instanceof Error ? err.message : 'arquivo inválido'}`,
       );
     } finally {
@@ -192,7 +181,7 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({
         <div className="flex items-center justify-between border-b border-slate-700/60 pb-2">
           <h3 className="font-black text-sm text-sky-400 flex items-center gap-1.5">
             <Wifi className="w-4 h-4" />
-            Sincronizar via Wi-Fi Local (Hotspot)
+            Sincronizar via Wi-Fi Local (Hotspot • Tempo Real)
           </h3>
           <button
             type="button"
@@ -203,32 +192,68 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({
           </button>
         </div>
 
+        {/* Live Session Envelope Diagnostics */}
+        <div className="rounded-xl border border-slate-700/80 bg-slate-950/60 p-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="space-y-0.5">
+            <div className="font-bold flex items-center gap-1.5">
+              <Radio
+                className={`w-3.5 h-3.5 ${
+                  syncRole !== 'NONE'
+                    ? 'text-emerald-400 animate-pulse'
+                    : 'text-slate-500'
+                }`}
+              />
+              <span>
+                Papel:{' '}
+                <b className="text-amber-300">
+                  {syncRole === 'HOST'
+                    ? 'HOST (Autoridade do Serviço)'
+                    : syncRole === 'CLIENT'
+                      ? 'CLIENTE (Controlado pelo Host)'
+                      : 'Desconectado'}
+                </b>
+              </span>
+            </div>
+            <div className="font-mono text-[10px] opacity-80">
+              serviceId: {project.id} • rev {syncRevision}
+              {hostSessionId ? ` • sessão ${hostSessionId.slice(0, 12)}` : ''}
+            </div>
+          </div>
+          {syncRole !== 'NONE' && (
+            <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-[10px]">
+              Delta ~250ms ativo
+            </span>
+          )}
+        </div>
+
         <p className="text-[11px] opacity-80">
-          Trabalhe em equipe com 2 aparelhos na mesma rede Wi-Fi ou Hotspot (sem precisar de internet): um aparelho coleta pontos/fotos e o outro desenha o Croqui em tempo real.
+          O Host comanda qual serviço está aberto ({project.name}). Ao criar ou abrir outro serviço no Host, o 2º aparelho troca automaticamente para o mesmo serviço sem misturar pontos. A sessão continua ativa em segundo plano ao fechar esta janela.
         </p>
 
         <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-950/60 p-1 border border-slate-800">
           <button
             type="button"
-            onClick={() => setRole('HOST')}
-            className={`py-1.5 rounded-lg font-black ${
-              role === 'HOST' ? 'bg-sky-500 text-slate-950' : 'opacity-75'
+            disabled={syncRole === 'CLIENT'}
+            onClick={() => setSelectedTab('HOST')}
+            className={`py-1.5 rounded-lg font-black disabled:opacity-40 ${
+              selectedTab === 'HOST' ? 'bg-sky-500 text-slate-950' : 'opacity-75'
             }`}
           >
             Modo Host (Principal)
           </button>
           <button
             type="button"
-            onClick={() => setRole('CLIENT')}
-            className={`py-1.5 rounded-lg font-black ${
-              role === 'CLIENT' ? 'bg-sky-500 text-slate-950' : 'opacity-75'
+            disabled={syncRole === 'HOST'}
+            onClick={() => setSelectedTab('CLIENT')}
+            className={`py-1.5 rounded-lg font-black disabled:opacity-40 ${
+              selectedTab === 'CLIENT' ? 'bg-sky-500 text-slate-950' : 'opacity-75'
             }`}
           >
             Modo Cliente (2º Aparelho)
           </button>
         </div>
 
-        {role === 'HOST' ? (
+        {selectedTab === 'HOST' ? (
           <div className="space-y-3 rounded-xl border border-slate-700/70 p-3 bg-slate-950/40">
             {!hostSession ? (
               <button
@@ -237,7 +262,7 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({
                 onClick={() => void handleStartHost()}
                 className="w-full py-2.5 rounded-xl bg-sky-500 text-slate-950 font-black"
               >
-                Iniciar Servidor Wi-Fi Local
+                Iniciar Servidor Wi-Fi Local (Host)
               </button>
             ) : (
               <div className="space-y-2.5">
@@ -296,6 +321,7 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({
 
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={() => void handleStopHost()}
                   className="w-full py-2 rounded-xl border border-rose-500/50 text-rose-300 font-bold"
                 >
@@ -342,25 +368,35 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({
               />
             </div>
 
-            <label className="flex items-center gap-2 text-[11px] font-semibold cursor-pointer">
-              <input
-                type="checkbox"
-                checked={autoSync}
-                onChange={(e) => setAutoSync(e.target.checked)}
-                className="accent-sky-400"
-              />
-              Sincronização contínua automática (a cada 5s)
-            </label>
+            <div className="text-[11px] font-semibold text-emerald-300">
+              Ao conectar, pontos, vãos e croqui são sincronizados automaticamente em tempo real (~300ms), seguindo sempre o serviço ativo do Host.
+            </div>
 
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleClientSync(false)}
-              className="w-full py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-black flex items-center justify-center gap-1.5 disabled:opacity-50"
-            >
-              <RefreshCw className={`w-4 h-4 ${busy ? 'animate-spin' : ''}`} />
-              Conectar e Sincronizar Agora
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleClientSync()}
+                className="flex-1 py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-black flex items-center justify-center gap-1.5 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 ${busy ? 'animate-spin' : ''}`} />
+                {clientConnection
+                  ? 'Ressincronizar com Host'
+                  : 'Conectar ao Host (Tempo Real)'}
+              </button>
+              {clientConnection && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDisconnectClient();
+                    setLocalStatusMsg('Cliente desconectado da sessão.');
+                  }}
+                  className="px-3 py-2.5 rounded-xl border border-rose-500/50 text-rose-300 font-bold"
+                >
+                  Desconectar
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -370,7 +406,7 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({
             Fallback 100% Offline (Quick Share / Bluetooth — Pacote .havoc)
           </div>
           <p className="text-[11px] opacity-80">
-            Exporte e mescle pacotes de serviço entre aparelhos sem duplicar pontos já existentes (mesclagem automática por pointId e updatedAt).
+            Exporte e mescle pacotes de serviço entre aparelhos sem duplicar pontos já existentes.
           </p>
           <div className="flex flex-wrap gap-2">
             <button
@@ -383,9 +419,9 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({
             </button>
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || syncRole === 'CLIENT'}
               onClick={() => mergeFileRef.current?.click()}
-              className="flex-1 py-2 px-3 rounded-xl border border-emerald-500/60 bg-emerald-500/15 text-emerald-300 font-black flex items-center justify-center gap-1.5"
+              className="flex-1 py-2 px-3 rounded-xl border border-emerald-500/60 bg-emerald-500/15 text-emerald-300 font-black flex items-center justify-center gap-1.5 disabled:opacity-40"
             >
               <Upload className="w-3.5 h-3.5" />
               Mesclar Pacote Recebido
@@ -400,9 +436,9 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({
           </div>
         </div>
 
-        {statusMsg && (
+        {effectiveStatus && (
           <div className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-[11px] font-semibold text-sky-200">
-            {statusMsg}
+            {effectiveStatus}
           </div>
         )}
       </div>

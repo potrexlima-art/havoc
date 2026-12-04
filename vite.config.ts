@@ -18,6 +18,10 @@ function getLocalLanIpv4(): string {
 
 function havocLocalSyncPlugin(): Plugin {
   const rooms = new Map<string, string>();
+  const roomPhotos = new Map<string, Map<string, string>>();
+  const roomSignals = new Map<string, Array<{ type: string; pointId: string; photoId: string }>>();
+  const roomDeltas = new Map<string, Array<{ seq: number; [k: string]: unknown }>>();
+  const roomDeltaSeq = new Map<string, number>();
   const registerMiddleware = (
     middlewares: {
       use: (
@@ -74,6 +78,115 @@ function havocLocalSyncPlugin(): Plugin {
         return;
       }
 
+      if (urlObj.pathname === '/delta') {
+        if (req.method === 'POST') {
+          const chunks: Buffer[] = [];
+          req.on('data', (c) => {
+            if (c) chunks.push(c);
+          });
+          req.on('end', () => {
+            try {
+              const body = Buffer.concat(chunks).toString('utf8');
+              const parsed = JSON.parse(body) as Record<string, unknown>;
+              const nextSeq = (roomDeltaSeq.get(code) ?? 0) + 1;
+              roomDeltaSeq.set(code, nextSeq);
+              const entry = { ...parsed, seq: nextSeq };
+              const list = roomDeltas.get(code) ?? [];
+              list.push(entry);
+              roomDeltas.set(code, list.length > 500 ? list.slice(-500) : list);
+              res.statusCode = 200;
+              res.end(JSON.stringify({ ok: true, seq: nextSeq }));
+            } catch {
+              res.statusCode = 400;
+              res.end(JSON.stringify({ error: 'Delta JSON inválido' }));
+            }
+          });
+          return;
+        }
+        if (req.method === 'GET') {
+          const since = Number(urlObj.searchParams.get('since') || '0');
+          const list = roomDeltas.get(code) ?? [];
+          const pending = list.filter((d) => Number(d.seq || 0) > since);
+          res.statusCode = 200;
+          res.end(
+            JSON.stringify({
+              latestSeq: roomDeltaSeq.get(code) ?? 0,
+              deltas: pending,
+            }),
+          );
+          return;
+        }
+      }
+
+      if (urlObj.pathname === '/photo-signal' && req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        req.on('data', (c) => {
+          if (c) chunks.push(c);
+        });
+        req.on('end', () => {
+          try {
+            const body = Buffer.concat(chunks).toString('utf8');
+            const sig = JSON.parse(body) as { type: string; pointId: string; photoId: string };
+            if (code && sig?.photoId) {
+              const list = roomSignals.get(code) ?? [];
+              if (!list.some((s) => s.photoId === sig.photoId)) {
+                list.push(sig);
+                roomSignals.set(code, list);
+              }
+            }
+          } catch {
+            // ignore malformed signal
+          }
+          res.statusCode = 200;
+          res.end(JSON.stringify({ ok: true }));
+        });
+        return;
+      }
+
+      if (urlObj.pathname === '/photo-signal' && req.method === 'GET') {
+        res.statusCode = 200;
+        res.end(JSON.stringify({ signals: roomSignals.get(code) ?? [] }));
+        return;
+      }
+
+      if (urlObj.pathname === '/photo') {
+        const photoId = urlObj.searchParams.get('photoId') || '';
+        if (!photoId) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: 'photoId ausente' }));
+          return;
+        }
+        if (req.method === 'POST') {
+          const chunks: Buffer[] = [];
+          req.on('data', (c) => {
+            if (c) chunks.push(c);
+          });
+          req.on('end', () => {
+            const body = Buffer.concat(chunks).toString('utf8');
+            if (code && body) {
+              const map = roomPhotos.get(code) ?? new Map<string, string>();
+              map.set(photoId, body);
+              roomPhotos.set(code, map);
+            }
+            res.statusCode = 200;
+            res.end(JSON.stringify({ ok: true }));
+          });
+          return;
+        }
+        if (req.method === 'GET') {
+          const map = roomPhotos.get(code);
+          const photoJson = map?.get(photoId);
+          if (photoJson) {
+            res.statusCode = 200;
+            res.end(photoJson);
+          } else {
+            res.statusCode = 404;
+            res.end(JSON.stringify({ error: 'Foto não encontrada' }));
+          }
+          return;
+        }
+      }
+
       res.statusCode = 404;
       res.end(JSON.stringify({ error: 'Not found' }));
     });
@@ -91,6 +204,7 @@ function havocLocalSyncPlugin(): Plugin {
 }
 
 export default defineConfig({
+  base: './',
   plugins: [
     react(),
     tailwindcss(),

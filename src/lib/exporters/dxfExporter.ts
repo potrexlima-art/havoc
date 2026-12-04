@@ -7,6 +7,7 @@ import {
   type SwitchType,
 } from '../../types/models';
 import {
+  formatSpanCroquiLabel,
   formatSpanFullCableSummary,
   resolveSpanCables,
 } from '../spanCables';
@@ -14,13 +15,13 @@ import { computeClearanceFootprintUtm } from '../clearanceTemplates';
 import { findCemigBlockDefinition } from '../cemigBlocksCatalog';
 import { latLngToUtm } from '../coords';
 import {
+  formatCemigTransformerLabel,
   formatPoleCurbClearanceTag,
   formatPoleNumberBalloon,
-  formatRemoEffortTag,
   formatRemoLuminaireTag,
   formatRemoPoleSpec,
   formatRemoSwitchTag,
-  formatRemoTransformerTag,
+  isDeadEndStructure,
   resolveRemovalAnnotation,
 } from '../remoCemigFormatting';
 import { planRealScaleSheets } from '../sheetPagination';
@@ -112,6 +113,12 @@ function resolvePointGuyWireType(
 }
 
 function resolveSpanDxfLayer(span: NetworkSpan): string {
+  if (span.spanStyle === 'MT_PROJ') return 'REDE_MT_PROJ';
+  if (span.spanStyle === 'MT_EXIST') return 'REDE_MT_EXIST';
+  if (span.spanStyle === 'BT_MUX') return 'REDE_BT_EXIST';
+  if (span.spanStyle === 'REDE_IP') return 'REDE_IP';
+  if (span.spanStyle === 'ESTAI') return 'REDE_ESTAI';
+  if (span.spanStyle === 'MT_RETIRAR') return 'REDE_RETIRAR';
   if (span.status === 'IMPLANTAR') return 'REDE_PROJETADA';
   if (span.status === 'RETIRAR') return 'REDE_RETIRAR';
   if (span.networkType === 'BT') return 'REDE_BT_EXISTENTE';
@@ -666,18 +673,6 @@ function dxfEquipmentBlocks(): string {
     ].join('\n'),
   );
 
-  // 22. Seta de Esforço Resultante (daN)
-  blocks.push(
-    [
-      ...dxfBlockHeader('EFFORT_ARROW'),
-      ...dxfLineEntity(0, 0, 2.4, 0),
-      ...dxfLineEntity(1.75, 0.42, 2.4, 0),
-      ...dxfLineEntity(1.75, -0.42, 2.4, 0),
-      '0',
-      'ENDBLK',
-    ].join('\n'),
-  );
-
   return blocks.join('\n');
 }
 
@@ -901,27 +896,38 @@ export function generateDxfString(bundle: ExportBundle): string {
     '2',
     'LAYER',
     '70',
-    '25',
+    '35',
     dxfLayerDef('CEMIG_IMPLANTAR', 1), // Vermelho
     dxfLayerDef('CEMIG_EXISTENTE', 5), // Azul
     dxfLayerDef('CEMIG_RETIRAR', 3), // Verde
     dxfLayerDef('CEMIG_DESLOCAR', 30), // Laranja
     dxfLayerDef('REDE_PROJETADA', 1), // Vermelho
+    dxfLayerDef('REDE_MT_PROJ', 1), // Vermelho (MT Projetada)
     dxfLayerDef('REDE_MT_EXISTENTE', 5), // Azul
+    dxfLayerDef('REDE_MT_EXIST', 5), // Azul (MT Existente)
     dxfLayerDef('REDE_BT_EXISTENTE', 5), // Azul
+    dxfLayerDef('REDE_BT_EXIST', 5), // Azul (BT Multiplexada)
+    dxfLayerDef('REDE_IP', 2), // Amarelo (Rede IP)
+    dxfLayerDef('REDE_ESTAI', 6), // Magenta (Estai / Âncora)
     dxfLayerDef('REDE_RETIRAR', 3), // Verde
     dxfLayerDef('CERCAS', 5), // Cercas FAF / FAL
     dxfLayerDef('ESTAIS', 5), // Estais Âncora / Subsolo
-    dxfLayerDef('TRANSFORMADORES', 5), // Transformadores + Para-raios
-    dxfLayerDef('CHAVES', 5), // Chaves Faca / Fusível / Câmara / Religador / Secc BT
+    dxfLayerDef('TRANSFORMADORES', 5), // Transformadores + Para-raios ND-3.1
+    dxfLayerDef('EQUIPAMENTOS_TRAFO', 5), // Conjunto axial Trafo triângulo + PR/Terra ND-3.1
+    dxfLayerDef('ESTRUTURAS_ENCABECAMENTO', 5), // Setas de encabeçamento na borda do poste
+    dxfLayerDef('CHAVES', 5), // Chaves Faca / Fusível na rede / Religador / Secc BT
     dxfLayerDef('CEMIG_PROTECAO', 6), // Para-raios MT/BT e Aterramento
     dxfLayerDef('CEMIG_BLOCOS', 7), // Blocos Técnicos CEMIG inseridos manualmente e Medição BIT
     dxfLayerDef('CEMIG_IP', 2), // Iluminação Pública (Luminárias LED/VS)
     dxfLayerDef('VIAS_MEIO_FIO', 7), // Traçados de Ruas / Meio-Fio desenhados sobre satélite
     dxfLayerDef('EDIFICACAO_LOTE', 8), // Edificações / Lotes desenhados
+    dxfLayerDef('EDIFICACOES', 8), // Edificações com hachura CAD
     dxfLayerDef('DIVISAS_DESENHO', 4), // Cercas / Divisas vetorizadas
+    dxfLayerDef('DIVISAS_LOTES', 4), // Muros / Divisas de lotes
     dxfLayerDef('CEMIG_TEXTOS', 7), // Branco/Preto
+    dxfLayerDef('TEXTOS_NOTAS', 7), // Textos livres / Notas técnicas do croqui
     dxfLayerDef('CEMIG_COTAS', 2), // Amarelo
+    dxfLayerDef('DETALHE_1_200', 1), // Quadro Detalhe Afastamento 1:200 (Vermelho)
     dxfLayerDef('CEMIG_PODAS', 3), // Verde
     dxfLayerDef('PODAS_ARBORIZACAO', 3), // Verde
     dxfLayerDef('AFASTAMENTO_EDIFICACAO', 6), // Magenta (ou Vermelho por entidade se inseguro)
@@ -977,12 +983,12 @@ export function generateDxfString(bundle: ExportBundle): string {
       '1.0',
       '1',
       cleanDxfText(
-        `SERVICO: ${bundle.project.name} | RESP. TECNICO: ${respName || '-'} | CREA/CFT: ${respCre || '-'} | EQUIP: ${surv?.equipment || '-'}`,
+        `SERVICO: ${bundle.project.name} | RESP. TECNICO: ${respName || '-'} | CREA/CFT: ${respCre || '-'} | EQUIP: ${surv?.equipment || '-'} | Havoc (Brayan Silva & Neudson Miranda)`,
       ),
     );
   }
 
-  // Insert poles as BLOCK INSERT + ATTRIBs + Remo/CEMIG composite tags
+  // Insert poles as BLOCK INSERT + ATTRIBs + CEMIG ND-3.1 composite tags
   for (const pt of points) {
     const ptStatus = safeStatus(pt.status);
     const ptCoords = safeCoordsByPointId.get(pt.id)!;
@@ -994,7 +1000,7 @@ export function generateDxfString(bundle: ExportBundle): string {
     const structStr = [pt.structureMt, pt.structureBt].filter(Boolean).join('/') || '-';
     const remoPoleSpec = formatRemoPoleSpec(pt);
     const remoLum = formatRemoLuminaireTag(pt);
-    const remoTrafo = formatRemoTransformerTag(pt);
+    const remoTrafo = formatCemigTransformerLabel(pt);
     const descStr = cleanDxfText(
       `${remoPoleSpec} ${remoLum ?? ''} ${remoTrafo ? `Trafo ${remoTrafo}` : ''}`.trim(),
     );
@@ -1288,89 +1294,182 @@ export function generateDxfString(bundle: ExportBundle): string {
       );
     }
 
-    const effTag = formatRemoEffortTag(pt.resultantEffortDaN);
-    if (effTag) {
-      const effAz = safeNum(pt.resultantEffortAzimuthDeg, safeNum(pt.guyWireAzimuthDeg, 35)) + rot;
-      pushPoleAttach('ESTAIS', 'EFFORT_ARROW', 0, 0, effAz);
-      const [ex, ey] = rotateOffset(2.7 * scl, 0, effAz);
-      out.push(
-        '0',
-        'TEXT',
-        '8',
-        'ESTAIS',
-        '62',
-        String(aci),
-        '10',
-        (ptCoords.easting + ex).toFixed(3),
-        '20',
-        (ptCoords.northing + ey).toFixed(3),
-        '30',
-        z,
-        '40',
-        '0.7',
-        '1',
-        cleanDxfText(effTag),
-      );
+    // Connected span unit angles in DXF UTM frame (Easting=+X, Northing=+Y)
+    const connectedSpansForPt = bundle.spans.filter(
+      (s) => s.fromPointId === pt.id || s.toPointId === pt.id,
+    );
+    const spanAnglesDxf: Array<{ spanId: string; deg: number }> = [];
+    for (const sp of connectedSpansForPt) {
+      const otherId = sp.fromPointId === pt.id ? sp.toPointId : sp.fromPointId;
+      const otherCoords = safeCoordsByPointId.get(otherId);
+      if (!otherCoords) continue;
+      const deg =
+        (Math.atan2(
+          otherCoords.northing - ptCoords.northing,
+          otherCoords.easting - ptCoords.easting,
+        ) *
+          180) /
+        Math.PI;
+      spanAnglesDxf.push({ spanId: sp.id, deg });
+    }
+    const primarySpanDeg = spanAnglesDxf[0]?.deg ?? 0;
+
+    // 1. Setas curtas de encabeçamento encostadas na borda do poste (SEM texto daN)
+    if (isDeadEndStructure(pt)) {
+      const deadEndAngles =
+        spanAnglesDxf.length > 0 ? spanAnglesDxf.map((s) => s.deg) : [0, 180];
+      for (const ang of deadEndAngles) {
+        const [a0x, a0y] = rotateOffset(0.8 * scl, 0, ang);
+        const [a1x, a1y] = rotateOffset(1.85 * scl, 0, ang);
+        const [h1x, h1y] = rotateOffset(1.38 * scl, 0.36 * scl, ang);
+        const [h2x, h2y] = rotateOffset(1.38 * scl, -0.36 * scl, ang);
+        out.push(
+          '0', 'LINE', '8', 'ESTRUTURAS_ENCABECAMENTO', '62', String(aci),
+          '10', (ptCoords.easting + a0x).toFixed(3), '20', (ptCoords.northing + a0y).toFixed(3), '30', z,
+          '11', (ptCoords.easting + a1x).toFixed(3), '21', (ptCoords.northing + a1y).toFixed(3), '31', z,
+          '0', 'LINE', '8', 'ESTRUTURAS_ENCABECAMENTO', '62', String(aci),
+          '10', (ptCoords.easting + h1x).toFixed(3), '20', (ptCoords.northing + h1y).toFixed(3), '30', z,
+          '11', (ptCoords.easting + a1x).toFixed(3), '21', (ptCoords.northing + a1y).toFixed(3), '31', z,
+          '0', 'LINE', '8', 'ESTRUTURAS_ENCABECAMENTO', '62', String(aci),
+          '10', (ptCoords.easting + h2x).toFixed(3), '20', (ptCoords.northing + h2y).toFixed(3), '30', z,
+          '11', (ptCoords.easting + a1x).toFixed(3), '21', (ptCoords.northing + a1y).toFixed(3), '31', z,
+        );
+      }
     }
 
-    if (pt.transformerKva) {
-      const [lx, ly] = rotateOffset(-1.4 * scl, -2.3 * scl, rot);
-      const phStr =
-        pt.transformerPhase === 'MONOFASICO'
-          ? '1F '
-          : pt.transformerPhase === 'TRIFASICO'
-            ? '3F '
-            : '';
-      const catStr =
-        pt.transformerCategory === 'EXCLUSIVO'
-          ? ' EXCL'
-          : pt.transformerCategory === 'CHAVE_DESLOCADA'
-            ? ' CH.DESL'
-            : '';
-      const trafoLabel = pt.transformerCode
-        ? pt.transformerCode
-        : `${phStr}${pt.transformerKva} kVA${catStr}${pt.hasSurgeArrester !== false ? ' + PR' : ''}`;
-      pushPoleAttach('TRANSFORMADORES', 'TRAFO_CEMIG', -1.4, -1.1, rot);
+    // 2. Conjunto Axial CEMIG ND-3.1: Haste reta L=10m + Triângulo ponta-para-dentro + Ramo PR/Terra a 40% (SEM chave na haste)
+    const hasAxialTrafoGroup = Boolean(
+      pt.transformerKva || pt.transformerCode || pt.transformerNumber || pt.hasSurgeArrester || pt.grounding,
+    );
+    if (hasAxialTrafoGroup) {
+      const hasTrafo = Boolean(pt.transformerKva || pt.transformerCode || pt.transformerNumber);
+      const hasArrester = hasTrafo ? pt.hasSurgeArrester !== false : Boolean(pt.hasSurgeArrester);
+      const hasGrounding = Boolean(pt.grounding) || hasArrester || hasTrafo;
+      const dxfAxisDeg = 90 - rot;
+      const stemStart = 0.8 * scl;
+      const stemEnd = (hasTrafo ? 10.0 : 5.5) * scl;
+      const [s0x, s0y] = rotateOffset(stemStart, 0, dxfAxisDeg);
+      const [s1x, s1y] = rotateOffset(stemEnd, 0, dxfAxisDeg);
       out.push(
-        '0',
-        'TEXT',
-        '8',
-        'TRANSFORMADORES',
-        '62',
-        String(aci),
-        '10',
-        (ptCoords.easting + lx).toFixed(3),
-        '20',
-        (ptCoords.northing + ly).toFixed(3),
-        '30',
-        z,
-        '40',
-        '0.75',
-        '1',
-        cleanDxfText(trafoLabel),
+        '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
+        '10', (ptCoords.easting + s0x).toFixed(3), '20', (ptCoords.northing + s0y).toFixed(3), '30', z,
+        '11', (ptCoords.easting + s1x).toFixed(3), '21', (ptCoords.northing + s1y).toFixed(3), '31', z,
       );
+
+      // Ramo lateral perpendicular (90°) a 40% da haste com Para-raios MT + Aterramento
+      if (hasArrester || hasGrounding) {
+        const branchPos = stemStart + (stemEnd - stemStart) * 0.4;
+        const branchEndY = (hasArrester ? -2.2 : -1.5) * scl;
+        const [b0x, b0y] = rotateOffset(branchPos, 0, dxfAxisDeg);
+        const [b1x, b1y] = rotateOffset(branchPos, branchEndY, dxfAxisDeg);
+        out.push(
+          '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
+          '10', (ptCoords.easting + b0x).toFixed(3), '20', (ptCoords.northing + b0y).toFixed(3), '30', z,
+          '11', (ptCoords.easting + b1x).toFixed(3), '21', (ptCoords.northing + b1y).toFixed(3), '31', z,
+        );
+        if (hasArrester) {
+          const [z1x, z1y] = rotateOffset(branchPos - 0.3 * scl, -0.9 * scl, dxfAxisDeg);
+          const [z2x, z2y] = rotateOffset(branchPos + 0.3 * scl, -1.3 * scl, dxfAxisDeg);
+          const [z3x, z3y] = rotateOffset(branchPos - 0.3 * scl, -1.7 * scl, dxfAxisDeg);
+          out.push(
+            '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
+            '10', (ptCoords.easting + z1x).toFixed(3), '20', (ptCoords.northing + z1y).toFixed(3), '30', z,
+            '11', (ptCoords.easting + z2x).toFixed(3), '21', (ptCoords.northing + z2y).toFixed(3), '31', z,
+            '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
+            '10', (ptCoords.easting + z2x).toFixed(3), '20', (ptCoords.northing + z2y).toFixed(3), '30', z,
+            '11', (ptCoords.easting + z3x).toFixed(3), '21', (ptCoords.northing + z3y).toFixed(3), '31', z,
+          );
+        }
+        if (hasGrounding) {
+          const bars: Array<[number, number]> = [
+            [0.7 * scl, branchEndY],
+            [0.45 * scl, branchEndY - 0.35 * scl],
+            [0.22 * scl, branchEndY - 0.7 * scl],
+          ];
+          for (const [halfW, by] of bars) {
+            const [gaX, gaY] = rotateOffset(branchPos - halfW, by, dxfAxisDeg);
+            const [gbX, gbY] = rotateOffset(branchPos + halfW, by, dxfAxisDeg);
+            out.push(
+              '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
+              '10', (ptCoords.easting + gaX).toFixed(3), '20', (ptCoords.northing + gaY).toFixed(3), '30', z,
+              '11', (ptCoords.easting + gbX).toFixed(3), '21', (ptCoords.northing + gbY).toFixed(3), '31', z,
+            );
+          }
+        }
+      }
+
+      // Triângulo Equilátero ND-3.1 na ponta da haste (vértice em stemEnd, base plana para fora)
+      if (hasTrafo) {
+        const triTipX = stemEnd;
+        const triBaseX = stemEnd + 2.6 * scl;
+        const triHalfW = 1.5 * scl;
+        const [vTipX, vTipY] = rotateOffset(triTipX, 0, dxfAxisDeg);
+        const [vB1x, vB1y] = rotateOffset(triBaseX, -triHalfW, dxfAxisDeg);
+        const [vB2x, vB2y] = rotateOffset(triBaseX, triHalfW, dxfAxisDeg);
+        const pTipE = (ptCoords.easting + vTipX).toFixed(3);
+        const pTipN = (ptCoords.northing + vTipY).toFixed(3);
+        const pB1E = (ptCoords.easting + vB1x).toFixed(3);
+        const pB1N = (ptCoords.northing + vB1y).toFixed(3);
+        const pB2E = (ptCoords.easting + vB2x).toFixed(3);
+        const pB2N = (ptCoords.northing + vB2y).toFixed(3);
+
+        if (ptStatus === 'IMPLANTAR') {
+          out.push(
+            '0', 'SOLID', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
+            '10', pTipE, '20', pTipN, '30', z,
+            '11', pB1E, '21', pB1N, '31', z,
+            '12', pB2E, '22', pB2N, '32', z,
+            '13', pB2E, '23', pB2N, '33', z,
+          );
+        }
+        out.push(
+          '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
+          '10', pTipE, '20', pTipN, '30', z,
+          '11', pB1E, '21', pB1N, '31', z,
+          '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
+          '10', pB1E, '20', pB1N, '30', z,
+          '11', pB2E, '21', pB2N, '31', z,
+          '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
+          '10', pB2E, '20', pB2N, '30', z,
+          '11', pTipE, '21', pTipN, '31', z,
+        );
+
+        const trafoLabel = formatCemigTransformerLabel(pt);
+        if (trafoLabel) {
+          const [tx, ty] = rotateOffset(triBaseX + 1.4 * scl, 0, dxfAxisDeg);
+          out.push(
+            '0', 'TEXT', '8', 'TRANSFORMADORES', '62', String(aci),
+            '10', (ptCoords.easting + tx).toFixed(3),
+            '20', (ptCoords.northing + ty).toFixed(3),
+            '30', z,
+            '40', '0.85',
+            '72', '1',
+            '11', (ptCoords.easting + tx).toFixed(3),
+            '21', (ptCoords.northing + ty).toFixed(3),
+            '31', z,
+            '1', cleanDxfText(trafoLabel),
+          );
+        }
+      }
     }
 
-    if (pt.hasSurgeArrester && !pt.transformerKva) {
-      pushPoleAttach('CEMIG_PROTECAO', 'PARA_RAIOS_MT', -1.2, 0.8, rot);
-    }
     if (pt.hasSurgeArresterBt) {
       pushPoleAttach('CEMIG_PROTECAO', 'PARA_RAIOS_BT', 1.3, -1.2, rot);
     }
-    if (pt.grounding) {
-      pushPoleAttach('CEMIG_PROTECAO', 'ATERRAMENTO', 0, -1.2, rot);
-    }
 
-    if (pt.switchType) {
+    // 3. Chave Fusível desenhada diretamente na linha do vão da rede (ND-3.1 pág. 14-6)
+    if (pt.switchType || pt.specialEquipment?.includes('CHAVE_FUSIVEL')) {
+      const resolvedSw: SwitchType = pt.switchType ?? 'CHAVE_FUSIVEL';
       const swBlock =
-        pt.switchType === 'CHAVE_FUSIVEL'
+        resolvedSw === 'CHAVE_FUSIVEL'
           ? 'CHAVE_FUSIVEL'
-          : pt.switchType === 'CHAVE_CAMARA_EXTINCAO'
+          : resolvedSw === 'CHAVE_CAMARA_EXTINCAO'
             ? 'CHAVE_CAMARA'
             : 'CHAVE_FACA';
       const swText = formatRemoSwitchTag(pt) || swBlock;
-      const [sx, sy] = rotateOffset(1.0 * scl, 2.3 * scl, rot);
-      pushPoleAttach('CHAVES', swBlock, 1.0, 1.2, rot);
+      const [swBaseX, swBaseY] = rotateOffset(1.4 * scl, 0, primarySpanDeg);
+      const [swTxtX, swTxtY] = rotateOffset(2.5 * scl, 1.4 * scl, primarySpanDeg);
+      pushPoleAttach('CHAVES', swBlock, swBaseX / scl, swBaseY / scl, primarySpanDeg);
       out.push(
         '0',
         'TEXT',
@@ -1379,9 +1478,9 @@ export function generateDxfString(bundle: ExportBundle): string {
         '62',
         String(aci),
         '10',
-        (ptCoords.easting + sx).toFixed(3),
+        (ptCoords.easting + swTxtX).toFixed(3),
         '20',
-        (ptCoords.northing + sy).toFixed(3),
+        (ptCoords.northing + swTxtY).toFixed(3),
         '30',
         z,
         '40',
@@ -1397,8 +1496,36 @@ export function generateDxfString(bundle: ExportBundle): string {
     if (pt.specialEquipment?.includes('MEDICAO_BIT')) {
       pushPoleAttach('CEMIG_BLOCOS', 'MEDICAO_BIT', -1.5, 1.4, rot);
     }
+
+    // 4. Seccionamento BT (—||—) encostado na borda do poste alinhado ao vão selecionado
     if (pt.hasBtSectioning) {
-      pushPoleAttach('CHAVES', 'SECCIONAMENTO_BT', 0, 1.4, rot);
+      const chosenSpanDeg =
+        (pt.btSectioningSpanId
+          ? spanAnglesDxf.find((s) => s.spanId === pt.btSectioningSpanId)?.deg
+          : undefined) ?? primarySpanDeg;
+      const [b1ax, b1ay] = rotateOffset(1.05 * scl, -0.55 * scl, chosenSpanDeg);
+      const [b1bx, b1by] = rotateOffset(1.05 * scl, 0.55 * scl, chosenSpanDeg);
+      const [b2ax, b2ay] = rotateOffset(1.38 * scl, -0.55 * scl, chosenSpanDeg);
+      const [b2bx, b2by] = rotateOffset(1.38 * scl, 0.55 * scl, chosenSpanDeg);
+      out.push(
+        '0', 'LINE', '8', 'CHAVES', '62', String(aci),
+        '10', (ptCoords.easting + b1ax).toFixed(3), '20', (ptCoords.northing + b1ay).toFixed(3), '30', z,
+        '11', (ptCoords.easting + b1bx).toFixed(3), '21', (ptCoords.northing + b1by).toFixed(3), '31', z,
+        '0', 'LINE', '8', 'CHAVES', '62', String(aci),
+        '10', (ptCoords.easting + b2ax).toFixed(3), '20', (ptCoords.northing + b2ay).toFixed(3), '30', z,
+        '11', (ptCoords.easting + b2bx).toFixed(3), '21', (ptCoords.northing + b2by).toFixed(3), '31', z,
+      );
+      if (pt.btSectioningLabel && pt.btSectioningLabel !== 'NONE') {
+        const [stx, sty] = rotateOffset(2.1 * scl, -0.9 * scl, chosenSpanDeg);
+        out.push(
+          '0', 'TEXT', '8', 'CHAVES', '62', String(aci),
+          '10', (ptCoords.easting + stx).toFixed(3),
+          '20', (ptCoords.northing + sty).toFixed(3),
+          '30', z,
+          '40', '0.65',
+          '1', cleanDxfText(pt.btSectioningLabel),
+        );
+      }
     }
 
     // Public Lighting Luminaire vector arm + label on CEMIG_IP layer
@@ -1527,6 +1654,10 @@ export function generateDxfString(bundle: ExportBundle): string {
         midZ,
       );
     }
+    const spanDxfLabel =
+      sp.labelMode === 'LENGTH_ONLY' || sp.labelMode === 'VR'
+        ? formatSpanCroquiLabel({ ...sp, lengthM: lenM })
+        : `${lenM.toFixed(1)}m | ${fullCableSummary}`;
     out.push(
       '0',
       'TEXT',
@@ -1543,7 +1674,7 @@ export function generateDxfString(bundle: ExportBundle): string {
       '40',
       '0.8',
       '1',
-      cleanDxfText(`${lenM.toFixed(1)}m | ${fullCableSummary}`),
+      cleanDxfText(spanDxfLabel),
     );
 
     // If existing shared MT+BT span, also register BT cable text on REDE_BT_EXISTENTE
@@ -1947,23 +2078,23 @@ export function generateDxfString(bundle: ExportBundle): string {
     }
   }
 
-  // Hand-traced vector polylines from Croqui Satélite (VIAS_MEIO_FIO / EDIFICACAO_LOTE / DIVISAS_DESENHO)
+  // Hand-traced vector polylines from Croqui Satélite (VIAS_MEIO_FIO / EDIFICACOES / DIVISAS_LOTES)
   for (const stroke of bundle.vectorDrawings ?? []) {
     if (stroke.points.length < 2) continue;
     const layer =
       stroke.layer === 'EDIFICACAO_LOTE'
         ? 'EDIFICACAO_LOTE'
         : stroke.layer === 'CERCA_DIVISA'
-          ? 'DIVISAS_DESENHO'
+          ? 'DIVISAS_LOTES'
           : stroke.layer === 'ANOTACAO'
-            ? 'CEMIG_TEXTOS'
+            ? 'TEXTOS_NOTAS'
             : 'VIAS_MEIO_FIO';
     const aci =
       layer === 'VIAS_MEIO_FIO'
         ? '7'
         : layer === 'EDIFICACAO_LOTE'
           ? '2'
-          : layer === 'DIVISAS_DESENHO'
+          : layer === 'DIVISAS_LOTES'
             ? '3'
             : '4';
     const segCount = stroke.closed
@@ -1992,6 +2123,62 @@ export function generateDxfString(bundle: ExportBundle): string {
         '31',
         '0.0',
       );
+    }
+
+    // Diagonal hatch lines inside closed building polygons on layer EDIFICACOES
+    if (stroke.layer === 'EDIFICACAO_LOTE' && stroke.closed && stroke.points.length >= 3) {
+      let minE = Infinity;
+      let maxE = -Infinity;
+      let minN = Infinity;
+      let maxN = -Infinity;
+      for (const pt of stroke.points) {
+        if (pt.easting < minE) minE = pt.easting;
+        if (pt.easting > maxE) maxE = pt.easting;
+        if (pt.northing < minN) minN = pt.northing;
+        if (pt.northing > maxN) maxN = pt.northing;
+      }
+      const step = Math.max(1.2, Math.min(3.5, Math.max(maxE - minE, maxN - minN) / 10));
+      for (let c = minE - maxN; c <= maxE - minN; c += step) {
+        // Line x - y = c (45 deg diagonal), intersect with polygon edges
+        const hits: number[] = [];
+        for (let i = 0; i < stroke.points.length; i++) {
+          const a = stroke.points[i];
+          const b = stroke.points[(i + 1) % stroke.points.length];
+          const fa = a.easting - a.northing - c;
+          const fb = b.easting - b.northing - c;
+          if ((fa <= 0 && fb > 0) || (fb <= 0 && fa > 0)) {
+            const t = fa / (fa - fb);
+            hits.push(a.easting + t * (b.easting - a.easting));
+          }
+        }
+        hits.sort((u, v) => u - v);
+        for (let k = 0; k + 1 < hits.length; k += 2) {
+          const xStart = hits[k];
+          const xEnd = hits[k + 1];
+          const yStart = xStart - c;
+          const yEnd = xEnd - c;
+          out.push(
+            '0',
+            'LINE',
+            '8',
+            'EDIFICACOES',
+            '62',
+            '8',
+            '10',
+            xStart.toFixed(3),
+            '20',
+            yStart.toFixed(3),
+            '30',
+            '0.0',
+            '11',
+            xEnd.toFixed(3),
+            '21',
+            yEnd.toFixed(3),
+            '31',
+            '0.0',
+          );
+        }
+      }
     }
   }
 
@@ -2049,6 +2236,109 @@ export function generateDxfString(bundle: ExportBundle): string {
         cleanDxfText(labelParts.join(' ')),
       );
     }
+  }
+
+  // Croqui Free Texts (TEXTOS_NOTAS) & Linear Dimensions (CEMIG_COTAS) in UTM SIRGAS 2000
+  for (const ann of bundle.annotations ?? []) {
+    if (
+      ann.type === 'DIMENSION' &&
+      typeof ann.lat2 === 'number' &&
+      typeof ann.lng2 === 'number'
+    ) {
+      const midE = (ann.lat + ann.lat2) / 2;
+      const midN = (ann.lng + ann.lng2) / 2;
+      out.push(
+        '0',
+        'LINE',
+        '8',
+        'CEMIG_COTAS',
+        '62',
+        '2',
+        '10',
+        ann.lat.toFixed(3),
+        '20',
+        ann.lng.toFixed(3),
+        '30',
+        '0.0',
+        '11',
+        ann.lat2.toFixed(3),
+        '21',
+        ann.lng2.toFixed(3),
+        '31',
+        '0.0',
+        '0',
+        'TEXT',
+        '8',
+        'CEMIG_COTAS',
+        '62',
+        '2',
+        '10',
+        midE.toFixed(3),
+        '20',
+        (midN + 0.6).toFixed(3),
+        '30',
+        '0.0',
+        '40',
+        '1.4',
+        '1',
+        cleanDxfText(ann.text),
+      );
+    } else if (ann.type === 'TEXT') {
+      const textHeight = Math.max(1.2, (ann.fontSize ?? 12) * 0.16);
+      out.push(
+        '0',
+        'TEXT',
+        '8',
+        'TEXTOS_NOTAS',
+        '62',
+        '7',
+        '10',
+        ann.lat.toFixed(3),
+        '20',
+        ann.lng.toFixed(3),
+        '30',
+        '0.0',
+        '40',
+        textHeight.toFixed(2),
+        '1',
+        cleanDxfText(ann.text),
+      );
+    }
+  }
+
+  // Detalhe de Afastamento Escala 1:200 (DETALHE_1_200)
+  if ((bundle.clearances && bundle.clearances.length > 0) || bundle.project?.croquiSettings?.showDetail1200) {
+    const anchor = points[0];
+    const originE = (anchor?.easting ?? 0) - 24;
+    const originN = (anchor?.northing ?? 0) - 24;
+    const boxW = 22;
+    const boxH = 14;
+    const boxEdges: Array<[number, number, number, number]> = [
+      [originE, originN, originE + boxW, originN],
+      [originE + boxW, originN, originE + boxW, originN + boxH],
+      [originE + boxW, originN + boxH, originE, originN + boxH],
+      [originE, originN + boxH, originE, originN],
+      // Muro, Calçada, Meio-Fio lines
+      [originE + 5, originN + 2, originE + 5, originN + 11],
+      [originE + 12, originN + 2, originE + 12, originN + 11],
+    ];
+    for (const [ax, ay, bx, by] of boxEdges) {
+      out.push(
+        '0', 'LINE', '8', 'DETALHE_1_200', '62', '1',
+        '10', ax.toFixed(3), '20', ay.toFixed(3), '30', '0.0',
+        '11', bx.toFixed(3), '21', by.toFixed(3), '31', '0.0',
+      );
+    }
+    out.push(
+      '0', 'TEXT', '8', 'DETALHE_1_200', '62', '1',
+      '10', (originE + 1).toFixed(3), '20', (originN + 12.2).toFixed(3), '30', '0.0', '40', '0.9', '1', 'DETALHE AFASTAMENTO - ESC. 1/200',
+      '0', 'TEXT', '8', 'DETALHE_1_200', '62', '1',
+      '10', (originE + 1.5).toFixed(3), '20', (originN + 6).toFixed(3), '30', '0.0', '40', '0.7', '1', 'MURO',
+      '0', 'TEXT', '8', 'DETALHE_1_200', '62', '1',
+      '10', (originE + 6.5).toFixed(3), '20', (originN + 6).toFixed(3), '30', '0.0', '40', '0.7', '1', 'CALCADA',
+      '0', 'TEXT', '8', 'DETALHE_1_200', '62', '1',
+      '10', (originE + 13).toFixed(3), '20', (originN + 6).toFixed(3), '30', '0.0', '40', '0.7', '1', 'MEIO-FIO',
+    );
   }
 
   // Articulated Real-Scale Sheets (PRANCHAS_ARTICULACAO — Padrão Remo / CEMIG 1:1.000)
@@ -2165,7 +2455,7 @@ export function generateDxfString(bundle: ExportBundle): string {
       '1.8',
       '1',
       cleanDxfText(
-        `FOLHA: ${sh.sheetCode} | ESCALA: 1:${sh.scaleDenom} | FORMATO: ${sh.format} | REMO / CEMIG`,
+        `FOLHA: ${sh.sheetCode} | ESCALA: 1:${sh.scaleDenom} | FORMATO: ${sh.format} | CEMIG ND-3.1 | Havoc (Brayan Silva & Neudson Miranda)`,
       ),
     );
   }

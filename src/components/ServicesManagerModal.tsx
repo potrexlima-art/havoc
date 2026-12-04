@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Briefcase,
   Check,
+  CheckCircle2,
   Copy,
   Download,
   Edit3,
@@ -21,6 +22,7 @@ interface ServicesManagerModalProps {
   activeProjectId: string;
   defaultSurveyor?: SurveyorProfile;
   sunlightMode: boolean;
+  isClientControlledByHost?: boolean;
   onClose: () => void;
   onSelectProject: (projectId: string) => Promise<void>;
   onCreateService: (input: {
@@ -44,6 +46,7 @@ interface ServicesManagerModalProps {
   ) => Promise<void>;
   onDuplicateService: (projectId: string) => Promise<void>;
   onDeleteService: (projectId: string) => Promise<void>;
+  onCompleteService?: (projectId: string) => Promise<void>;
   onExportHavocPackage?: (projectId: string) => Promise<void>;
   onImportHavocPackage?: (file: File) => Promise<void>;
 }
@@ -53,12 +56,14 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
   activeProjectId,
   defaultSurveyor,
   sunlightMode,
+  isClientControlledByHost = false,
   onClose,
   onSelectProject,
   onCreateService,
   onUpdateServiceHeader,
   onDuplicateService,
   onDeleteService,
+  onCompleteService,
   onExportHavocPackage,
   onImportHavocPackage,
 }) => {
@@ -66,7 +71,7 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
   const [showCreateForm, setShowCreateForm] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const [editingProj, setEditingProj] = useState<Project | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmDeleteProj, setConfirmDeleteProj] = useState<Project | null>(null);
 
   const [name, setName] = useState('');
   const [serviceOrder, setServiceOrder] = useState('');
@@ -169,6 +174,11 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
         </div>
 
         <div className="p-4 overflow-y-auto havoc-scroll space-y-3 flex-1 text-xs">
+          {isClientControlledByHost && (
+            <div className="rounded-xl border border-amber-500/60 bg-amber-500/15 px-3 py-2 text-[11px] font-bold text-amber-300">
+              Controlado pelo Host da sessão: criação ou troca manual de serviço está bloqueada neste aparelho enquanto conectado como Cliente.
+            </div>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-bold opacity-75">
               {summaries.length} serviço(s) cadastrado(s)
@@ -178,9 +188,14 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                 <>
                   <button
                     type="button"
+                    disabled={isClientControlledByHost}
                     onClick={() => importInputRef.current?.click()}
-                    className="px-3 py-2 rounded-xl border border-sky-500/50 bg-sky-500/15 text-sky-300 font-bold flex items-center gap-1.5"
-                    title="Restaurar serviço completo exportado do celular ou PC"
+                    className="px-3 py-2 rounded-xl border border-sky-500/50 bg-sky-500/15 text-sky-300 font-bold flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                    title={
+                      isClientControlledByHost
+                        ? 'Controlado pelo Host da sessão'
+                        : 'Restaurar serviço completo exportado do celular ou PC'
+                    }
                   >
                     <Upload className="w-3.5 h-3.5" />
                     Importar (.havoc)
@@ -203,10 +218,19 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
               )}
               <button
                 type="button"
+                disabled={isClientControlledByHost}
                 onClick={startCreate}
-                className="px-3.5 py-2 rounded-xl bg-amber-500 text-slate-950 font-black flex items-center gap-1.5 shadow"
+                title={
+                  isClientControlledByHost
+                    ? 'Controlado pelo Host da sessão'
+                    : 'Criar novo serviço / obra limpo'
+                }
+                className="px-3.5 py-2 rounded-xl bg-amber-500 text-slate-950 font-black flex items-center gap-1.5 shadow disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                <FolderPlus className="w-4 h-4" />+ Novo Serviço / Obra
+                <FolderPlus className="w-4 h-4" />
+                {isClientControlledByHost
+                  ? 'Controlado pelo Host da sessão'
+                  : '+ Novo Serviço / Obra'}
               </button>
             </div>
           </div>
@@ -355,6 +379,17 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                               SERVIÇO ATIVO
                             </span>
                           )}
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                              project.serviceStatus === 'concluido'
+                                ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                                : 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                            }`}
+                          >
+                            {project.serviceStatus === 'concluido'
+                              ? 'Concluído'
+                              : 'Em Andamento'}
+                          </span>
                         </div>
                         <p className="text-[11px] opacity-80 mt-0.5">
                           {project.municipality} • {project.concessionaire} • UTM{' '}
@@ -373,11 +408,17 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                         {!isActive && (
                           <button
                             type="button"
+                            disabled={isClientControlledByHost}
                             onClick={async () => {
                               await onSelectProject(project.id);
                               onClose();
                             }}
-                            className="px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-black text-[11px]"
+                            title={
+                              isClientControlledByHost
+                                ? 'Controlado pelo Host da sessão'
+                                : 'Abrir serviço'
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-black text-[11px] disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             Abrir / Ativar
                           </button>
@@ -414,38 +455,31 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                           <Edit3 className="w-3 h-3" />
                           Editar
                         </button>
-                        {summaries.length > 1 &&
-                          (confirmDeleteId === project.id ? (
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await onDeleteService(project.id);
-                                  setConfirmDeleteId(null);
-                                  await reloadSummaries();
-                                }}
-                                className="px-2 py-1.5 rounded-lg bg-red-600 text-white font-black text-[11px]"
-                              >
-                                Confirmar Exclusão
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(null)}
-                                className="px-2 py-1.5 rounded-lg border border-slate-600 text-[11px]"
-                              >
-                                Não
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(project.id)}
-                              className="p-1.5 rounded-lg border border-red-500/40 text-red-400"
-                              title="Excluir serviço"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          ))}
+                        {onCompleteService && project.serviceStatus !== 'concluido' && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onCompleteService(project.id);
+                              await reloadSummaries();
+                            }}
+                            className="px-2 py-1.5 rounded-lg border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 text-[11px] font-bold flex items-center gap-1"
+                            title="Salvar e marcar serviço como Concluído (editável depois)"
+                          >
+                            <CheckCircle2 className="w-3 h-3" />
+                            Concluir Serviço
+                          </button>
+                        )}
+                        {summaries.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteProj(project)}
+                            className="px-2 py-1.5 rounded-lg border border-red-500/40 text-red-400 text-[11px] font-bold flex items-center gap-1"
+                            title="Excluir Serviço"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Excluir Serviço
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -455,6 +489,45 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Pop-Up Modal Obrigatório de Confirmação para Exclusão Manual de Serviço */}
+      {confirmDeleteProj && (
+        <div className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
+          <div
+            className={`w-full max-w-md rounded-2xl border border-red-500/60 p-5 shadow-2xl space-y-4 text-xs ${cardBg}`}
+          >
+            <h3 className="font-black text-sm text-red-400 flex items-center gap-2">
+              <Trash2 className="w-4 h-4" />
+              Confirmar Exclusão de Serviço
+            </h3>
+            <p className="leading-relaxed opacity-90">
+              Deseja realmente apagar permanentemente o serviço{' '}
+              <b>&apos;{confirmDeleteProj.name}&apos;</b>? Esta ação não poderá ser desfeita.
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteProj(null)}
+                className="px-4 py-2 rounded-xl border border-slate-600 font-bold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const targetId = confirmDeleteProj.id;
+                  await onDeleteService(targetId);
+                  setConfirmDeleteProj(null);
+                  await reloadSummaries();
+                }}
+                className="px-4 py-2 rounded-xl bg-red-600 text-white font-black"
+              >
+                Sim, Apagar Serviço
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

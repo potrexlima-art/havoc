@@ -182,8 +182,8 @@ describe('Remo/CEMIG Composite Formatting, Resilient DXF & Road Clearance Report
     expect(dxf).toContain('11096-3-45kVA');
     expect(dxf).toContain('100A-10kA-3H');
     expect(dxf).toContain('60C-AB');
-    expect(dxf).toContain('171,5daN');
-    expect(dxf).toContain('EFFORT_ARROW');
+    expect(dxf).toContain('ESTRUTURAS_ENCABECAMENTO');
+    expect(dxf).not.toContain('171,5daN');
     expect(dxf).toContain('11-300DT | Poste retirado deteriorado');
     expect(dxf).toContain('PODAR | PD-001');
   });

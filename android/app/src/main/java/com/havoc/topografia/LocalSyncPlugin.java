@@ -7,6 +7,9 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -16,8 +19,14 @@ import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 @CapacitorPlugin(name = "HavocLocalSync")
 public class LocalSyncPlugin extends Plugin {
@@ -25,6 +34,52 @@ public class LocalSyncPlugin extends Plugin {
     private volatile Thread acceptThread;
     private volatile String hostRoomCode = "";
     private volatile String hostPayloadJson = "{}";
+    private final ConcurrentHashMap<String, String> photoSignals = new ConcurrentHashMap<>();
+    private final AtomicInteger deltaSeq = new AtomicInteger(0);
+    private final List<DeltaEntry> deltaLog = Collections.synchronizedList(new ArrayList<>());
+
+    private static class DeltaEntry {
+        final int seq;
+        final JSONObject json;
+
+        DeltaEntry(int seq, JSONObject json) {
+            this.seq = seq;
+            this.json = json;
+        }
+    }
+
+    private File getPhotoCacheDir() {
+        File dir = new File(getContext().getFilesDir(), "havoc_sync_photos");
+        if (!dir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private File getPhotoCacheFile(String photoId) {
+        String safeId = photoId.replaceAll("[^a-zA-Z0-9._-]", "_");
+        return new File(getPhotoCacheDir(), safeId + ".json");
+    }
+
+    private void writeCacheFile(File file, String content) throws IOException {
+        try (FileOutputStream fos = new FileOutputStream(file)) {
+            fos.write(content.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private String readCacheFile(File file) throws IOException {
+        byte[] buf = new byte[(int) file.length()];
+        try (FileInputStream fis = new FileInputStream(file)) {
+            int read = 0;
+            while (read < buf.length) {
+                int r = fis.read(buf, read, buf.length - read);
+                if (r == -1) break;
+                read += r;
+            }
+            return new String(buf, 0, read, StandardCharsets.UTF_8);
+        }
+    }
 
     private String resolveLanIpv4() {
         try {
@@ -58,6 +113,10 @@ public class LocalSyncPlugin extends Plugin {
         int port = call.getInt("port", 8765);
         hostRoomCode = call.getString("roomCode", "123456");
         hostPayloadJson = call.getString("payloadJson", "{}");
+        deltaSeq.set(0);
+        synchronized (deltaLog) {
+            deltaLog.clear();
+        }
         stopServerInternal();
 
         try {
@@ -91,6 +150,29 @@ public class LocalSyncPlugin extends Plugin {
             hostPayloadJson = json;
         }
         call.resolve();
+    }
+
+    @PluginMethod
+    public void publishHostDelta(PluginCall call) {
+        String deltaJson = call.getString("deltaJson");
+        int seq = deltaSeq.get();
+        if (deltaJson != null) {
+            try {
+                JSONObject obj = new JSONObject(deltaJson);
+                seq = deltaSeq.incrementAndGet();
+                obj.put("seq", seq);
+                synchronized (deltaLog) {
+                    deltaLog.add(new DeltaEntry(seq, obj));
+                    while (deltaLog.size() > 500) {
+                        deltaLog.remove(0);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        JSObject ret = new JSObject();
+        ret.put("seq", seq);
+        call.resolve(ret);
     }
 
     @PluginMethod
@@ -190,6 +272,93 @@ public class LocalSyncPlugin extends Plugin {
                 notifyListeners("syncPayloadReceived", ev);
                 sendResponse(sock.getOutputStream(), 200, "OK", "{\"ok\":true}");
                 return;
+            }
+
+            if (path.startsWith("/delta")) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    try {
+                        JSONObject obj = new JSONObject(body);
+                        int seq = deltaSeq.incrementAndGet();
+                        obj.put("seq", seq);
+                        synchronized (deltaLog) {
+                            deltaLog.add(new DeltaEntry(seq, obj));
+                            while (deltaLog.size() > 500) {
+                                deltaLog.remove(0);
+                            }
+                        }
+                        JSObject ev = new JSObject();
+                        ev.put("json", obj.toString());
+                        notifyListeners("syncDeltaReceived", ev);
+                        sendResponse(sock.getOutputStream(), 200, "OK", "{\"ok\":true,\"seq\":" + seq + "}");
+                    } catch (Exception ex) {
+                        sendResponse(sock.getOutputStream(), 400, "Bad Request", "{\"error\":\"Delta JSON inválido\"}");
+                    }
+                    return;
+                }
+                if ("GET".equalsIgnoreCase(method)) {
+                    int since = 0;
+                    int sIdx = path.indexOf("since=");
+                    if (sIdx >= 0) {
+                        try {
+                            since = Integer.parseInt(path.substring(sIdx + 6).split("&")[0]);
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                    JSONArray arr = new JSONArray();
+                    synchronized (deltaLog) {
+                        for (DeltaEntry entry : deltaLog) {
+                            if (entry.seq > since) {
+                                arr.put(entry.json);
+                            }
+                        }
+                    }
+                    JSONObject resp = new JSONObject();
+                    try {
+                        resp.put("latestSeq", deltaSeq.get());
+                        resp.put("deltas", arr);
+                    } catch (Exception ignored) {
+                    }
+                    sendResponse(sock.getOutputStream(), 200, "OK", resp.toString());
+                    return;
+                }
+            }
+
+            if (path.startsWith("/photo-signal") && "POST".equalsIgnoreCase(method)) {
+                JSObject ev = new JSObject();
+                ev.put("signal", body);
+                notifyListeners("photoSignalReceived", ev);
+                sendResponse(sock.getOutputStream(), 200, "OK", "{\"ok\":true}");
+                return;
+            }
+
+            if (path.startsWith("/photo")) {
+                String photoId = "";
+                int pIdx = path.indexOf("photoId=");
+                if (pIdx >= 0) {
+                    photoId = path.substring(pIdx + 8).split("&")[0];
+                }
+                if (photoId.isEmpty()) {
+                    sendResponse(sock.getOutputStream(), 400, "Bad Request", "{\"error\":\"photoId ausente\"}");
+                    return;
+                }
+                File photoFile = getPhotoCacheFile(photoId);
+                if ("POST".equalsIgnoreCase(method)) {
+                    writeCacheFile(photoFile, body);
+                    photoSignals.put(photoId, body);
+                    JSObject ev = new JSObject();
+                    ev.put("photoId", photoId);
+                    notifyListeners("photoSignalReceived", ev);
+                    sendResponse(sock.getOutputStream(), 200, "OK", "{\"ok\":true}");
+                    return;
+                }
+                if ("GET".equalsIgnoreCase(method)) {
+                    if (photoFile.exists()) {
+                        sendResponse(sock.getOutputStream(), 200, "OK", readCacheFile(photoFile));
+                    } else {
+                        sendResponse(sock.getOutputStream(), 404, "Not Found", "{\"error\":\"Foto não encontrada\"}");
+                    }
+                    return;
+                }
             }
 
             sendResponse(sock.getOutputStream(), 404, "Not Found", "{\"error\":\"Not found\"}");

@@ -10,10 +10,10 @@ import type {
   TransformerCategory,
 } from '../types/models';
 import {
-  formatRemoEffortTag,
+  formatCemigTransformerLabel,
   formatRemoLuminaireTag,
   formatRemoSwitchTag,
-  formatRemoTransformerTag,
+  isDeadEndStructure,
 } from '../lib/remoCemigFormatting';
 
 export const CAD_COLORS = {
@@ -342,12 +342,12 @@ export const TransformerSymbol: React.FC<{
           <line x1={6} y1={-9.5} x2={10.5} y2={-9.5} />
         </g>
       )}
-      {/* Inverted Triangle (▼); Exclusive gets double border, Ch.Desl gets small switch mark */}
+      {/* Hollow/solid ND-3.1 triangle pointing at pole stem tip */}
       <polygon
         points="-7.5,-4.5 7.5,-4.5 0,8.5"
-        fill={category === 'EXCLUSIVO' ? `${color}45` : `${color}22`}
+        fill={category === 'EXCLUSIVO' ? color : '#FFFFFF'}
         stroke={color}
-        strokeWidth={1.6}
+        strokeWidth={1.7}
         strokeLinejoin="round"
       />
       {category === 'EXCLUSIVO' && (
@@ -722,78 +722,240 @@ export const BitMeteringSymbol: React.FC<{
 
 export const BtSectioningSymbol: React.FC<{
   color: string;
+  angleDeg?: number;
+  labelText?: string;
   scale?: number;
-}> = ({ color, scale = 1 }) => (
-  <g transform={scale !== 1 ? `scale(${scale})` : undefined} stroke={color} strokeWidth={1.5}>
-    <line x1={-7} y1={0} x2={7} y2={0} />
-    <circle cx={-3.5} cy={0} r={2} fill="#FFF" />
-    <circle cx={3.5} cy={0} r={2} fill="#FFF" />
-    <line x1={0} y1={-4.5} x2={0} y2={4.5} strokeDasharray="2 1" />
+}> = ({ color, angleDeg = 0, labelText, scale = 1 }) => {
+  const parts: string[] = [];
+  if (angleDeg !== 0) parts.push(`rotate(${angleDeg})`);
+  if (scale !== 1) parts.push(`scale(${scale})`);
+  const transform = parts.length > 0 ? parts.join(' ') : undefined;
+  return (
+    <g transform={transform} stroke={color} strokeWidth={1.7} strokeLinecap="round">
+      {/* Dois traços paralelos perpendiculares (—||—) encostados na borda externa do poste (r=9..14) */}
+      <line x1={8.5} y1={0} x2={11} y2={0} />
+      <line x1={11} y1={-5.2} x2={11} y2={5.2} />
+      <line x1={14} y1={-5.2} x2={14} y2={5.2} />
+      <line x1={14} y1={0} x2={17.5} y2={0} />
+      {labelText && labelText !== 'NONE' && (
+        <g transform="translate(22, -7)">
+          <text
+            x={0}
+            y={0}
+            transform={angleDeg ? `rotate(${-angleDeg})` : undefined}
+            textAnchor="start"
+            fontSize={6.2}
+            fontWeight="900"
+            fill={color}
+            stroke="none"
+          >
+            {labelText}
+          </text>
+        </g>
+      )}
+    </g>
+  );
+};
+
+/** Símbolo oficial ND-3.1 (pág. 14-6) de Chave Fusível diretamente sobre o vão da rede */
+export const FuseCutoutOnSpanSymbol: React.FC<{
+  type: SwitchType;
+  ratingLabel?: string;
+  color: string;
+  angleDeg?: number;
+}> = ({ type, ratingLabel, color, angleDeg = 0 }) => (
+  <g transform={`rotate(${angleDeg})`}>
+    <g transform="translate(17, 0)">
+      {/* Semicírculo/círculo base na linha do condutor + haste inclinada ND-3.1 */}
+      <circle cx={-3.2} cy={0} r={2.2} fill="#FFFFFF" stroke={color} strokeWidth={1.5} />
+      <path d="M 3.2 -2.2 A 2.2 2.2 0 1 1 3.2 2.2" fill="none" stroke={color} strokeWidth={1.5} />
+      <line x1={-2.2} y1={-1.5} x2={5.5} y2={-7.5} stroke={color} strokeWidth={1.7} strokeLinecap="round" />
+      {type === 'CHAVE_FUSIVEL' && (
+        <rect
+          x={-0.6}
+          y={-6.4}
+          width={4.6}
+          height={2.1}
+          transform="rotate(-38 1.7 -5.3)"
+          fill="#FFFFFF"
+          stroke={color}
+          strokeWidth={1.15}
+        />
+      )}
+      {type === 'CHAVE_CAMARA_EXTINCAO' && (
+        <circle cx={5.5} cy={-7.5} r={2.3} fill="#FFFFFF" stroke={color} strokeWidth={1.3} />
+      )}
+      {ratingLabel && (
+        <g transform="translate(2, -12)">
+          <text
+            x={0}
+            y={0}
+            transform={angleDeg ? `rotate(${-angleDeg})` : undefined}
+            textAnchor="middle"
+            fontSize={6.2}
+            fontWeight="900"
+            fill={color}
+          >
+            {ratingLabel}
+          </text>
+        </g>
+      )}
+    </g>
+  </g>
+);
+
+/** Seta curta de encabeçamento encostada na borda do círculo do poste (sem texto daN) */
+export const DeadEndArrowSymbol: React.FC<{
+  color: string;
+  angleDeg: number;
+}> = ({ color, angleDeg }) => (
+  <g transform={`rotate(${angleDeg})`}>
+    <line x1={9} y1={0} x2={17.5} y2={0} stroke={color} strokeWidth={1.8} strokeLinecap="round" />
+    <polygon points="18.5,0 13.5,-3.6 14.8,0 13.5,3.6" fill={color} />
   </g>
 );
 
 /**
- * Renders the automatic composite CEMIG block attached to a SurveyPoint:
- * Trafo (with phase & category), PR-MT, PR-BT, Grounding, Switch, Recloser,
- * Medição BIT, Seccionamento BT, GuyWire and LED Luminaire, rotatable & scalable
- * as a single aligned assembly around the pole center.
+ * Conjunto vetorial CEMIG ND-3.1 atrás do poste (no eixo `rot`, padrão perpendicular -90°):
+ * - Única haste reta axial saindo da borda do poste (`r=9` até `43`, proporcional a 10m).
+ * - Na ponta (`100%`): vértice do triângulo equilátero conectado à linha e base plana para fora
+ *   (vazado se Existente, preenchido sólido se A Instalar), com identificação centralizada fora da base.
+ * - A 40% do comprimento: ramo lateral perpendicular (90°) com Para-raios MT + Aterramento (sem chave fusível).
  */
-/** Directional resultant mechanical effort arrow with daN value (e.g. 171,5daN) */
-export const EffortArrowSymbol: React.FC<{
-  label: string;
+export const GroupedRemoTrafoAssembly: React.FC<{
+  pt: SurveyPoint;
   color: string;
-  angleDeg?: number;
-  scale?: number;
-}> = ({ label, color, angleDeg = 35, scale = 1 }) => (
-  <g transform={scale !== 1 ? `scale(${scale})` : undefined}>
-    <g transform={`rotate(${angleDeg})`}>
-      <line x1={0} y1={0} x2={24} y2={0} stroke={color} strokeWidth={1.6} />
-      <polyline points="18,-3.8 25,0 18,3.8" fill="none" stroke={color} strokeWidth={1.6} />
+  rot?: number;
+}> = ({ pt, color, rot = -90 }) => {
+  const hasTrafo = Boolean(pt.transformerKva || pt.transformerCode || pt.transformerNumber);
+  const hasArrester = hasTrafo ? pt.hasSurgeArrester !== false : Boolean(pt.hasSurgeArrester);
+  const hasGrounding = Boolean(pt.grounding) || hasArrester || hasTrafo;
+  const trafoTag = formatCemigTransformerLabel(pt);
+  const counterRot = rot ? `rotate(${-rot})` : undefined;
+
+  if (!hasTrafo && !hasArrester && !hasGrounding) {
+    return null;
+  }
+
+  const stemEndX = hasTrafo ? 43 : 28;
+  const branchX = 9 + Math.round((stemEndX - 9) * 0.4); // 40% do comprimento da haste
+  const isSolid = pt.status === 'IMPLANTAR';
+
+  return (
+    <g>
+      {/* Haste reta axial alinhada ao centro do poste */}
+      <line x1={9} y1={0} x2={stemEndX} y2={0} stroke={color} strokeWidth={1.7} strokeLinecap="round" />
+
+      {/* Ramo lateral perpendicular (90°) a 40% da haste: Para-raios MT + Aterramento (sem chave fusível) */}
+      {(hasArrester || hasGrounding) && (
+        <g>
+          <line
+            x1={branchX}
+            y1={0}
+            x2={branchX}
+            y2={hasArrester ? 6 : 14}
+            stroke={color}
+            strokeWidth={1.4}
+          />
+          {hasArrester && (
+            <g>
+              <path
+                d={`M ${branchX - 2} 6 L ${branchX + 2} 8 L ${branchX - 2} 10 L ${branchX + 2} 12`}
+                fill="none"
+                stroke={color}
+                strokeWidth={1.35}
+                strokeLinejoin="round"
+              />
+              <line x1={branchX} y1={12} x2={branchX} y2={15} stroke={color} strokeWidth={1.4} />
+            </g>
+          )}
+          {hasGrounding && (
+            <g stroke={color} strokeWidth={1.45} strokeLinecap="round">
+              <line x1={branchX - 5} y1={15} x2={branchX + 5} y2={15} />
+              <line x1={branchX - 3.3} y1={17.5} x2={branchX + 3.3} y2={17.5} />
+              <line x1={branchX - 1.6} y1={20} x2={branchX + 1.6} y2={20} />
+            </g>
+          )}
+        </g>
+      )}
+
+      {/* Triângulo Equilátero ND-3.1 com vértice conectado em stemEndX (100%) e base plana para fora */}
+      {hasTrafo && (
+        <g>
+          <polygon
+            points={`${stemEndX},0 ${stemEndX + 15},-8.8 ${stemEndX + 15},8.8`}
+            fill={isSolid ? color : '#FFFFFF'}
+            stroke={color}
+            strokeWidth={1.85}
+            strokeLinejoin="miter"
+          />
+          {trafoTag && (
+            <g transform={`translate(${stemEndX + 25}, 0)`}>
+              <text
+                x={0}
+                y={0}
+                dominantBaseline="middle"
+                transform={counterRot}
+                textAnchor="middle"
+                fontSize={7.6}
+                fontWeight="900"
+                fill={color}
+              >
+                {trafoTag}
+              </text>
+            </g>
+          )}
+        </g>
+      )}
     </g>
-    <text
-      x={Math.cos((angleDeg * Math.PI) / 180) * 28}
-      y={Math.sin((angleDeg * Math.PI) / 180) * 28 + 3}
-      textAnchor="middle"
-      fontSize={7.2}
-      fontWeight="900"
-      fill={color}
-    >
-      {label}
-    </text>
-  </g>
-);
+  );
+};
 
 export const CompositePoleAttachments: React.FC<{
   pt: SurveyPoint;
   color: string;
-}> = ({ pt, color }) => {
+  spanAnglesDeg?: number[];
+  btSectionSpanAngleDeg?: number;
+}> = ({ pt, color, spanAnglesDeg = [], btSectionSpanAngleDeg }) => {
   const gwType = resolvePointGuyWireType(pt);
   const rot = pt.blockRotationDeg ?? 0;
+  const trafoAxisDeg = rot - 90;
   const scl = pt.blockScale ?? 1;
   const statusCol = resolveCadStatusColor(pt.status);
   const lumTag = formatRemoLuminaireTag(pt);
-  const trafoTag = formatRemoTransformerTag(pt);
-  const swTag = formatRemoSwitchTag(pt);
-  const effTag = formatRemoEffortTag(pt.resultantEffortDaN);
+  const switchTag = formatRemoSwitchTag(pt);
+
+  const hasGroupedTrafo =
+    Boolean(pt.transformerKva || pt.transformerCode || pt.transformerNumber) ||
+    Boolean(pt.hasSurgeArrester) ||
+    Boolean(pt.grounding);
+
+  const hasSwitchOnNetwork =
+    Boolean(pt.switchType) ||
+    Boolean(pt.specialEquipment?.includes('CHAVE_FUSIVEL'));
+
+  const showDeadEndArrows = isDeadEndStructure(pt);
 
   const hasAttachments =
     Boolean(gwType) ||
-    Boolean(effTag) ||
-    Boolean(pt.transformerKva || pt.transformerCode) ||
-    Boolean(pt.switchType) ||
-    Boolean(pt.hasSurgeArrester) ||
+    hasGroupedTrafo ||
+    hasSwitchOnNetwork ||
+    showDeadEndArrows ||
     Boolean(pt.hasSurgeArresterBt) ||
-    Boolean(pt.grounding) ||
     Boolean(pt.hasBtSectioning) ||
     Boolean(pt.specialEquipment?.length) ||
     Boolean(lumTag);
 
   if (!hasAttachments) return null;
 
-  const rotTransform = `${rot ? `rotate(${rot}) ` : ''}${scl !== 1 ? `scale(${scl})` : ''}`.trim() || undefined;
+  const scaleTransform = scl !== 1 ? `scale(${scl})` : undefined;
+  const primarySpanAngle = spanAnglesDeg[0] ?? 0;
+  const deadEndAngles =
+    spanAnglesDeg.length > 0 ? spanAnglesDeg : [0, 180];
+  const switchKind: SwitchType = pt.switchType ?? 'CHAVE_FUSIVEL';
 
   return (
-    <g transform={rotTransform}>
+    <g transform={scaleTransform}>
       {lumTag && (
         <LuminaireSymbol
           label={lumTag}
@@ -808,61 +970,50 @@ export const CompositePoleAttachments: React.FC<{
         <GuyWireSymbol
           type={gwType}
           color={statusCol}
-          angleDeg={pt.guyWireAzimuthDeg ?? 45}
+          angleDeg={(pt.guyWireAzimuthDeg ?? 45) + rot}
           scale={0.85}
         />
       )}
 
-      {effTag && (
-        <EffortArrowSymbol
-          label={effTag}
+      {/* Setas curtas de encabeçamento encostadas na borda do poste (sem texto daN) */}
+      {showDeadEndArrows &&
+        deadEndAngles.map((ang, idx) => (
+          <DeadEndArrowSymbol
+            key={`de-${idx}`}
+            color={statusCol}
+            angleDeg={ang}
+          />
+        ))}
+
+      {/* Chave Fusível desenhada diretamente na linha do vão da rede (ND-3.1 pág. 14-6) */}
+      {hasSwitchOnNetwork && (
+        <FuseCutoutOnSpanSymbol
+          type={switchKind}
+          ratingLabel={switchTag}
           color={statusCol}
-          angleDeg={pt.resultantEffortAzimuthDeg ?? pt.guyWireAzimuthDeg ?? 35}
-          scale={0.9}
+          angleDeg={primarySpanAngle}
         />
       )}
 
-      {(pt.transformerKva || pt.transformerCode) && (
-        <g transform="translate(-14, 10)">
-          <TransformerSymbol
-            kva={pt.transformerKva}
-            customLabel={trafoTag}
-            color={statusCol}
-            hasSurgeArrester={pt.hasSurgeArrester !== false}
-            category={pt.transformerCategory}
-            phase={pt.transformerPhase}
-            scale={0.88}
-          />
-        </g>
+      {/* Seccionamento BT (—||—) acoplado na borda externa do poste */}
+      {pt.hasBtSectioning && (
+        <BtSectioningSymbol
+          color={statusCol}
+          angleDeg={btSectionSpanAngleDeg ?? primarySpanAngle}
+          labelText={pt.btSectioningLabel}
+        />
       )}
 
-      {/* Standalone PR-MT when no transformer already drew it */}
-      {pt.hasSurgeArrester && !pt.transformerKva && !pt.transformerCode && (
-        <g transform="translate(-12, -8)">
-          <SurgeArresterSymbol voltage="MT" color={statusCol} scale={0.78} />
+      {/* Conjunto Axial Atrás do Poste: Haste reta -> Trafo triângulo ponta-para-dentro + PR/Terra */}
+      {hasGroupedTrafo && (
+        <g transform={trafoAxisDeg ? `rotate(${trafoAxisDeg})` : undefined}>
+          <GroupedRemoTrafoAssembly pt={pt} color={statusCol} rot={trafoAxisDeg} />
         </g>
       )}
 
       {pt.hasSurgeArresterBt && (
         <g transform="translate(13, 12)">
           <SurgeArresterSymbol voltage="BT" color={statusCol} scale={0.75} />
-        </g>
-      )}
-
-      {pt.grounding && (
-        <g transform="translate(0, 12)">
-          <GroundingSymbol color={statusCol} scale={0.82} />
-        </g>
-      )}
-
-      {pt.switchType && (
-        <g transform="translate(9, -12)">
-          <SwitchSymbol
-            type={pt.switchType}
-            ratingLabel={swTag}
-            color={statusCol}
-            scale={0.82}
-          />
         </g>
       )}
 
@@ -875,12 +1026,6 @@ export const CompositePoleAttachments: React.FC<{
       {pt.specialEquipment?.includes('MEDICAO_BIT') && (
         <g transform="translate(-15, -14)">
           <BitMeteringSymbol color={statusCol} scale={0.78} />
-        </g>
-      )}
-
-      {pt.hasBtSectioning && (
-        <g transform="translate(0, -14)">
-          <BtSectioningSymbol color={statusCol} scale={0.9} />
         </g>
       )}
     </g>

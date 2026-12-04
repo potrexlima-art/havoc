@@ -187,7 +187,7 @@ describe('Biblioteca de Blocos Técnicos CEMIG & Geração Composta DXF', () => 
     expect(dxf).toContain('SECCIONAMENTO_BT');
     expect(dxf).toContain('CEMIG_BLOCOS');
     expect(dxf).toContain('SETA_NORTE');
-    expect(dxf).toContain('3F 75 kVA');
+    expect(dxf).toContain('75kVA');
 
     // Exact manual block placement, scale (1.50), and rotation (135 deg)
     expect(dxf).toContain('599155.250');

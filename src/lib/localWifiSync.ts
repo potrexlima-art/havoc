@@ -1,10 +1,157 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
+import { getElectronAPI } from '../utils/nativePlatform';
 import {
-  exportProjectToHavocPackage,
+  exportLightweightSyncPackage,
   mergeHavocPackage,
   parseHavocPackageText,
+  upsertServiceFromHostPackage,
   type MergeHavocPackageResult,
+  type SyncPackageHeader,
 } from './havocPackage';
+import {
+  globalPhotoSyncQueue,
+  uploadSinglePhotoAndSignal,
+  type NewPhotoAvailableSignal,
+} from './photoSyncQueue';
+import type { FieldPhoto } from '../types/models';
+
+export type SyncEnvelopeHeader = SyncPackageHeader;
+
+export type SyncDeltaType =
+  | 'HOST_ACTIVE_SERVICE_CHANGED'
+  | 'FORCE_LOAD_HOST_SERVICE'
+  | 'POINT_UPSERT'
+  | 'POINT_DELETE'
+  | 'CANVAS_UPDATE';
+
+export type CanvasUpdateEntity =
+  | 'span'
+  | 'vectorDrawing'
+  | 'fence'
+  | 'annotation'
+  | 'cemigBlock';
+
+export interface CanvasUpdatePayload {
+  entity: CanvasUpdateEntity;
+  op: 'upsert' | 'delete';
+  item?: unknown;
+  id?: string;
+  updatedAt: number;
+}
+
+export interface SyncDeltaEvent {
+  seq?: number;
+  senderId: string;
+  header: SyncEnvelopeHeader;
+  type: SyncDeltaType;
+  timestampMs: number;
+  payload: unknown;
+}
+
+export interface SyncHeaderValidationResult {
+  accept: boolean;
+  reason?: string;
+  switchService?: boolean;
+}
+
+export function createHostSessionId(): string {
+  try {
+    if (
+      typeof globalThis !== 'undefined' &&
+      globalThis.crypto &&
+      typeof globalThis.crypto.randomUUID === 'function'
+    ) {
+      return `host-${globalThis.crypto.randomUUID()}`;
+    }
+  } catch {
+    // fallback
+  }
+  return `host-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+let cachedSenderId: string | null = null;
+export function getLocalDeviceSenderId(): string {
+  if (cachedSenderId) return cachedSenderId;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const existing = sessionStorage.getItem('havoc_sync_sender_id');
+      if (existing) {
+        cachedSenderId = existing;
+        return existing;
+      }
+      const next = `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      sessionStorage.setItem('havoc_sync_sender_id', next);
+      cachedSenderId = next;
+      return next;
+    }
+  } catch {
+    // fallback
+  }
+  cachedSenderId = `dev-${Math.random().toString(36).slice(2, 10)}`;
+  return cachedSenderId;
+}
+
+export function validateIncomingSyncHeader(
+  incoming: SyncEnvelopeHeader | undefined | null,
+  current: {
+    role: 'HOST' | 'CLIENT';
+    hostSessionId: string;
+    activeServiceId: string;
+    revision: number;
+  },
+  eventType: SyncDeltaType | 'FULL_PACKAGE_PUSH',
+): SyncHeaderValidationResult {
+  if (!incoming || !incoming.hostSessionId || !incoming.activeServiceId) {
+    return { accept: false, reason: 'MISSING_SYNC_HEADER' };
+  }
+  if (
+    current.hostSessionId &&
+    incoming.hostSessionId !== current.hostSessionId
+  ) {
+    return { accept: false, reason: 'HOST_SESSION_MISMATCH' };
+  }
+  if (
+    eventType === 'HOST_ACTIVE_SERVICE_CHANGED' ||
+    eventType === 'FORCE_LOAD_HOST_SERVICE'
+  ) {
+    if (current.role !== 'CLIENT') {
+      return { accept: false, reason: 'ONLY_CLIENT_SWITCHES_BY_HOST' };
+    }
+    if (incoming.revision < current.revision) {
+      return { accept: false, reason: 'STALE_HOST_REVISION' };
+    }
+    return { accept: true, switchService: true };
+  }
+  if (incoming.activeServiceId !== current.activeServiceId) {
+    return { accept: false, reason: 'CROSS_SERVICE_REJECTED' };
+  }
+  return { accept: true };
+}
+
+export function mergeEntityUpsertByTimestamp<
+  T extends { id: string; updatedAt?: string; createdAt?: string },
+>(prev: T[], incoming: T): { next: T[]; applied: boolean } {
+  const idx = prev.findIndex((item) => item.id === incoming.id);
+  if (idx === -1) {
+    return { next: [...prev, incoming], applied: true };
+  }
+  const existing = prev[idx];
+  const existingTs = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
+  const incomingTs = Date.parse(incoming.updatedAt || incoming.createdAt || '') || 0;
+  if (incomingTs < existingTs) {
+    return { next: prev, applied: false };
+  }
+  const next = prev.slice();
+  next[idx] = incoming;
+  return { next, applied: true };
+}
+
+export function removeEntityById<T extends { id: string }>(
+  prev: T[],
+  id: string,
+): T[] {
+  return prev.filter((item) => item.id !== id);
+}
 
 interface HavocLocalSyncPlugin {
   getLocalIp(): Promise<{ ip: string }>;
@@ -14,17 +161,26 @@ interface HavocLocalSyncPlugin {
     payloadJson: string;
   }): Promise<{ ip: string; port: number; roomCode: string }>;
   updateHostPayload(opts: { payloadJson: string }): Promise<void>;
+  publishHostDelta?: (opts: { deltaJson: string }) => Promise<{ seq?: number }>;
   stopHost(): Promise<void>;
   addListener(
     eventName: 'syncPayloadReceived',
     cb: (data: { json: string }) => void,
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'syncDeltaReceived',
+    cb: (data: { json: string }) => void,
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'photoSignalReceived',
+    cb: (data: { signal?: string; photoId?: string }) => void,
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
 const HavocLocalSync = registerPlugin<HavocLocalSyncPlugin>('HavocLocalSync');
 
 export interface LocalSyncHostSession {
-  mode: 'NATIVE_ANDROID' | 'VITE_LAN';
+  mode: 'NATIVE_ANDROID' | 'ELECTRON_LAN' | 'VITE_LAN';
   ip: string;
   port: number;
   roomCode: string;
@@ -51,12 +207,36 @@ export function parseSyncQrPayload(
   return null;
 }
 
+const stagedHostPhotoIds = new Set<string>();
+
+async function stageLocalPhotosOnHost(
+  baseUrl: string,
+  roomCode: string,
+  photos: FieldPhoto[],
+): Promise<void> {
+  for (const ph of photos) {
+    if (stagedHostPhotoIds.has(ph.id)) continue;
+    if (!ph.dataUrl && !ph.localFileUri) continue;
+    try {
+      await uploadSinglePhotoAndSignal(baseUrl, roomCode, ph);
+      stagedHostPhotoIds.add(ph.id);
+    } catch {
+      // retry on next sync cycle
+    }
+  }
+}
+
 export async function startLocalSyncHost(
   projectId: string,
   roomCode: string,
   port = 8765,
+  syncHeader?: SyncEnvelopeHeader,
 ): Promise<LocalSyncHostSession> {
-  const { json } = await exportProjectToHavocPackage(projectId);
+  stagedHostPhotoIds.clear();
+  const { json, fullPhotos } = await exportLightweightSyncPackage(
+    projectId,
+    syncHeader,
+  );
 
   if (Capacitor.isNativePlatform()) {
     const res = await HavocLocalSync.startHost({
@@ -65,8 +245,28 @@ export async function startLocalSyncHost(
       payloadJson: json,
     });
     const baseUrl = `http://${res.ip}:${res.port}`;
+    void stageLocalPhotosOnHost(baseUrl, res.roomCode, fullPhotos);
     return {
       mode: 'NATIVE_ANDROID',
+      ip: res.ip,
+      port: res.port,
+      roomCode: res.roomCode,
+      baseUrl,
+      qrPayload: buildSyncQrPayload(baseUrl, res.roomCode),
+    };
+  }
+
+  const electronApi = getElectronAPI();
+  if (electronApi) {
+    const res = await electronApi.syncStartHost({
+      port,
+      roomCode,
+      payloadJson: json,
+    });
+    const baseUrl = `http://${res.ip}:${res.port}`;
+    void stageLocalPhotosOnHost(baseUrl, res.roomCode, fullPhotos);
+    return {
+      mode: 'ELECTRON_LAN',
       ip: res.ip,
       port: res.port,
       roomCode: res.roomCode,
@@ -89,6 +289,7 @@ export async function startLocalSyncHost(
   });
   const locPort = Number(window.location.port || 5173);
   const baseUrl = `http://${lanIp}:${locPort}/api/havoc-sync`;
+  void stageLocalPhotosOnHost('/api/havoc-sync', roomCode, fullPhotos);
   return {
     mode: 'VITE_LAN',
     ip: lanIp,
@@ -102,10 +303,21 @@ export async function startLocalSyncHost(
 export async function updateLocalSyncHostPackage(
   session: LocalSyncHostSession,
   projectId: string,
+  syncHeader?: SyncEnvelopeHeader,
 ): Promise<void> {
-  const { json } = await exportProjectToHavocPackage(projectId);
+  const { json, fullPhotos } = await exportLightweightSyncPackage(
+    projectId,
+    syncHeader,
+  );
   if (session.mode === 'NATIVE_ANDROID') {
     await HavocLocalSync.updateHostPayload({ payloadJson: json });
+    void stageLocalPhotosOnHost(session.baseUrl, session.roomCode, fullPhotos);
+  } else if (session.mode === 'ELECTRON_LAN') {
+    const electronApi = getElectronAPI();
+    if (electronApi) {
+      await electronApi.syncUpdateHost({ payloadJson: json });
+      void stageLocalPhotosOnHost(session.baseUrl, session.roomCode, fullPhotos);
+    }
   } else {
     await fetch(
       `/api/havoc-sync/push?code=${encodeURIComponent(session.roomCode)}`,
@@ -115,7 +327,149 @@ export async function updateLocalSyncHostPackage(
         body: json,
       },
     );
+    void stageLocalPhotosOnHost('/api/havoc-sync', session.roomCode, fullPhotos);
   }
+}
+
+export async function publishHostDelta(
+  session: LocalSyncHostSession,
+  delta: SyncDeltaEvent,
+): Promise<void> {
+  const deltaJson = JSON.stringify(delta);
+  if (session.mode === 'NATIVE_ANDROID') {
+    if (typeof HavocLocalSync.publishHostDelta === 'function') {
+      await HavocLocalSync.publishHostDelta({ deltaJson });
+    }
+    return;
+  }
+  if (session.mode === 'ELECTRON_LAN') {
+    const electronApi = getElectronAPI();
+    if (electronApi?.syncPublishDelta) {
+      await electronApi.syncPublishDelta({ deltaJson });
+    }
+    return;
+  }
+  await fetch(
+    `/api/havoc-sync/delta?code=${encodeURIComponent(session.roomCode)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: deltaJson,
+    },
+  );
+}
+
+export async function pushSyncDeltaToHost(
+  rawBaseUrl: string,
+  roomCode: string,
+  delta: SyncDeltaEvent,
+): Promise<number> {
+  const baseUrl = normalizeSyncBaseUrl(rawBaseUrl);
+  if (!baseUrl) {
+    throw new Error('URL do Host não informada para delta.');
+  }
+  const res = await fetch(
+    `${baseUrl}/delta?code=${encodeURIComponent(roomCode.trim())}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(delta),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(`Erro ao enviar delta (HTTP ${res.status}).`);
+  }
+  const data = (await res.json()) as { seq?: number };
+  return Number(data?.seq ?? 0);
+}
+
+export async function fetchSyncDeltasFromHost(
+  rawBaseUrl: string,
+  roomCode: string,
+  sinceSeq: number,
+): Promise<{ latestSeq: number; deltas: SyncDeltaEvent[] }> {
+  const baseUrl = normalizeSyncBaseUrl(rawBaseUrl);
+  if (!baseUrl) {
+    return { latestSeq: sinceSeq, deltas: [] };
+  }
+  const res = await fetch(
+    `${baseUrl}/delta?code=${encodeURIComponent(roomCode.trim())}&since=${sinceSeq}`,
+  );
+  if (!res.ok) {
+    return { latestSeq: sinceSeq, deltas: [] };
+  }
+  const data = (await res.json()) as {
+    latestSeq?: number;
+    deltas?: SyncDeltaEvent[];
+  };
+  return {
+    latestSeq: Number(data?.latestSeq ?? sinceSeq),
+    deltas: Array.isArray(data?.deltas) ? data.deltas : [],
+  };
+}
+
+export function subscribeHostIncomingDelta(
+  session: LocalSyncHostSession | null,
+  onDelta: (delta: SyncDeltaEvent) => void,
+): Promise<{ remove: () => Promise<void> }> | null {
+  const parseAndDispatch = (json: string) => {
+    try {
+      const parsed = JSON.parse(json) as SyncDeltaEvent;
+      if (parsed && parsed.type && parsed.header) {
+        onDelta(parsed);
+      }
+    } catch {
+      // ignore malformed delta
+    }
+  };
+
+  const electronApi = getElectronAPI();
+  if (electronApi?.onSyncDeltaReceived) {
+    const unsub = electronApi.onSyncDeltaReceived((ev) => {
+      if (ev?.json) parseAndDispatch(ev.json);
+    });
+    return Promise.resolve({
+      remove: async () => {
+        unsub();
+      },
+    });
+  }
+  if (Capacitor.isNativePlatform()) {
+    return HavocLocalSync.addListener('syncDeltaReceived', (ev) => {
+      if (ev?.json) parseAndDispatch(ev.json);
+    });
+  }
+  if (session?.mode === 'VITE_LAN') {
+    let lastSeq = 0;
+    let inFlight = false;
+    const timer = setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const res = await fetchSyncDeltasFromHost(
+          '/api/havoc-sync',
+          session.roomCode,
+          lastSeq,
+        );
+        if (res.latestSeq > lastSeq) {
+          lastSeq = res.latestSeq;
+        }
+        for (const d of res.deltas) {
+          onDelta(d);
+        }
+      } catch {
+        // retry on next tick
+      } finally {
+        inFlight = false;
+      }
+    }, 300);
+    return Promise.resolve({
+      remove: async () => {
+        clearInterval(timer);
+      },
+    });
+  }
+  return null;
 }
 
 export async function stopLocalSyncHost(
@@ -124,16 +478,62 @@ export async function stopLocalSyncHost(
   if (!session) return;
   if (session.mode === 'NATIVE_ANDROID') {
     await HavocLocalSync.stopHost();
+  } else if (session.mode === 'ELECTRON_LAN') {
+    await getElectronAPI()?.syncStopHost();
   }
 }
 
 export function subscribeHostIncomingSync(
   onReceiveJson: (json: string) => void,
 ): Promise<{ remove: () => Promise<void> }> | null {
+  const electronApi = getElectronAPI();
+  if (electronApi) {
+    const unsub = electronApi.onSyncPayloadReceived((ev) => {
+      if (ev?.json) onReceiveJson(ev.json);
+    });
+    return Promise.resolve({
+      remove: async () => {
+        unsub();
+      },
+    });
+  }
   if (!Capacitor.isNativePlatform()) return null;
   return HavocLocalSync.addListener('syncPayloadReceived', (ev) => {
     if (ev?.json) onReceiveJson(ev.json);
   });
+}
+
+export function subscribeHostPhotoSignals(
+  onSignal: (signal: NewPhotoAvailableSignal) => void,
+): Promise<{ remove: () => Promise<void> }> | null {
+  const parseAndDispatch = (ev: { signal?: string; photoId?: string }) => {
+    try {
+      if (ev?.signal) {
+        const parsed = JSON.parse(ev.signal) as NewPhotoAvailableSignal;
+        if (parsed?.photoId) onSignal(parsed);
+      } else if (ev?.photoId) {
+        onSignal({
+          type: 'NEW_PHOTO_AVAILABLE',
+          pointId: '',
+          photoId: ev.photoId,
+        });
+      }
+    } catch {
+      // ignore malformed signal
+    }
+  };
+
+  const electronApi = getElectronAPI();
+  if (electronApi) {
+    const unsub = electronApi.onPhotoSignalReceived(parseAndDispatch);
+    return Promise.resolve({
+      remove: async () => {
+        unsub();
+      },
+    });
+  }
+  if (!Capacitor.isNativePlatform()) return null;
+  return HavocLocalSync.addListener('photoSignalReceived', parseAndDispatch);
 }
 
 export function normalizeSyncBaseUrl(rawInput: string): string {
@@ -146,47 +546,131 @@ export function normalizeSyncBaseUrl(rawInput: string): string {
   return `http://${trimmed}:8765`;
 }
 
+export interface SyncClientResult extends MergeHavocPackageResult {
+  switchedToServiceId?: string;
+  hostHeader?: SyncEnvelopeHeader;
+  latestDeltaSeq: number;
+}
+
 /**
- * Sincronização bidirecional Cliente -> Host:
- * 1) Baixa pacote do Host e mescla no projeto local (por pointId e updatedAt)
- * 2) Envia o pacote mesclado de volta ao Host para manter ambos os aparelhos iguais.
+ * Sincronização inicial/completa Cliente -> Host com Autoridade do Host:
+ * 1) Baixa pacote do Host; se o `activeServiceId` do Host diferir do serviço aberto no Cliente,
+ *    NÃO mistura os arrays: grava o serviço do Host isolado em `havoc_service_${id}` e instrui o Cliente a trocar.
+ * 2) Se for o mesmo `serviceId`, mescla por `id`/`updatedAt` e envia de volta com `syncHeader`.
  */
 export async function syncClientWithHost(
   rawBaseUrl: string,
   roomCode: string,
   localProjectId: string,
-): Promise<MergeHavocPackageResult> {
+  syncHeader?: SyncEnvelopeHeader,
+): Promise<SyncClientResult> {
   const baseUrl = normalizeSyncBaseUrl(rawBaseUrl);
   if (!baseUrl) {
     throw new Error('Informe o IP/endereço do aparelho Host.');
   }
+  const cleanCode = roomCode.trim();
 
-  const pkgRes = await fetch(
-    `${baseUrl}/package?code=${encodeURIComponent(roomCode.trim())}`,
-  );
+  const [pkgRes, deltaInfo] = await Promise.all([
+    fetch(`${baseUrl}/package?code=${encodeURIComponent(cleanCode)}`),
+    fetchSyncDeltasFromHost(baseUrl, cleanCode, 0).catch(() => ({
+      latestSeq: 0,
+      deltas: [],
+    })),
+  ]);
+
   if (!pkgRes.ok) {
     throw new Error(`Falha ao conectar ao Host (HTTP ${pkgRes.status}).`);
   }
   const rawText = await pkgRes.text();
-  let mergeRes: MergeHavocPackageResult = {
-    project: (await exportProjectToHavocPackage(localProjectId)).pkg.project,
+  const localLight = await exportLightweightSyncPackage(localProjectId);
+  let mergeRes: SyncClientResult = {
+    project: localLight.pkg.project,
     addedPoints: 0,
     updatedPoints: 0,
     addedPhotos: 0,
     mergedTotalRecords: 0,
+    latestDeltaSeq: deltaInfo.latestSeq,
   };
 
+  let targetServiceId = localProjectId;
+  const remotePhotoIds = new Set<string>();
   if (rawText && rawText.trim() !== '{}' && rawText.trim().length > 10) {
     const incomingPkg = parseHavocPackageText(rawText);
-    mergeRes = await mergeHavocPackage(localProjectId, incomingPkg);
+    for (const ph of incomingPkg.data.photos) {
+      remotePhotoIds.add(ph.id);
+    }
+
+    const hostHeader = incomingPkg.syncHeader;
+    if (incomingPkg.project.id !== localProjectId) {
+      // Autoridade Absoluta do Host: adota o serviço do Host sem misturar arrays!
+      const switchedId = await upsertServiceFromHostPackage(incomingPkg);
+      targetServiceId = switchedId;
+      mergeRes = {
+        project: incomingPkg.project,
+        addedPoints: incomingPkg.data.points.length,
+        updatedPoints: 0,
+        addedPhotos: incomingPkg.data.photos.length,
+        mergedTotalRecords:
+          incomingPkg.data.points.length + incomingPkg.data.spans.length,
+        switchedToServiceId: switchedId,
+        hostHeader,
+        latestDeltaSeq: deltaInfo.latestSeq,
+      };
+    } else {
+      const m = await mergeHavocPackage(localProjectId, incomingPkg, {
+        strictServiceId: true,
+      });
+      mergeRes = {
+        ...m,
+        hostHeader,
+        latestDeltaSeq: deltaInfo.latestSeq,
+      };
+    }
+
+    // Enqueue missing photos one-by-one in background
+    const missingItems = incomingPkg.data.photos
+      .filter((ph) => !ph.dataUrl)
+      .map((ph) => ({ pointId: ph.pointId, photoId: ph.id }));
+    if (missingItems.length > 0) {
+      void globalPhotoSyncQueue.enqueueMissingFromList(
+        missingItems,
+        baseUrl,
+        cleanCode,
+      );
+    }
   }
 
-  const { json: updatedJson } = await exportProjectToHavocPackage(localProjectId);
-  await fetch(`${baseUrl}/push?code=${encodeURIComponent(roomCode.trim())}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: updatedJson,
-  });
+  // Só envia pacote completo de volta se estivermos no mesmo serviceId que o Host
+  if (!mergeRes.switchedToServiceId) {
+    const outboundHeader =
+      mergeRes.hostHeader ??
+      syncHeader ?? {
+        hostSessionId: '',
+        activeServiceId: targetServiceId,
+        revision: 1,
+      };
+    const { json: updatedJson, fullPhotos } =
+      await exportLightweightSyncPackage(targetServiceId, outboundHeader);
+    await fetch(`${baseUrl}/push?code=${encodeURIComponent(cleanCode)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: updatedJson,
+    });
+
+    // Upload any local photos that the Host doesn't have yet, one at a time
+    const toUpload = fullPhotos.filter((ph) => !remotePhotoIds.has(ph.id));
+    if (toUpload.length > 0) {
+      void (async () => {
+        for (const ph of toUpload) {
+          try {
+            await uploadSinglePhotoAndSignal(baseUrl, cleanCode, ph);
+          } catch {
+            // ignore individual upload failure; will retry on next sync
+          }
+        }
+      })();
+    }
+  }
 
   return mergeRes;
 }

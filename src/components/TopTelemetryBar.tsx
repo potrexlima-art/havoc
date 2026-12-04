@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  CheckCircle2,
   Compass,
   FolderPlus,
   Radio,
@@ -18,9 +19,11 @@ interface TopTelemetryBarProps {
   telemetry: LiveTelemetry;
   isOnline: boolean;
   sunlightMode: boolean;
+  syncRole?: 'NONE' | 'HOST' | 'CLIENT';
   onSelectProject: (projectId: string) => void;
   onCreateProject: (name: string, municipality: string) => void;
   onOpenServicesManager: () => void;
+  onCompleteService?: () => void;
   onOpenLocalSync?: () => void;
   onToggleSunlight: () => void;
   onOpenRtkConfig: () => void;
@@ -32,13 +35,16 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
   telemetry,
   isOnline,
   sunlightMode,
+  syncRole = 'NONE',
   onSelectProject,
   onCreateProject,
   onOpenServicesManager,
+  onCompleteService,
   onOpenLocalSync,
   onToggleSunlight,
   onOpenRtkConfig,
 }) => {
+  const isClientControlledByHost = syncRole === 'CLIENT';
   const [showNewProj, setShowNewProj] = useState(false);
   const [projName, setProjName] = useState('');
   const [projCity, setProjCity] = useState('Belo Horizonte - MG');
@@ -86,9 +92,15 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
           <div className="relative flex-1 max-w-[180px] sm:max-w-[230px] min-w-0">
             <select
               aria-label="Projeto ativo"
+              disabled={isClientControlledByHost}
+              title={
+                isClientControlledByHost
+                  ? 'Controlado pelo Host da sessão'
+                  : 'Selecionar serviço ativo'
+              }
               value={activeProject?.id ?? ''}
               onChange={(e) => onSelectProject(e.target.value)}
-              className={`w-full appearance-none text-[11px] sm:text-xs font-semibold rounded-lg border px-2 py-1 pr-6 truncate focus:outline-none focus:ring-2 focus:ring-amber-500 ${subBg}`}
+              className={`w-full appearance-none text-[11px] sm:text-xs font-semibold rounded-lg border px-2 py-1 pr-6 truncate focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:opacity-60 disabled:cursor-not-allowed ${subBg}`}
             >
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -108,23 +120,64 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             Meus Serviços
           </button>
 
+          {onCompleteService && activeProject && (
+            <button
+              type="button"
+              onClick={onCompleteService}
+              title={
+                activeProject.serviceStatus === 'concluido'
+                  ? 'Serviço marcado como Concluído (clique para gerenciar)'
+                  : 'Salvar e marcar serviço como Concluído'
+              }
+              className={`px-2 py-1 sm:py-1.5 rounded-lg border text-[10px] sm:text-[11px] font-black shrink-0 transition whitespace-nowrap flex items-center gap-1 ${
+                activeProject.serviceStatus === 'concluido'
+                  ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
+                  : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
+              }`}
+            >
+              <CheckCircle2 className="w-3 h-3" />
+              <span className="hidden md:inline">
+                {activeProject.serviceStatus === 'concluido'
+                  ? 'Concluído'
+                  : 'Concluir Serviço'}
+              </span>
+            </button>
+          )}
+
           {onOpenLocalSync && (
             <button
               type="button"
               onClick={onOpenLocalSync}
               title="Sincronizar via Wi-Fi Local (Hotspot)"
-              className="px-2 py-1 sm:py-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 text-sky-400 text-[10px] sm:text-[11px] font-black shrink-0 hover:bg-sky-500/25 transition whitespace-nowrap flex items-center gap-1"
+              className={`px-2 py-1 sm:py-1.5 rounded-lg border text-[10px] sm:text-[11px] font-black shrink-0 transition whitespace-nowrap flex items-center gap-1 ${
+                syncRole === 'HOST'
+                  ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
+                  : syncRole === 'CLIENT'
+                    ? 'border-amber-500/60 bg-amber-500/20 text-amber-300'
+                    : 'border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25'
+              }`}
             >
               <Wifi className="w-3 h-3" />
-              <span className="hidden sm:inline">Wi-Fi Sync</span>
+              <span className="hidden sm:inline">
+                {syncRole === 'HOST'
+                  ? 'Host Live'
+                  : syncRole === 'CLIENT'
+                    ? 'Cliente Live'
+                    : 'Wi-Fi Sync'}
+              </span>
             </button>
           )}
 
           <button
             type="button"
+            disabled={isClientControlledByHost}
             onClick={() => setShowNewProj((v) => !v)}
-            title="Criação rápida de serviço"
-            className={`p-1 sm:p-1.5 rounded-lg border shrink-0 hover:border-amber-500 transition ${subBg}`}
+            title={
+              isClientControlledByHost
+                ? 'Controlado pelo Host da sessão'
+                : 'Criação rápida de serviço'
+            }
+            className={`p-1 sm:p-1.5 rounded-lg border shrink-0 hover:border-amber-500 transition disabled:opacity-40 disabled:cursor-not-allowed ${subBg}`}
           >
             <FolderPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-500" />
           </button>

@@ -1,5 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
+import { beginAppInteraction, endAppInteraction } from '../lib/interactionGuard';
+import { computeCrosshairRulerTelemetry } from '../lib/croquiCadTools';
 import {
   Building2,
   Compass,
@@ -100,7 +102,7 @@ interface MapWorkspaceProps {
   onLocateGps?: () => Promise<void> | void;
 }
 
-export const MapWorkspace: React.FC<MapWorkspaceProps> = ({
+export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
   points,
   spans,
   photos = [],
@@ -137,6 +139,10 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = ({
   const contourGroupRef = useRef<L.LayerGroup | null>(null);
   const featuresGroupRef = useRef<L.LayerGroup | null>(null);
   const gpsMarkerRef = useRef<L.CircleMarker | null>(null);
+  const guideLineRef = useRef<L.Polyline | null>(null);
+  const guideCircleRef = useRef<L.Circle | null>(null);
+  const rulerDistRef = useRef<HTMLDivElement | null>(null);
+  const rulerUtmRef = useRef<HTMLDivElement | null>(null);
 
   const [mapReady, setMapReady] = useState(false);
   const [showLayerMenu, setShowLayerMenu] = useState(false);
@@ -144,6 +150,9 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = ({
   const [manualTarget, setManualTarget] = useState<ManualTargetKind>('POLE');
   const [directTapCapture, setDirectTapCapture] = useState(true);
   const [dragPolesEnabled, setDragPolesEnabled] = useState(false);
+  const [refPointId, setRefPointId] = useState<string>('LAST');
+  const [lockedRadiusM, setLockedRadiusM] = useState<string>('30');
+  const [radiusLockActive, setRadiusLockActive] = useState<boolean>(false);
   const [clearanceVertices, setClearanceVertices] = useState<
     Array<{
       lat: number;
@@ -289,6 +298,120 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = ({
   const captureAtRef = useRef(captureAt);
   captureAtRef.current = captureAt;
 
+  const referencePoint = useMemo(() => {
+    if (points.length === 0) return null;
+    if (refPointId !== 'LAST') {
+      const explicit = points.find((p) => p.id === refPointId);
+      if (explicit) return explicit;
+    }
+    return [...points].sort((a, b) => a.sequenceNumber - b.sequenceNumber)[
+      points.length - 1
+    ];
+  }, [points, refPointId]);
+
+  const referencePointRef = useRef(referencePoint);
+  referencePointRef.current = referencePoint;
+
+  // Keep OruxMaps crosshair elastic guide line, locked radius circle & live ruler synced with zero React re-renders
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+
+    const cleanupGuides = () => {
+      if (guideLineRef.current) {
+        guideLineRef.current.remove();
+        guideLineRef.current = null;
+      }
+      if (guideCircleRef.current) {
+        guideCircleRef.current.remove();
+        guideCircleRef.current = null;
+      }
+    };
+
+    if (captureMode !== 'MANUAL_CROSSHAIR') {
+      cleanupGuides();
+      return;
+    }
+
+    const updateRulerLive = () => {
+      const center = map.getCenter();
+      const utm = latLngToUtm(center.lat, center.lng, utmZone);
+      const refPt = referencePointRef.current;
+      if (refPt) {
+        if (!guideLineRef.current) {
+          guideLineRef.current = L.polyline(
+            [
+              [refPt.lat, refPt.lng],
+              [center.lat, center.lng],
+            ],
+            {
+              color: '#38BDF8',
+              weight: 2.5,
+              dashArray: '6 5',
+              opacity: 0.92,
+              interactive: false,
+            },
+          ).addTo(map);
+        } else {
+          guideLineRef.current.setLatLngs([
+            [refPt.lat, refPt.lng],
+            [center.lat, center.lng],
+          ]);
+        }
+        const ruler = computeCrosshairRulerTelemetry(
+          { easting: refPt.easting, northing: refPt.northing },
+          { easting: utm.easting, northing: utm.northing },
+        );
+        if (rulerDistRef.current) {
+          rulerDistRef.current.textContent = `Dist: ${ruler.distanceM.toFixed(1).replace('.', ',')} m  •  Az: ${ruler.azimuthDeg}° (${refPt.code})`;
+        }
+      } else {
+        if (guideLineRef.current) {
+          guideLineRef.current.remove();
+          guideLineRef.current = null;
+        }
+        if (rulerDistRef.current) {
+          rulerDistRef.current.textContent = 'Sem ponto de referência';
+        }
+      }
+
+      if (rulerUtmRef.current) {
+        rulerUtmRef.current.textContent = `X: ${Math.round(utm.easting)} | Y: ${Math.round(utm.northing)}`;
+      }
+    };
+
+    const rVal = Number(lockedRadiusM);
+    if (radiusLockActive && referencePoint && Number.isFinite(rVal) && rVal > 0) {
+      if (!guideCircleRef.current) {
+        guideCircleRef.current = L.circle([referencePoint.lat, referencePoint.lng], {
+          radius: rVal,
+          color: '#22D3EE',
+          weight: 2,
+          dashArray: '6 4',
+          fillColor: '#22D3EE',
+          fillOpacity: 0.06,
+          interactive: false,
+        }).addTo(map);
+      } else {
+        guideCircleRef.current.setLatLng([referencePoint.lat, referencePoint.lng]);
+        guideCircleRef.current.setRadius(rVal);
+      }
+    } else if (guideCircleRef.current) {
+      guideCircleRef.current.remove();
+      guideCircleRef.current = null;
+    }
+
+    updateRulerLive();
+    map.on('move', updateRulerLive);
+    map.on('zoom', updateRulerLive);
+
+    return () => {
+      map.off('move', updateRulerLive);
+      map.off('zoom', updateRulerLive);
+      cleanupGuides();
+    };
+  }, [mapReady, captureMode, referencePoint, radiusLockActive, lockedRadiusM, utmZone]);
+
   // Keep mousemove, crosshair HUD, click & contextmenu fresh
   useEffect(() => {
     const map = mapRef.current;
@@ -331,18 +454,31 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = ({
       captureAtRef.current(ev.latlng.lat, ev.latlng.lng);
     };
 
+    const onMoveStart = () => beginAppInteraction();
+    const onMoveEnd = () => {
+      endAppInteraction();
+      syncCenter();
+    };
+    const onZoomStart = () => beginAppInteraction();
+    const onZoomEnd = () => {
+      endAppInteraction();
+      syncCenter();
+    };
+
     syncCenter();
-    map.on('move', syncCenter);
-    map.on('zoom', syncCenter);
-    map.on('moveend', syncCenter);
+    map.on('movestart', onMoveStart);
+    map.on('zoomstart', onZoomStart);
+    map.on('moveend', onMoveEnd);
+    map.on('zoomend', onZoomEnd);
     map.on('mousemove', onMove);
     map.on('click', onTap);
     map.on('contextmenu', onContextMenu);
 
     return () => {
-      map.off('move', syncCenter);
-      map.off('zoom', syncCenter);
-      map.off('moveend', syncCenter);
+      map.off('movestart', onMoveStart);
+      map.off('zoomstart', onZoomStart);
+      map.off('moveend', onMoveEnd);
+      map.off('zoomend', onZoomEnd);
       map.off('mousemove', onMove);
       map.off('click', onTap);
       map.off('contextmenu', onContextMenu);
@@ -709,40 +845,56 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = ({
     <div className="relative w-full h-full overflow-hidden">
       <div ref={mapContainerRef} className="w-full h-full" />
 
-      {/* Center Precision Crosshair Reticle (Manual Satellite Mode) */}
+      {/* Center Precision Crosshair Reticle + OruxMaps Dynamic Ruler Balloon */}
       {captureMode === 'MANUAL_CROSSHAIR' && (
         <div className="pointer-events-none absolute inset-0 z-[440] flex items-center justify-center">
-          <svg
-            width={88}
-            height={88}
-            viewBox="-44 -44 88 88"
-            className="drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]"
-          >
-            <circle
-              r={26}
-              fill="none"
-              stroke="#0F172A"
-              strokeWidth={3.2}
-              strokeOpacity={0.75}
-            />
-            <circle
-              r={26}
-              fill="none"
-              stroke="#FACC15"
-              strokeWidth={1.6}
-              strokeDasharray="6 4"
-            />
-            <circle r={8} fill="none" stroke="#FFFFFF" strokeWidth={1.2} />
-            <line x1={-40} y1={0} x2={-10} y2={0} stroke="#0F172A" strokeWidth={3} />
-            <line x1={10} y1={0} x2={40} y2={0} stroke="#0F172A" strokeWidth={3} />
-            <line x1={0} y1={-40} x2={0} y2={-10} stroke="#0F172A" strokeWidth={3} />
-            <line x1={0} y1={10} x2={0} y2={40} stroke="#0F172A" strokeWidth={3} />
-            <line x1={-40} y1={0} x2={-10} y2={0} stroke="#FACC15" strokeWidth={1.5} />
-            <line x1={10} y1={0} x2={40} y2={0} stroke="#FACC15" strokeWidth={1.5} />
-            <line x1={0} y1={-40} x2={0} y2={-10} stroke="#FACC15" strokeWidth={1.5} />
-            <line x1={0} y1={10} x2={0} y2={40} stroke="#FACC15" strokeWidth={1.5} />
-            <circle r={2.2} fill="#EF4444" stroke="#FFFFFF" strokeWidth={0.8} />
-          </svg>
+          <div className="relative flex items-center justify-center">
+            <svg
+              width={88}
+              height={88}
+              viewBox="-44 -44 88 88"
+              className="drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]"
+            >
+              <circle
+                r={26}
+                fill="none"
+                stroke="#0F172A"
+                strokeWidth={3.2}
+                strokeOpacity={0.75}
+              />
+              <circle
+                r={26}
+                fill="none"
+                stroke="#FACC15"
+                strokeWidth={1.6}
+                strokeDasharray="6 4"
+              />
+              <circle r={8} fill="none" stroke="#FFFFFF" strokeWidth={1.2} />
+              <line x1={-40} y1={0} x2={-10} y2={0} stroke="#0F172A" strokeWidth={3} />
+              <line x1={10} y1={0} x2={40} y2={0} stroke="#0F172A" strokeWidth={3} />
+              <line x1={0} y1={-40} x2={0} y2={-10} stroke="#0F172A" strokeWidth={3} />
+              <line x1={0} y1={10} x2={0} y2={40} stroke="#0F172A" strokeWidth={3} />
+              <line x1={-40} y1={0} x2={-10} y2={0} stroke="#FACC15" strokeWidth={1.5} />
+              <line x1={10} y1={0} x2={40} y2={0} stroke="#FACC15" strokeWidth={1.5} />
+              <line x1={0} y1={-40} x2={0} y2={-10} stroke="#FACC15" strokeWidth={1.5} />
+              <line x1={0} y1={10} x2={0} y2={40} stroke="#FACC15" strokeWidth={1.5} />
+              <circle r={2.2} fill="#EF4444" stroke="#FFFFFF" strokeWidth={0.8} />
+            </svg>
+            <div className="absolute left-16 -top-7 bg-slate-950/92 border border-sky-400/70 rounded-xl px-2.5 py-1.5 shadow-2xl whitespace-nowrap backdrop-blur">
+              <div
+                ref={rulerDistRef}
+                className="font-mono font-black text-[11px] text-amber-300"
+              >
+                Dist: 0,0 m • Az: 0°
+              </div>
+              <div
+                ref={rulerUtmRef}
+                className="font-mono text-[10px] text-sky-300"
+              >
+                X: {Math.round(crosshairInfo.easting)} | Y: {Math.round(crosshairInfo.northing)}
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1114,6 +1266,49 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = ({
             >
               Toque
             </button>
+            {points.length > 0 && (
+              <>
+                <select
+                  value={refPointId}
+                  onChange={(e) => setRefPointId(e.target.value)}
+                  className="bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-1 text-[10px] text-sky-300 font-bold"
+                  title="Ponto de Referência para a Régua da Mira"
+                >
+                  <option value="LAST">
+                    Ref: Último ({referencePoint?.code ?? '-'})
+                  </option>
+                  {points.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      Ref: {p.code}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex items-center gap-1 border-l border-slate-700 pl-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setRadiusLockActive((v) => !v)}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-bold border whitespace-nowrap ${
+                      radiusLockActive
+                        ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                        : 'border-slate-700 text-cyan-300'
+                    }`}
+                    title="Desenha um círculo guia com a metragem exata ao redor do ponto de referência"
+                  >
+                    Travar Raio
+                  </button>
+                  <input
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={lockedRadiusM}
+                    onChange={(e) => setLockedRadiusM(e.target.value)}
+                    className="w-12 bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-[10px] font-mono text-cyan-200"
+                    title="Raio em metros"
+                  />
+                  <span className="text-[10px] text-slate-400">m</span>
+                </div>
+              </>
+            )}
           </div>
         )}
 
@@ -1160,7 +1355,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = ({
                 ? 'Fixar Poda na Mira'
                 : manualTarget === 'CLEARANCE'
                   ? `Marcar Vértice (${clearanceVertices.length})`
-                  : 'Fixar Ponto na Mira'}
+                  : 'Fixar Ponto Aqui'}
             </button>
           ) : (
             <button
@@ -1178,4 +1373,4 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = ({
       </div>
     </div>
   );
-};
+});

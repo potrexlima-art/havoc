@@ -1,4 +1,9 @@
-import type { NetworkSpan, NetworkType } from '../types/models';
+import type {
+  NetworkSpan,
+  NetworkType,
+  SpanLabelMode,
+  SurveyPoint,
+} from '../types/models';
 
 export const CEMIG_BT_CABLE_PRESETS = [
   '3x70+54,6 mm² Al Mux',
@@ -81,7 +86,19 @@ export function resolveSpanCables(span: NetworkSpan): {
   };
 }
 
+function formatSpanLengthM(lengthM: number): string {
+  return Math.abs(lengthM - Math.round(lengthM)) < 0.05
+    ? `${Math.round(lengthM)}m`
+    : `${lengthM.toFixed(1)}m`;
+}
+
 export function formatSpanCroquiLabel(span: NetworkSpan): string {
+  if (span.labelMode === 'LENGTH_ONLY') {
+    return formatSpanLengthM(span.lengthM);
+  }
+  if (span.labelMode === 'VR') {
+    return `VR = ${formatSpanLengthM(span.lengthM)}`;
+  }
   const { mt, bt } = resolveSpanCables(span);
   const parts = [`${span.lengthM.toFixed(1)}m`];
   if (mt) parts.push(`MT: ${shortenCableForCroqui(mt)}`);
@@ -90,6 +107,63 @@ export function formatSpanCroquiLabel(span: NetworkSpan): string {
     parts.push(span.networkType === 'IP' ? 'IP' : span.cableType || span.networkType);
   }
   return parts.join(' | ');
+}
+
+/**
+ * Deduplicates repeated conductor labels across consecutive identical spans (Remo standard):
+ * keeps 'FULL' on the first span of each circuit/cable run or whenever cable/status changes,
+ * and sets 'LENGTH_ONLY' on identical consecutive spans (preserving 'VR' if already set).
+ */
+export function computeDeduplicatedSpanLabelModes(
+  spans: NetworkSpan[],
+  points: SurveyPoint[],
+): Array<{ spanId: string; labelMode: SpanLabelMode }> {
+  const seqById = new Map<string, number>();
+  for (const pt of points) {
+    seqById.set(pt.id, pt.sequenceNumber);
+  }
+
+  const ordered = [...spans].sort((a, b) => {
+    const seqA = Math.min(
+      seqById.get(a.fromPointId) ?? 99999,
+      seqById.get(a.toPointId) ?? 99999,
+    );
+    const seqB = Math.min(
+      seqById.get(b.fromPointId) ?? 99999,
+      seqById.get(b.toPointId) ?? 99999,
+    );
+    if (seqA !== seqB) return seqA - seqB;
+    return a.createdAt.localeCompare(b.createdAt);
+  });
+
+  const updates: Array<{ spanId: string; labelMode: SpanLabelMode }> = [];
+  let prevSig: string | null = null;
+  let prevPts = new Set<string>();
+
+  for (const sp of ordered) {
+    const { mt, bt } = resolveSpanCables(sp);
+    const sig = `${sp.status}|${sp.networkType}|${mt}|${bt}|${sp.cableType}`;
+    if (sp.labelMode === 'VR') {
+      prevSig = sig;
+      prevPts = new Set([sp.fromPointId, sp.toPointId]);
+      continue;
+    }
+
+    const isConnectedToPrev =
+      prevPts.has(sp.fromPointId) || prevPts.has(sp.toPointId);
+    const targetMode: SpanLabelMode =
+      prevSig !== null && isConnectedToPrev && sig === prevSig
+        ? 'LENGTH_ONLY'
+        : 'FULL';
+
+    if ((sp.labelMode ?? 'FULL') !== targetMode) {
+      updates.push({ spanId: sp.id, labelMode: targetMode });
+    }
+    prevSig = sig;
+    prevPts = new Set([sp.fromPointId, sp.toPointId]);
+  }
+
+  return updates;
 }
 
 export function formatSpanFullCableSummary(span: NetworkSpan): string {

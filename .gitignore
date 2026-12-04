@@ -1,9 +1,10 @@
 # Dependencies
 node_modules/
 
-# Vite / TypeScript build outputs
+# Vite / TypeScript / Electron build outputs
 dist/
 dist-ssr/
+dist-electron/
 *.local
 *.tsbuildinfo
 

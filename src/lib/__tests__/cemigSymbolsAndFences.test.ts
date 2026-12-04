@@ -196,6 +196,6 @@ describe('CEMIG standard fences, estais, transformers & switches', () => {
     expect(dxf).toContain('CHAVE_CAMARA');
     expect(dxf).toContain('5FAF');
     expect(dxf).toContain('8FAL');
-    expect(dxf).toContain('75 kVA');
+    expect(dxf).toContain('75kVA');
   });
 });

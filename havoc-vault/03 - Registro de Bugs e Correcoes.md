@@ -1,0 +1,37 @@
+# 03 - Registro de Bugs e Correções
+
+Voltar para [[00 - Painel Principal (Home)]]
+
+---
+
+### [2026-12-04] Padrão CEMIG ND-3.1/ND-3.2, Autoria Exclusiva, Reconexão Wi-Fi/Auto-Backup, Gestão de Serviços e Zoom Legível
+- **Melhorias & Correções Definitivas:**
+  - **Autoria Exclusiva (`Brayan Silva e Neudson Miranda`):** Removidas menções a construtoras terceiras nos carimbos, rodapés PDF, título Electron e metadados DXF (`CROQUI GEORREFERENCIADO — PADRÃO TÉCNICO CEMIG (ND-3.1 / ND-3.2)`).
+  - **Geometria Vetorial ND-3.1 (`CroquiSymbols.tsx`, `dxfExporter.ts`, `PointCaptureModal.tsx`):** Trafo axial com triângulo equilátero de vértice na ponta da haste (`L=10m`), ramo perpendicular 40% apenas com PR-MT + Terra (sem chave na haste), presets com `75 kVA` padrão + Número do Trafo + `P-` Particular, **Chave Fusível** desenhada na linha do vão da rede, **Seccionamento BT (`—||—`)** na borda do poste e **Setas de Encabeçamento** curtas sem `daN`.
+  - **Isolamento por `serviceId`, Reconexão Automática & Auto-Backup (`projectService.ts`, `syncPersistence.ts`, `localWifiSync.ts`, `ServicesManagerModal.tsx`, `App.tsx`):** Cada serviço mantém armazenamento isolado (`havoc_service_<id>` + `Directory.Data/servicos/service_<id>.json` e `backups/backup_<id>.json` `.bak`), fila `Outbox`, reconexão Wi-Fi em 2s, sync delta em `250ms`, autoridade do Host (`FORCE_LOAD_HOST_SERVICE` salvando o serviço anterior do Cliente antes de trocar), botão **Concluir Serviço** e pop-up modal obrigatório de confirmação na exclusão manual.
+  - **Zoom Legível, PDF Full-Area & `.DXF` Físico (`CroquiWorkspace.tsx`, `croquiA4Exporter.ts`, `exportFileHelper.ts`, `file_paths.xml`):** `visualZoomScale` proporcional ao zoom in sem encolher blocos, remoção do painel lateral no PDF `1:500`/`1:1.000` sem caixas escuras gigantes, e anexo físico `.dxf` no Android via `Filesystem.getUri` + `Share.share({ files: [uri] })`.
+  - **Validação:** 26 suítes (104/104 testes passando), APK Android (`Havoc-debug.apk`) e executáveis Windows (`Havoc-Setup-Windows.exe` / `Havoc-Portable-Windows.exe`) gerados.
+
+### [2026-12-03] Deslocamento e sobreposição de rótulos ao dar zoom, pan ou exportar Croqui
+- **Sintoma:** Rótulos arrastados pelo usuário no Croqui ficavam deslocados ou amontoados ao alterar zoom/pan ou ao exportar prancha/relatório.
+- **Causa raiz:** `getEffectiveLabelOffset` só convertia `dE`/`dN` quando `exportSheetOverride` estava ativo, usando `dx`/`dy` em pixels no restante dos casos e somando em cima dos recálculos automáticos de `labelLayouts`.
+- **Correção:** Criado `src/lib/croquiViewport.ts` com `worldToCanvas(worldX + worldOffsetX, worldY + worldOffsetY, viewport)` e `canvasDeltaToWorldOffset`. Todos os arrastes de rótulos agora salvam apenas `(worldOffsetX, worldOffsetY)` em metros UTM e o editor, `DUAL_SPLIT`, exportação 300 DPI, relatório e `.DXF` consomem a mesma função pura.
+- **Commit:** `3714083`
+
+### [2026-12-02] Paginação automática `1:1.000` e rótulos de afastamento arrastáveis (Padrão Remo/CEMIG)
+- **Implementação:** Criado `src/lib/sheetPagination.ts` (`planRealScaleSheets`) com seleção automática `A4 → A3 → A2 → A1`, fatiamento sequencial com 10% de sobreposição, linhas de corte `"CONTINUA NA FOLHA XX"` / `"CONTINUAÇÃO DA FOLHA YY"`, mini-mapa de articulação e PDF multipágina (`generateMultiSheetCroquiPdfBlob`), além de rótulos arrastáveis de afastamento (`curb:*`, `clearance:*`, `pole:*`, `span:*`) com *leader lines*.
+- **Commit:** `c50c8e5`
+
+### [2026-12-02] Cliques de desenho no Croqui deslocados (~240 px nas bordas)
+- **Sintoma:** Ao clicar no SVG do Croqui com ferramentas de desenho, o vértice aparecia longe do cursor.
+- **Causa raiz:** `<svg viewBox="0 0 920 650">` com `preserveAspectRatio="xMidYMid meet"` criava ~240 px de margem lateral em telas largas, e os handlers usavam `((clientX - rect.left) / rect.width) * W`. Além disso, elementos existentes chamavam `stopPropagation()`.
+- **Correção:** Criado `src/lib/svgCoords.ts` (`clientPointToSvgCoords` via `getScreenCTM().inverse()` + `mapRectPointWithMeet`), proteção de `stopPropagation()` durante ferramentas de desenho, captura de ponteiro na caneta livre e mira CAD ao vivo.
+
+### [2026-12-02] Bloqueio de `rollup.win32-x64-msvc.node` no Windows (`ERR_DLOPEN_FAILED`)
+- **Sintoma:** `vite build` e `vitest run` falhavam com *"Uma política de Controle de Aplicativo bloqueou este arquivo"*.
+- **Causa raiz:** Windows Smart App Control bloqueou o addon `.node` sem assinatura do Rollup padrão.
+- **Correção:** Adicionado `"rollup": "npm:@rollup/wasm-node@^4.34.9"` em `devDependencies` + `"overrides": { "rollup": "$rollup" }` no `package.json`.
+
+### [2026-12-02] Exportação `.DXF` silenciosa no Android e `NaN` em podas/cercas sem UTM
+- **Sintoma:** Botão `.DXF` não baixava no Android e podas/ramais/cercas sem `easting`/`northing` pré-calculados geravam `NaN` no arquivo.
+- **Correção:** Substituído download `<a download>` por `Filesystem.writeFile` + `Share.share` no Android (`exportFileHelper.ts`), corrigido `pointMap` → `safeCoordsByPointId` / `resolveSafeUtm` em `dxfExporter.ts`, e adicionados `TABLE LTYPE` + `TABLE STYLE` válidos para AutoCAD R12/2000.

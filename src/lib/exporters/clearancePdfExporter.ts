@@ -208,7 +208,7 @@ export function generateClearancePranchaPdfBlob(
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(100, 116, 139);
     doc.text(
-      `Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Lima Silva | Folha ${p}/${totalPages}`,
+      `Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda | Folha ${p}/${totalPages}`,
       148.5,
       205,
       { align: 'center' },

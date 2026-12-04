@@ -122,11 +122,21 @@ export interface SurveyorProfile {
 export interface LabelOffsetEntry {
   worldOffsetX?: number;
   worldOffsetY?: number;
+  customOffsetUtmX?: number;
+  customOffsetUtmY?: number;
   /** @deprecated Legacy pixel/UTM aliases kept for backwards compatibility */
   dx?: number;
   dy?: number;
   dE?: number;
   dN?: number;
+}
+
+export interface CroquiLayerVisibility {
+  satellite: boolean;
+  curbs: boolean;
+  network: boolean;
+  dimensions: boolean;
+  buildingsAndFences: boolean;
 }
 
 export interface ProjectCroquiSettings {
@@ -142,6 +152,8 @@ export interface ProjectCroquiSettings {
   exportMode?: 'AUTO_SCALE' | 'MANUAL';
   exportScaleDenom?: 500 | 1000 | 2000;
   exportFormatRule?: 'AUTO' | 'A4' | 'A3' | 'A2' | 'A1';
+  layerVisibility?: CroquiLayerVisibility;
+  showDetail1200?: boolean;
 }
 
 export type SatelliteProvider = 'GOOGLE_HYBRID' | 'GOOGLE_SAT' | 'ESRI';
@@ -150,6 +162,7 @@ export interface Project {
   id: string;
   name: string;
   serviceOrder?: string;
+  serviceStatus?: 'em_andamento' | 'concluido';
   municipality: string;
   concessionaire: string;
   feeder?: string;
@@ -197,7 +210,9 @@ export interface SurveyPoint {
   curbOffsetM?: number; // Distância de correção necessária (m)
   curbCorrectionDirection?: string; // Ex: "Recuar", "Avançar"
   pathologies?: PolePathology[]; // Bloco 3: Checkboxes de patologias
-  transformerKva?: number; // e.g. 15, 30, 45, 75, 112.5
+  transformerKva?: number; // e.g. 15, 30, 45, 75, 112.5, 150
+  transformerNumber?: string; // e.g. "419305"
+  transformerOwnership?: 'CEMIG' | 'PARTICULAR';
   transformerPhase?: 'MONOFASICO' | 'TRIFASICO';
   transformerCategory?: TransformerCategory; // Normal, Exclusivo, Chave Deslocada
   blockRotationDeg?: number;
@@ -206,15 +221,19 @@ export interface SurveyPoint {
   hasSurgeArrester?: boolean; // Para-raios MT
   hasSurgeArresterBt?: boolean; // Para-raios BT
   hasBtSectioning?: boolean; // Bloco 5: Seccionamento de BT
+  btSectioningSpanId?: string;
+  btSectioningLabel?: 'NONE' | 'SECCIONAMENTO BT' | 'CONECTAR BT';
+  hasDeadEndArrows?: boolean; // Opção manual "Encabeçamento de Rede"
+  pendingSync?: boolean;
   switchType?: SwitchType;
   luminaireType?: string; // e.g. "LED 150W", "VS 250W"
   luminaireModel?: string; // e.g. "LED Viária", "LED Decorativa"
-  luminaireCode?: string; // Padrão Remo/CEMIG, ex.: "60C-AB", "40C-AB", "60C-BC"
+  luminaireCode?: string; // Padrão CEMIG ND-3.1, ex.: "60C-AB", "40C-AB", "60C-BC"
   luminairePhase?: 'AB' | 'AC' | 'BC' | 'FN';
   luminairePowerW?: number;
   luminaireStatus?: PoleStatus;
   luminaireArm?: string; // e.g. "Braço curvo 2,0m"
-  transformerCode?: string; // ex.: "11096-3-45kVA", "61662-3-75"
+  transformerCode?: string; // ex.: "419305-75", "(419305-75)", "75kVA"
   switchRating?: string; // ex.: "100A-10kA-3H"
   resultantEffortDaN?: number; // ex.: 130, 171.5, 292.6
   resultantEffortAzimuthDeg?: number;
@@ -229,6 +248,16 @@ export interface SurveyPoint {
   updatedAt: string;
 }
 
+export type SpanTracePreset =
+  | 'MT_EXIST'
+  | 'MT_PROJ'
+  | 'MT_RETIRAR'
+  | 'BT_MUX'
+  | 'REDE_IP'
+  | 'ESTAI';
+
+export type SpanLabelMode = 'FULL' | 'LENGTH_ONLY' | 'VR';
+
 export interface NetworkSpan {
   id: string;
   projectId: string;
@@ -236,6 +265,8 @@ export interface NetworkSpan {
   toPointId: string;
   status: PoleStatus;
   networkType: NetworkType;
+  spanStyle?: SpanTracePreset;
+  labelMode?: SpanLabelMode;
   cableType: string; // Combined summary, e.g. "MT: 3x1/0 AWG CAA | BT: 3x70+54,6 mm² Al Mux"
   cableMt?: string;
   cableBt?: string;
@@ -254,6 +285,7 @@ export interface CroquiAnnotation {
   lng2?: number;
   text: string;
   colorHex: string;
+  fontSize?: number;
   createdAt: string;
 }
 
@@ -369,6 +401,7 @@ export interface VectorDrawingStroke {
   layer: VectorDrawingLayer;
   colorHex: string;
   strokeWidth: number;
+  dashStyle?: 'SOLID' | 'DASHED';
   closed?: boolean;
   points: VectorDrawingPoint[];
   createdAt: string;

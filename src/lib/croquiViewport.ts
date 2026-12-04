@@ -159,6 +159,56 @@ export function computeVisibleWorldBounds(viewport: CroquiViewport): UtmBounds {
   };
 }
 
+/**
+ * Expands a UtmBounds box by `marginRatio` (default 15% on each side) for viewport culling.
+ */
+export function expandBounds(bounds: UtmBounds, marginRatio = 0.15): UtmBounds {
+  const spanE = Math.max(1, bounds.maxE - bounds.minE);
+  const spanN = Math.max(1, bounds.maxN - bounds.minN);
+  const padE = spanE * marginRatio;
+  const padN = spanN * marginRatio;
+  return {
+    minE: bounds.minE - padE,
+    maxE: bounds.maxE + padE,
+    minN: bounds.minN - padN,
+    maxN: bounds.maxN + padN,
+  };
+}
+
+/** Returns true if a UTM coordinate lies within the given bounds. */
+export function isPointInBounds(
+  easting: number,
+  northing: number,
+  bounds: UtmBounds,
+): boolean {
+  return (
+    easting >= bounds.minE &&
+    easting <= bounds.maxE &&
+    northing >= bounds.minN &&
+    northing <= bounds.maxN
+  );
+}
+
+/** Returns true if a segment's bounding box intersects the given bounds. */
+export function isSegmentInBounds(
+  e1: number,
+  n1: number,
+  e2: number,
+  n2: number,
+  bounds: UtmBounds,
+): boolean {
+  const segMinE = Math.min(e1, e2);
+  const segMaxE = Math.max(e1, e2);
+  const segMinN = Math.min(n1, n2);
+  const segMaxN = Math.max(n1, n2);
+  return (
+    segMaxE >= bounds.minE &&
+    segMinE <= bounds.maxE &&
+    segMaxN >= bounds.minN &&
+    segMinN <= bounds.maxN
+  );
+}
+
 export function canvasDeltaToWorldOffset(
   dxSvg: number,
   dySvg: number,
@@ -190,17 +240,21 @@ export function resolveLabelWorldOffset(
     return { worldOffsetX: 0, worldOffsetY: 0, hasCustomOffset: false };
   }
   const wx =
-    typeof entry.worldOffsetX === 'number' && Number.isFinite(entry.worldOffsetX)
-      ? entry.worldOffsetX
-      : typeof entry.dE === 'number' && Number.isFinite(entry.dE)
-        ? entry.dE
-        : (entry.dx ?? 0) / Math.max(0.05, legacyScalePxPerM);
+    typeof entry.customOffsetUtmX === 'number' && Number.isFinite(entry.customOffsetUtmX)
+      ? entry.customOffsetUtmX
+      : typeof entry.worldOffsetX === 'number' && Number.isFinite(entry.worldOffsetX)
+        ? entry.worldOffsetX
+        : typeof entry.dE === 'number' && Number.isFinite(entry.dE)
+          ? entry.dE
+          : (entry.dx ?? 0) / Math.max(0.05, legacyScalePxPerM);
   const wy =
-    typeof entry.worldOffsetY === 'number' && Number.isFinite(entry.worldOffsetY)
-      ? entry.worldOffsetY
-      : typeof entry.dN === 'number' && Number.isFinite(entry.dN)
-        ? entry.dN
-        : -(entry.dy ?? 0) / Math.max(0.05, legacyScalePxPerM);
+    typeof entry.customOffsetUtmY === 'number' && Number.isFinite(entry.customOffsetUtmY)
+      ? entry.customOffsetUtmY
+      : typeof entry.worldOffsetY === 'number' && Number.isFinite(entry.worldOffsetY)
+        ? entry.worldOffsetY
+        : typeof entry.dN === 'number' && Number.isFinite(entry.dN)
+          ? entry.dN
+          : -(entry.dy ?? 0) / Math.max(0.05, legacyScalePxPerM);
 
   const hasCustomOffset =
     Math.hypot(wx, wy) > 0.05 ||

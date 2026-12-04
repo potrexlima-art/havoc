@@ -48,22 +48,58 @@ export function formatRemoLuminaireTag(pt: SurveyPoint): string | undefined {
 }
 
 /**
- * Formats Transformer label in Remo/CEMIG pattern:
- * e.g. `11096-3-45kVA`, `61662-3-75`
+ * Formats Transformer identification according to official CEMIG ND-3.1 standard:
+ * - With transformer number (e.g. `419305`, 75kVA):
+ *   - Existente: `419305-75` (or `P-419305-75` if Particular)
+ *   - A Instalar (`IMPLANTAR`): `(419305-75)` (or `(P-419305-75)`)
+ * - Without transformer number:
+ *   - Existente: `75kVA` (or `P-75kVA`)
+ *   - A Instalar (`IMPLANTAR`): `(75kVA)` (or `(P-75kVA)`)
  */
-export function formatRemoTransformerTag(pt: SurveyPoint): string | undefined {
-  if (pt.transformerCode && pt.transformerCode.trim()) {
+export function formatCemigTransformerLabel(pt: SurveyPoint): string | undefined {
+  const num = pt.transformerNumber?.trim() || '';
+  const kva = pt.transformerKva;
+  const ownershipPrefix = pt.transformerOwnership === 'PARTICULAR' ? 'P-' : '';
+
+  if (num && kva) {
+    const base = `${ownershipPrefix}${num}-${kva}`;
+    return pt.status === 'IMPLANTAR' ? `(${base})` : base;
+  }
+
+  if (pt.transformerCode && pt.transformerCode.trim() && !num) {
     return pt.transformerCode.trim();
   }
-  if (!pt.transformerKva) return undefined;
-  const phNum = pt.transformerPhase === 'MONOFASICO' ? '1' : '3';
-  const cat =
-    pt.transformerCategory === 'EXCLUSIVO'
-      ? ' EXCL'
-      : pt.transformerCategory === 'CHAVE_DESLOCADA'
-        ? ' CD'
-        : '';
-  return `${phNum}-${pt.transformerKva}kVA${cat}`;
+
+  if (!kva && !num) return undefined;
+
+  if (kva) {
+    const base = `${ownershipPrefix}${kva}kVA`;
+    return pt.status === 'IMPLANTAR' ? `(${base})` : base;
+  }
+
+  const base = `${ownershipPrefix}${num}`;
+  return pt.status === 'IMPLANTAR' ? `(${base})` : base;
+}
+
+/**
+ * Determines whether a pole requires network dead-end arrows (Encabeçamento)
+ * automatically from CEMIG structures (`CE4`, `SI4`, `CE2`, `CE3`, `N4`, `M4`)
+ * or explicit manual flag `hasDeadEndArrows`.
+ */
+export function isDeadEndStructure(
+  pt: Pick<SurveyPoint, 'structureMt' | 'structureBt' | 'structureConfig' | 'hasDeadEndArrows'>,
+): boolean {
+  if (pt.hasDeadEndArrows === true) return true;
+  if (pt.structureConfig === 'ENCABECADA') return true;
+  const combined = `${pt.structureMt ?? ''} ${pt.structureBt ?? ''}`.toUpperCase();
+  return /\b(CE2|CE3|CE4|SI4|SI-4|N4|M4|B4)\b/.test(combined);
+}
+
+/**
+ * Formats Transformer label in CEMIG ND-3.1 pattern (delegates to formatCemigTransformerLabel).
+ */
+export function formatRemoTransformerTag(pt: SurveyPoint): string | undefined {
+  return formatCemigTransformerLabel(pt);
 }
 
 /**
