@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   CEMIG_COLORS,
+  type CounterPoleTieType,
   type CrossarmCondition,
   type CurbAlignment,
   type ElevationSource,
@@ -24,15 +25,18 @@ import {
   type FenceType,
   type FieldPhoto,
   type GnssFixQuality,
+  type GuyingAnchor,
   type GuyWireType,
   type LiveTelemetry,
   type NetworkSpan,
+  type PointPhotoRef,
   type PoleAiAnalysis,
   type PolePathology,
   type PolePhysicalCondition,
   type PoleStatus,
   type PoleType,
   type Project,
+  type ServiceDropSpec,
   type SpecialEquipmentType,
   type StructureConfig,
   type SurveyPoint,
@@ -41,6 +45,16 @@ import {
   type TransformerCategory,
   type WatermarkMeta,
 } from '../types/models';
+import {
+  SERVICE_DROP_PRESETS,
+  formatServiceDropTag,
+  searchCemigStructures,
+} from '../lib/cemigNormsCatalog';
+import {
+  formatCleanLuminaireBalloon,
+  resolveLuminaireArmCode,
+  resolvePointGuyingAnchors,
+} from '../lib/remoCemigFormatting';
 import { latLngToUtm, utmDistanceM } from '../lib/coords';
 import { formatFixQualityLabel } from '../lib/manualCapture';
 import {
@@ -54,7 +68,7 @@ import {
 import { startHybridSpeechRecognition } from '../lib/voiceRecognitionService';
 import {
   captureHighResFromStream,
-  captureNativeHighResPhoto,
+  captureNativePhotoToMediaDir,
   enqueuePhotoProcessing,
   openMaxResCameraStream,
   persistStampedPhotoToDevice,
@@ -100,6 +114,12 @@ interface PointCaptureModalProps {
   tabletRamSaverMode?: boolean;
   sunlightMode: boolean;
   onClose: () => void;
+  onBeforeNativeCamera?: (pointId: string, lat: number, lng: number) => Promise<void>;
+  onImmediatePhotoCaptured?: (
+    draftPoint: SurveyPoint,
+    newPhoto: FieldPhoto,
+    photoRef: PointPhotoRef,
+  ) => Promise<void>;
   onSavePoint: (
     point: SurveyPoint,
     newPhotos: FieldPhoto[],
@@ -116,6 +136,20 @@ const HEIGHT_LOAD_PRESETS = [
   '12/1000',
   '13/1000',
 ];
+
+function resolvePhotoPreviewSrc(ph: FieldPhoto): string {
+  if (ph.localFileUri && Capacitor.isNativePlatform()) {
+    return Capacitor.convertFileSrc(ph.localFileUri);
+  }
+  return ph.thumbnailDataUrl || ph.dataUrl || ph.localFileUri || '';
+}
+
+function resolvePhotoFullSrc(ph: FieldPhoto): string {
+  if (ph.localFileUri && Capacitor.isNativePlatform()) {
+    return Capacitor.convertFileSrc(ph.localFileUri);
+  }
+  return ph.dataUrl || ph.localFileUri || ph.thumbnailDataUrl || '';
+}
 
 export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   isOpen,
@@ -135,10 +169,14 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   tabletRamSaverMode = false,
   sunlightMode,
   onClose,
+  onBeforeNativeCamera,
+  onImmediatePhotoCaptured,
   onSavePoint,
 }) => {
   const seq = existingPoint?.sequenceNumber ?? nextSequenceNumber;
-  const pointId = existingPoint?.id ?? `pt-${Date.now()}`;
+  const [pointId] = useState<string>(
+    () => existingPoint?.id ?? `pt-${Date.now()}`,
+  );
   const defaultCode =
     existingPoint?.code ?? `PT-${String(seq).padStart(3, '0')}`;
 
@@ -214,8 +252,40 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       initialVoiceDraft?.luminairePowerW ??
       150,
   );
+  const [luminaireArmSize, setLuminaireArmSize] = useState<'C' | 'M' | 'L'>(() =>
+    existingPoint ? resolveLuminaireArmCode(existingPoint) : 'C',
+  );
   const [luminaireArm, setLuminaireArm] = useState(
-    existingPoint?.luminaireArm ?? 'Braço curvo 2,0m',
+    existingPoint?.luminaireArm ?? 'Braço Curto (C)',
+  );
+  const [structureSearch, setStructureSearch] = useState('');
+  const [structureCategoryFilter, setStructureCategoryFilter] = useState<
+    'ALL' | 'COMPACTA' | 'BECO' | 'RURAL' | 'URBANA'
+  >('ALL');
+  const [guyingAnchors, setGuyingAnchors] = useState<GuyingAnchor[]>(() =>
+    existingPoint ? resolvePointGuyingAnchors(existingPoint) : [],
+  );
+  const [isCounterPole, setIsCounterPole] = useState<boolean>(
+    Boolean(existingPoint?.isCounterPole),
+  );
+  const [counterPoleTargetId, setCounterPoleTargetId] = useState<string>(
+    existingPoint?.counterPoleTargetId ?? '',
+  );
+  const [counterPoleTieType, setCounterPoleTieType] =
+    useState<CounterPoleTieType>(
+      existingPoint?.counterPoleTieType ?? 'CRUZETA_A_POSTE',
+    );
+  const [hasServiceDrop, setHasServiceDrop] = useState<boolean>(
+    Boolean(existingPoint?.serviceDrop),
+  );
+  const [serviceDropNorm, setServiceDropNorm] = useState<'ND-5.1' | 'ND-5.2'>(
+    existingPoint?.serviceDrop?.norm ?? 'ND-5.1',
+  );
+  const [serviceDropPhaseType, setServiceDropPhaseType] = useState<
+    ServiceDropSpec['phaseType']
+  >(existingPoint?.serviceDrop?.phaseType ?? 'MONOFASICO');
+  const [serviceDropMetersCount, setServiceDropMetersCount] = useState<number>(
+    existingPoint?.serviceDrop?.metersCount ?? 2,
   );
   const [transformerNumber, setTransformerNumber] = useState(
     existingPoint?.transformerNumber ?? '',
@@ -353,9 +423,29 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   const [voicePartialText, setVoicePartialText] = useState('');
   const stopVoiceRef = useRef<(() => void) | null>(null);
 
-  // Photos & Camera
+  // Photos & Camera + Refs sincronizadas contra stale closure
   const [photos, setPhotos] = useState<FieldPhoto[]>(existingPhotos);
   const [deletedIds, setDeletedIds] = useState<string[]>([]);
+  const latestPhotosRef = useRef<FieldPhoto[]>(photos);
+  const deletedIdsRef = useRef<string[]>(deletedIds);
+  latestPhotosRef.current = photos;
+  deletedIdsRef.current = deletedIds;
+
+  const commitPhotos = (updater: (prev: FieldPhoto[]) => FieldPhoto[]) => {
+    setPhotos((prev) => {
+      const next = updater(prev);
+      latestPhotosRef.current = next;
+      return next;
+    });
+  };
+
+  const commitDeletedIds = (updater: (prev: string[]) => string[]) => {
+    setDeletedIds((prev) => {
+      const next = updater(prev);
+      deletedIdsRef.current = next;
+      return next;
+    });
+  };
   const [fullscreenPhoto, setFullscreenPhoto] = useState<FieldPhoto | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [burstNativeMode, setBurstNativeMode] = useState(false);
@@ -506,12 +596,177 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     stopVoiceRef.current = stop;
   };
 
+  const buildDraftPoint = (
+    currentPhotos: FieldPhoto[],
+    currentDeletedIds: string[],
+  ): SurveyPoint => {
+    const now = new Date().toISOString();
+    const photoRefs: PointPhotoRef[] = currentPhotos
+      .filter((p) => !currentDeletedIds.includes(p.id))
+      .map((p) => ({
+        id: p.id,
+        fileName: p.fileName || `${p.id}.jpg`,
+        relativePath:
+          p.relativePath || `havoc_media/${project.id}/${p.fileName || `${p.id}.jpg`}`,
+        timestamp: p.createdAt,
+        lat: p.watermark.lat,
+        lng: p.watermark.lng,
+      }));
+
+    const firstAnchor = guyingAnchors[0];
+    const resolvedGuyWireType: GuyWireType | undefined =
+      (guyWireType || firstAnchor?.type) || undefined;
+    const resolvedGuyWireLabel =
+      guyWire.trim() ||
+      (resolvedGuyWireType === 'ANCORA_SOLO'
+        ? 'Estai de âncora/solo'
+        : resolvedGuyWireType === 'SUBSOLO_PASSEIO'
+          ? 'Estai de subsolo/passeio'
+          : undefined);
+
+    const armLabelByCode =
+      luminaireArmSize === 'L'
+        ? 'Braço Longo (L)'
+        : luminaireArmSize === 'M'
+          ? 'Braço Médio (M)'
+          : 'Braço Curto (C)';
+
+    const resolvedServiceDrop: ServiceDropSpec | undefined = hasServiceDrop
+      ? {
+          norm: serviceDropNorm,
+          phaseType: serviceDropPhaseType,
+          metersCount:
+            serviceDropNorm === 'ND-5.2' ? Math.max(2, serviceDropMetersCount) : undefined,
+          label: formatServiceDropTag({
+            norm: serviceDropNorm,
+            phaseType: serviceDropPhaseType,
+            metersCount: serviceDropMetersCount,
+          }),
+        }
+      : undefined;
+
+    return {
+      id: pointId,
+      projectId: project.id,
+      code: code.trim() || defaultCode,
+      sequenceNumber: seq,
+      lat: initLat,
+      lng: initLng,
+      easting: initUtm.easting,
+      northing: initUtm.northing,
+      utmZone: initUtm.zone,
+      utmHemisphere: initUtm.hemisphere,
+      elevation: Number(elevation),
+      elevationSource: resolvedElevSource,
+      accuracyM: resolvedAccuracyM,
+      fixQuality: resolvedFixQuality,
+      azimuthDeg: existingPoint?.azimuthDeg ?? telemetry.headingDeg,
+      status,
+      poleType,
+      poleHeightM,
+      poleLoadDaN,
+      heightLoadLegible,
+      structureMt: structureMt.trim() || undefined,
+      structureBt: structureBt.trim() || undefined,
+      structureConfig,
+      physicalCondition,
+      crossarmCondition,
+      curbAlignment,
+      curbOffsetM:
+        curbAlignment === 'FORA_ALINHAMENTO' && curbOffsetM
+          ? Number(curbOffsetM)
+          : undefined,
+      curbCorrectionDirection:
+        curbAlignment === 'FORA_ALINHAMENTO' && curbCorrectionDirection.trim()
+          ? curbCorrectionDirection.trim()
+          : undefined,
+      pathologies: pathologies.length > 0 ? pathologies : undefined,
+      transformerKva: transformerKva ? Number(transformerKva) : undefined,
+      transformerNumber: transformerNumber.trim() || undefined,
+      transformerOwnership: transformerKva ? transformerOwnership : undefined,
+      transformerPhase: transformerKva ? transformerPhase : undefined,
+      transformerCategory: transformerKva ? transformerCategory : undefined,
+      blockRotationDeg: existingPoint?.blockRotationDeg,
+      blockScale: existingPoint?.blockScale,
+      specialEquipment:
+        specialEquipment.length > 0 ? specialEquipment : undefined,
+      hasSurgeArrester,
+      hasSurgeArresterBt,
+      hasBtSectioning,
+      btSectioningSpanId:
+        hasBtSectioning && btSectioningSpanId ? btSectioningSpanId : undefined,
+      btSectioningLabel: hasBtSectioning ? btSectioningLabel : undefined,
+      hasDeadEndArrows,
+      switchType: switchType || undefined,
+      luminaireType: luminaireType.trim() || undefined,
+      luminaireCode: luminaireCode.trim() || undefined,
+      luminairePhase: luminairePhase || undefined,
+      luminaireModel: luminaireType.trim() ? luminaireModel : undefined,
+      luminairePowerW: luminaireType.trim() ? luminairePowerW : undefined,
+      luminaireStatus: luminaireType.trim() ? status : undefined,
+      luminaireArm: luminaireType.trim()
+        ? luminaireArm.trim() || armLabelByCode
+        : undefined,
+      luminaireArmSize: luminaireType.trim() ? luminaireArmSize : undefined,
+      transformerCode: transformerCode.trim() || undefined,
+      switchRating: switchRating.trim() || undefined,
+      resultantEffortDaN: resultantEffortDaN
+        ? Number(resultantEffortDaN)
+        : undefined,
+      removalReason:
+        status === 'RETIRAR' && removalReason.trim()
+          ? removalReason.trim()
+          : undefined,
+      roadAxisOffsetM: roadAxisOffsetM ? Number(roadAxisOffsetM) : undefined,
+      grounding,
+      guyWire: resolvedGuyWireLabel,
+      guyWireType: resolvedGuyWireType,
+      guyWireAzimuthDeg: firstAnchor?.angleDeg ?? existingPoint?.guyWireAzimuthDeg,
+      guyingAnchors: guyingAnchors.length > 0 ? guyingAnchors : undefined,
+      isCounterPole: isCounterPole || undefined,
+      counterPoleTargetId:
+        isCounterPole && counterPoleTargetId ? counterPoleTargetId : undefined,
+      counterPoleTieType:
+        isCounterPole && counterPoleTargetId ? counterPoleTieType : undefined,
+      serviceDrop: resolvedServiceDrop,
+      photos: photoRefs.length > 0 ? photoRefs : undefined,
+      notes: notes.trim(),
+      createdAt: existingPoint?.createdAt ?? now,
+      updatedAt: now,
+    };
+  };
+
   const shootNativeBurstShot = async () => {
     setCameraError('');
     try {
-      const nativeUri = await captureNativeHighResPhoto();
-      if (nativeUri) {
-        setBurstQueue((prev) => [...prev, nativeUri]);
+      await onBeforeNativeCamera?.(pointId, initLat, initLng);
+      const copied = await captureNativePhotoToMediaDir(
+        project.id,
+        pointId,
+        initLat,
+        initLng,
+      );
+      if (copied) {
+        const currentCount = latestPhotosRef.current.length;
+        const meta = buildWatermarkMeta(currentCount, currentCount + 1);
+        const newPhoto: FieldPhoto = {
+          id: copied.photoRef.id,
+          projectId: project.id,
+          pointId,
+          dataUrl: '',
+          thumbnailDataUrl: copied.previewSrc,
+          localFileUri: copied.localFileUri,
+          fileName: copied.photoRef.fileName,
+          relativePath: copied.photoRef.relativePath,
+          watermark: meta,
+          caption: '',
+          createdAt: copied.photoRef.timestamp,
+        };
+        const updatedPhotos = [...latestPhotosRef.current, newPhoto];
+        commitPhotos(() => updatedPhotos);
+        setBurstQueue((prev) => [...prev, copied.previewSrc]);
+        const draftPoint = buildDraftPoint(updatedPhotos, deletedIdsRef.current);
+        await onImmediatePhotoCaptured?.(draftPoint, newPhoto, copied.photoRef);
       }
     } catch {
       setCameraError(
@@ -565,6 +820,11 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   };
 
   const finishBurstCapture = async () => {
+    if (burstNativeMode) {
+      // Fotos nativas já foram copiadas via Filesystem.copy e persistidas imediatamente
+      stopLiveCamera();
+      return;
+    }
     if (burstQueue.length === 0) {
       stopLiveCamera();
       return;
@@ -589,13 +849,13 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     batchSize = 1,
   ) => {
     return enqueuePhotoProcessing(async () => {
-      const idx = photos.length + indexOffset;
-      const total = photos.length + batchSize;
+      const idx = latestPhotosRef.current.length + indexOffset;
+      const total = latestPhotosRef.current.length + batchSize;
       const meta = buildWatermarkMeta(idx, total);
       const { dataUrl, thumbnailDataUrl } = await renderWatermarkedPhoto(
         imageSource,
         meta,
-        { maxDimension: 1600, jpegQuality: 0.80 },
+        { maxDimension: 1024, jpegQuality: 0.72 },
       );
       const newId = `ph-${Date.now()}-${indexOffset}-${Math.random().toString(36).slice(2, 6)}`;
       const localFileUri = await persistStampedPhotoToDevice(newId, dataUrl);
@@ -610,7 +870,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
         caption: '',
         createdAt: meta.capturedAt,
       };
-      setPhotos((prev) => [...prev, newPhoto]);
+      commitPhotos((prev) => [...prev, newPhoto]);
     });
   };
 
@@ -641,19 +901,19 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       caption: '',
       createdAt: meta.capturedAt,
     };
-    setPhotos((prev) => [...prev, newPhoto]);
+    commitPhotos((prev) => [...prev, newPhoto]);
   };
 
   const handleAnalyzePhoto = async (photo: FieldPhoto) => {
     setAnalyzingId(photo.id);
     try {
       const analysis = await analyzePolePhoto(
-        photo.dataUrl,
+        resolvePhotoFullSrc(photo),
         geminiApiKey,
         `${poleType} ${notes}`,
       );
       setAiResult(analysis);
-      setPhotos((prev) =>
+      commitPhotos((prev) =>
         prev.map((p) => (p.id === photo.id ? { ...p, aiAnalysis: analysis } : p)),
       );
     } finally {
@@ -666,7 +926,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     setFenceSavedMsg('');
     try {
       const analysis = await analyzeFencePhoto(
-        photo.dataUrl,
+        resolvePhotoFullSrc(photo),
         geminiApiKey,
         notes,
       );
@@ -728,90 +988,10 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     e.preventDefault();
     setSaving(true);
     try {
-      const now = new Date().toISOString();
-      const point: SurveyPoint = {
-        id: pointId,
-        projectId: project.id,
-        code: code.trim() || defaultCode,
-        sequenceNumber: seq,
-        lat: initLat,
-        lng: initLng,
-        easting: initUtm.easting,
-        northing: initUtm.northing,
-        utmZone: initUtm.zone,
-        utmHemisphere: initUtm.hemisphere,
-        elevation: Number(elevation),
-        elevationSource: resolvedElevSource,
-        accuracyM: resolvedAccuracyM,
-        fixQuality: resolvedFixQuality,
-        azimuthDeg: existingPoint?.azimuthDeg ?? telemetry.headingDeg,
-        status,
-        poleType,
-        poleHeightM,
-        poleLoadDaN,
-        heightLoadLegible,
-        structureMt: structureMt.trim() || undefined,
-        structureBt: structureBt.trim() || undefined,
-        structureConfig,
-        physicalCondition,
-        crossarmCondition,
-        curbAlignment,
-        curbOffsetM:
-          curbAlignment === 'FORA_ALINHAMENTO' && curbOffsetM
-            ? Number(curbOffsetM)
-            : undefined,
-        curbCorrectionDirection:
-          curbAlignment === 'FORA_ALINHAMENTO' && curbCorrectionDirection.trim()
-            ? curbCorrectionDirection.trim()
-            : undefined,
-        pathologies: pathologies.length > 0 ? pathologies : undefined,
-        transformerKva: transformerKva ? Number(transformerKva) : undefined,
-        transformerNumber: transformerNumber.trim() || undefined,
-        transformerOwnership: transformerKva ? transformerOwnership : undefined,
-        transformerPhase: transformerKva ? transformerPhase : undefined,
-        transformerCategory: transformerKva ? transformerCategory : undefined,
-        blockRotationDeg: existingPoint?.blockRotationDeg,
-        blockScale: existingPoint?.blockScale,
-        specialEquipment:
-          specialEquipment.length > 0 ? specialEquipment : undefined,
-        hasSurgeArrester,
-        hasSurgeArresterBt,
-        hasBtSectioning,
-        btSectioningSpanId: hasBtSectioning && btSectioningSpanId ? btSectioningSpanId : undefined,
-        btSectioningLabel: hasBtSectioning ? btSectioningLabel : undefined,
-        hasDeadEndArrows,
-        switchType: switchType || undefined,
-        luminaireType: luminaireType.trim() || undefined,
-        luminaireCode: luminaireCode.trim() || undefined,
-        luminairePhase: luminairePhase || undefined,
-        luminaireModel: luminaireType.trim() ? luminaireModel : undefined,
-        luminairePowerW: luminaireType.trim() ? luminairePowerW : undefined,
-        luminaireStatus: luminaireType.trim() ? status : undefined,
-        luminaireArm: luminaireArm.trim() || undefined,
-        transformerCode: transformerCode.trim() || undefined,
-        switchRating: switchRating.trim() || undefined,
-        resultantEffortDaN: resultantEffortDaN
-          ? Number(resultantEffortDaN)
-          : undefined,
-        removalReason:
-          status === 'RETIRAR' && removalReason.trim()
-            ? removalReason.trim()
-            : undefined,
-        roadAxisOffsetM: roadAxisOffsetM ? Number(roadAxisOffsetM) : undefined,
-        grounding,
-        guyWire:
-          guyWire.trim() ||
-          (guyWireType === 'ANCORA_SOLO'
-            ? 'Estai de âncora/solo'
-            : guyWireType === 'SUBSOLO_PASSEIO'
-              ? 'Estai de subsolo/passeio'
-              : undefined),
-        guyWireType: guyWireType || undefined,
-        notes: notes.trim(),
-        createdAt: existingPoint?.createdAt ?? now,
-        updatedAt: now,
-      };
-      await onSavePoint(point, photos, deletedIds);
+      const currentPhotos = latestPhotosRef.current;
+      const currentDeletedIds = deletedIdsRef.current;
+      const point = buildDraftPoint(currentPhotos, currentDeletedIds);
+      await onSavePoint(point, currentPhotos, currentDeletedIds);
       onClose();
     } finally {
       setSaving(false);
@@ -827,8 +1007,8 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
 
   const modalNode = (
     <div
-      style={{ zIndex: 9999 }}
-      className="fixed inset-0 z-[9999] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      style={{ position: 'fixed', inset: 0, zIndex: 99999, pointerEvents: 'auto' }}
+      className="bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
       <div
         className={`w-full sm:max-w-2xl max-h-[94vh] rounded-t-2xl sm:rounded-2xl border flex flex-col shadow-2xl ${cardBg}`}
@@ -1191,30 +1371,57 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <div>
                 <label className="text-[11px] font-semibold opacity-75">
-                  Estrutura MT (ND 2.7)
+                  Estrutura MT (ND 2.1 / 2.2 / 2.7 / 2.9 / 3.2)
                 </label>
                 <input
                   type="text"
                   value={structureMt}
                   onChange={(e) => setStructureMt(e.target.value)}
-                  placeholder="N1, N2, M3, CE1..."
+                  placeholder="CE1, CEN3, CEN4, BJ, BECO, U1..U4..."
                   className={`mt-1 w-full rounded-lg border px-2.5 py-1.5 text-xs ${inputBg}`}
                 />
-                <div className="flex flex-wrap gap-1 mt-1">
-                  {['N1', 'N2', 'N3', 'N4', 'M3', 'B1', 'CE1', 'CE3', 'CE4'].map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() => setStructureMt(st)}
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                        structureMt === st
-                          ? 'border-sky-400 bg-sky-500/20 text-sky-300'
-                          : 'border-slate-700 opacity-70'
-                      }`}
-                    >
-                      {st}
-                    </button>
-                  ))}
+                <div className="flex items-center gap-1 mt-1">
+                  <input
+                    type="text"
+                    value={structureSearch}
+                    onChange={(e) => setStructureSearch(e.target.value)}
+                    placeholder="Buscar sigla (CEN3, BJ, BECO, U1...)"
+                    className={`flex-1 min-w-0 rounded border px-2 py-0.5 text-[10px] ${inputBg}`}
+                  />
+                  <select
+                    value={structureCategoryFilter}
+                    onChange={(e) =>
+                      setStructureCategoryFilter(
+                        e.target.value as 'ALL' | 'COMPACTA' | 'BECO' | 'RURAL' | 'URBANA',
+                      )
+                    }
+                    className={`rounded border px-1 py-0.5 text-[10px] ${inputBg}`}
+                  >
+                    <option value="ALL">Todas</option>
+                    <option value="COMPACTA">Compacta ND-2.7</option>
+                    <option value="BECO">Beco</option>
+                    <option value="RURAL">Rural U1-U4</option>
+                    <option value="URBANA">Urbana N/M</option>
+                  </select>
+                </div>
+                <div className="flex flex-wrap gap-1 mt-1 max-h-20 overflow-y-auto havoc-scroll">
+                  {searchCemigStructures(structureSearch, structureCategoryFilter)
+                    .filter((item) => item.category !== 'BT')
+                    .map((item) => (
+                      <button
+                        key={item.code}
+                        type="button"
+                        title={`${item.norm} — ${item.description}`}
+                        onClick={() => setStructureMt(item.code)}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                          structureMt === item.code
+                            ? 'border-sky-400 bg-sky-500/20 text-sky-300'
+                            : 'border-slate-700 opacity-75 hover:opacity-100'
+                        }`}
+                      >
+                        {item.code}
+                      </button>
+                    ))}
                 </div>
               </div>
               <div>
@@ -1247,7 +1454,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
               </div>
               <div>
                 <label className="text-[11px] font-semibold opacity-75">
-                  Luminária IP (ND 4.5 — LED / Braço)
+                  Luminária IP (Balão Limpo — C / M / L)
                 </label>
                 <div className="grid grid-cols-3 gap-1 mt-1">
                   <select
@@ -1283,24 +1490,46 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                     className={`rounded-lg border px-1.5 py-1.5 text-[11px] font-mono ${inputBg}`}
                     title="Potência (W)"
                   >
-                    {[50, 60, 80, 100, 120, 150, 180, 240].map((w) => (
+                    {[50, 60, 80, 100, 120, 150, 180, 240, 250].map((w) => (
                       <option key={w} value={w}>
                         {w}W
                       </option>
                     ))}
                   </select>
                   <select
-                    value={luminaireArm}
-                    onChange={(e) => setLuminaireArm(e.target.value)}
-                    className={`rounded-lg border px-1.5 py-1.5 text-[11px] ${inputBg}`}
-                    title="Comprimento do Braço"
+                    value={luminaireArmSize}
+                    onChange={(e) => {
+                      const sz = e.target.value as 'C' | 'M' | 'L';
+                      setLuminaireArmSize(sz);
+                      setLuminaireArm(
+                        sz === 'L'
+                          ? 'Braço Longo (L)'
+                          : sz === 'M'
+                            ? 'Braço Médio (M)'
+                            : 'Braço Curto (C)',
+                      );
+                    }}
+                    className={`rounded-lg border px-1.5 py-1.5 text-[11px] font-bold ${inputBg}`}
+                    title="Tipo de Braço (C/M/L)"
                   >
-                    <option value="Braço 1,0m">Br. 1,0m</option>
-                    <option value="Braço 1,5m">Br. 1,5m</option>
-                    <option value="Braço curvo 2,0m">Br. 2,0m</option>
-                    <option value="Braço longo 3,0m">Br. 3,0m</option>
-                    <option value="Braço longo 4,0m">Br. 4,0m</option>
+                    <option value="C">Curto (C)</option>
+                    <option value="M">Médio (M)</option>
+                    <option value="L">Longo (L)</option>
                   </select>
+                </div>
+                <div className="flex items-center justify-between mt-1 px-2 py-1 rounded bg-slate-900/50 border border-slate-700/50 text-[10px]">
+                  <span className="opacity-75">Balão no Croqui/DXF/PDF:</span>
+                  <span className="font-mono font-black text-amber-300">
+                    {luminaireType.trim()
+                      ? formatCleanLuminaireBalloon({
+                          luminaireCode,
+                          luminairePowerW,
+                          luminaireType,
+                          luminaireArm,
+                          luminaireArmSize,
+                        }) || '—'
+                      : 'Sem IP'}
+                  </span>
                 </div>
                 <div className="grid grid-cols-2 gap-1.5 mt-1">
                   <input
@@ -1853,54 +2082,238 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="space-y-3">
               <div>
-                <label className="text-[11px] font-semibold opacity-75 block mb-1">
-                  Estai no Poste
-                </label>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      ['', 'Nenhum'],
-                      ['ANCORA_SOLO', 'Âncora / Solo'],
-                      ['SUBSOLO_PASSEIO', 'Subsolo / Passeio'],
-                    ] as const
-                  ).map(([val, lbl]) => {
-                    const active = guyWireType === val;
-                    return (
-                      <button
-                        key={val || 'NONE'}
-                        type="button"
-                        onClick={() => {
-                          setGuyWireType(val);
-                          if (!val) setGuyWire('');
-                          else if (val === 'ANCORA_SOLO')
-                            setGuyWire('Estai de âncora/solo');
-                          else setGuyWire('Estai de subsolo/passeio');
-                        }}
-                        className={`p-1.5 rounded-lg border text-[10px] font-bold flex flex-col items-center gap-1 ${
-                          active
-                            ? 'border-amber-500 bg-amber-500/20 text-amber-300'
-                            : 'border-slate-700 opacity-75'
-                        }`}
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-[11px] font-semibold opacity-75">
+                    Estais no Poste ({guyingAnchors.length}) — Rotação Livre 360°
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const defaultType: GuyWireType = guyWireType || 'ANCORA_SOLO';
+                      const nextIdx = guyingAnchors.length + 1;
+                      const nextAngle = ((nextIdx - 1) * 45) % 360;
+                      setGuyingAnchors((prev) => [
+                        ...prev,
+                        {
+                          id: `est-${Date.now()}-${nextIdx}`,
+                          angleDeg: nextAngle,
+                          lengthM: 6,
+                          type: defaultType,
+                        },
+                      ]);
+                      if (!guyWireType) {
+                        setGuyWireType('ANCORA_SOLO');
+                        setGuyWire('Estai de âncora/solo');
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/50 text-amber-300 text-[10px] font-black"
+                  >
+                    + Adicionar Estai
+                  </button>
+                </div>
+
+                {guyingAnchors.length > 0 ? (
+                  <div className="space-y-1.5">
+                    {guyingAnchors.map((anc, aIdx) => (
+                      <div
+                        key={anc.id}
+                        className="rounded-lg border border-slate-700/70 bg-slate-900/50 p-2 flex flex-wrap items-center gap-2 text-[10px]"
                       >
-                        {val ? (
-                          <svg width={36} height={18} viewBox="-4 -9 34 18">
-                            <GuyWireSymbol
-                              type={val}
-                              color={CEMIG_COLORS[status].hex}
-                              scale={0.9}
-                            />
-                          </svg>
-                        ) : (
-                          <span className="h-[18px] flex items-center text-[10px] opacity-60">
-                            —
-                          </span>
-                        )}
-                        <span className="text-center leading-tight">{lbl}</span>
-                      </button>
-                    );
-                  })}
+                        <span className="font-black text-amber-300 min-w-[54px]">
+                          Estai {aIdx + 1}
+                        </span>
+                        <select
+                          value={anc.type ?? 'ANCORA_SOLO'}
+                          onChange={(e) => {
+                            const tp = e.target.value as GuyWireType;
+                            setGuyingAnchors((prev) =>
+                              prev.map((x) =>
+                                x.id === anc.id ? { ...x, type: tp } : x,
+                              ),
+                            );
+                          }}
+                          className={`rounded border px-1.5 py-1 text-[10px] ${inputBg}`}
+                        >
+                          <option value="ANCORA_SOLO">Âncora / Solo</option>
+                          <option value="SUBSOLO_PASSEIO">Subsolo / Passeio</option>
+                        </select>
+                        <label className="flex items-center gap-1">
+                          <span>Ângulo:</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={360}
+                            value={Math.round(anc.angleDeg)}
+                            onChange={(e) => {
+                              const val = ((Number(e.target.value) % 360) + 360) % 360;
+                              setGuyingAnchors((prev) =>
+                                prev.map((x) =>
+                                  x.id === anc.id ? { ...x, angleDeg: val } : x,
+                                ),
+                              );
+                            }}
+                            className={`w-14 rounded border px-1.5 py-0.5 font-mono text-[10px] ${inputBg}`}
+                          />
+                          <span>°</span>
+                        </label>
+                        <input
+                          type="range"
+                          min={0}
+                          max={359}
+                          value={Math.round(((anc.angleDeg % 360) + 360) % 360)}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            setGuyingAnchors((prev) =>
+                              prev.map((x) =>
+                                x.id === anc.id ? { ...x, angleDeg: val } : x,
+                              ),
+                            );
+                          }}
+                          className="w-20 accent-amber-500"
+                        />
+                        <label className="flex items-center gap-1">
+                          <span>Comp.:</span>
+                          <input
+                            type="number"
+                            step="0.5"
+                            min={2}
+                            max={25}
+                            value={anc.lengthM}
+                            onChange={(e) => {
+                              const len = Math.max(2, Number(e.target.value) || 6);
+                              setGuyingAnchors((prev) =>
+                                prev.map((x) =>
+                                  x.id === anc.id ? { ...x, lengthM: len } : x,
+                                ),
+                              );
+                            }}
+                            className={`w-12 rounded border px-1 py-0.5 font-mono text-[10px] ${inputBg}`}
+                          />
+                          <span>m</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = guyingAnchors.filter((x) => x.id !== anc.id);
+                            setGuyingAnchors(next);
+                            if (next.length === 0) {
+                              setGuyWireType('');
+                              setGuyWire('');
+                            }
+                          }}
+                          className="ml-auto p-1 rounded bg-red-500/20 text-red-400"
+                          title="Remover estai"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[10px] opacity-60">
+                    Nenhum estai adicionado. Clique em &quot;+ Adicionar Estai&quot; para 1, 2, 3 ou mais estais.
+                  </p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {/* Contraposte */}
+                <div className="rounded-lg border border-slate-700/70 p-2 space-y-1.5 bg-slate-900/40">
+                  <label className="flex items-center gap-1.5 text-[11px] font-bold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isCounterPole}
+                      onChange={(e) => setIsCounterPole(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-amber-500"
+                    />
+                    Marcar como Contraposte Vinculado
+                  </label>
+                  {isCounterPole && (
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <select
+                        value={counterPoleTargetId}
+                        onChange={(e) => setCounterPoleTargetId(e.target.value)}
+                        className={`rounded border px-2 py-1 text-[10px] ${inputBg}`}
+                      >
+                        <option value="">Selecionar Poste Principal...</option>
+                        {allPoints
+                          .filter((p) => p.id !== pointId)
+                          .map((p) => (
+                            <option key={p.id} value={p.id}>
+                              Poste {p.code}
+                            </option>
+                          ))}
+                      </select>
+                      <select
+                        value={counterPoleTieType}
+                        onChange={(e) =>
+                          setCounterPoleTieType(e.target.value as CounterPoleTieType)
+                        }
+                        className={`rounded border px-2 py-1 text-[10px] ${inputBg}`}
+                      >
+                        <option value="CRUZETA_A_POSTE">Cruzeta a Poste</option>
+                        <option value="POSTE_A_POSTE">Poste a Poste</option>
+                        <option value="CRUZETA_A_CRUZETA">Cruzeta a Cruzeta</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                {/* Ramal de Ligação / Padrão de Entrada (ND-5.1 / ND-5.2) */}
+                <div className="rounded-lg border border-slate-700/70 p-2 space-y-1.5 bg-slate-900/40">
+                  <label className="flex items-center gap-1.5 text-[11px] font-bold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={hasServiceDrop}
+                      onChange={(e) => setHasServiceDrop(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-sky-500"
+                    />
+                    Ramal de Ligação / Padrão (ND-5.1 / ND-5.2)
+                  </label>
+                  {hasServiceDrop && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <select
+                        value={`${serviceDropNorm}|${serviceDropPhaseType}`}
+                        onChange={(e) => {
+                          const [nrm, phs] = e.target.value.split('|') as [
+                            'ND-5.1' | 'ND-5.2',
+                            ServiceDropSpec['phaseType'],
+                          ];
+                          setServiceDropNorm(nrm);
+                          setServiceDropPhaseType(phs);
+                        }}
+                        className={`flex-1 min-w-0 rounded border px-2 py-1 text-[10px] ${inputBg}`}
+                      >
+                        {SERVICE_DROP_PRESETS.map((pr) => (
+                          <option
+                            key={`${pr.norm}|${pr.phaseType}`}
+                            value={`${pr.norm}|${pr.phaseType}`}
+                          >
+                            {pr.label}
+                          </option>
+                        ))}
+                      </select>
+                      {serviceDropNorm === 'ND-5.2' && (
+                        <label className="flex items-center gap-1 text-[10px]">
+                          <span>Med.:</span>
+                          <input
+                            type="number"
+                            min={2}
+                            max={48}
+                            value={serviceDropMetersCount}
+                            onChange={(e) =>
+                              setServiceDropMetersCount(
+                                Math.max(2, Number(e.target.value) || 2),
+                              )
+                            }
+                            className={`w-12 rounded border px-1 py-0.5 font-mono text-[10px] ${inputBg}`}
+                          />
+                        </label>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1976,21 +2389,33 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
               <label className="text-[11px] font-semibold opacity-75">
-                Braço IP / Estaiamento
+                Braço IP / Observação de Estai
               </label>
               <div className="flex gap-2 mt-1">
-                <input
-                  type="text"
-                  value={luminaireArm}
-                  onChange={(e) => setLuminaireArm(e.target.value)}
-                  placeholder="Braço curvo 2,0m"
+                <select
+                  value={luminaireArmSize}
+                  onChange={(e) => {
+                    const sz = e.target.value as 'C' | 'M' | 'L';
+                    setLuminaireArmSize(sz);
+                    setLuminaireArm(
+                      sz === 'L'
+                        ? 'Braço Longo (L)'
+                        : sz === 'M'
+                          ? 'Braço Médio (M)'
+                          : 'Braço Curto (C)',
+                    );
+                  }}
                   className={`w-1/2 rounded-lg border px-2.5 py-2 text-xs ${inputBg}`}
-                />
+                >
+                  <option value="C">Braço Curto (C)</option>
+                  <option value="M">Braço Médio (M)</option>
+                  <option value="L">Braço Longo (L)</option>
+                </select>
                 <input
                   type="text"
                   value={guyWire}
                   onChange={(e) => setGuyWire(e.target.value)}
-                  placeholder="Estai (se houver)"
+                  placeholder="Obs. Estai (se houver)"
                   className={`w-1/2 rounded-lg border px-2.5 py-2 text-xs ${inputBg}`}
                 />
               </div>
@@ -2144,7 +2569,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 ) : (
                   <div className="rounded-lg border border-slate-700 bg-slate-900/80 p-3 text-center space-y-2">
                     <p className="text-[11px] opacity-80">
-                      Cada clique dispara a câmera nativa em alta resolução usando Uri (sem estouro de RAM) e adiciona à fila deste ponto.
+                      Cada clique dispara a câmera nativa (`width: 1024`, `quality: 65`, `Uri`) e salva imediatamente em `Directory.Data/havoc_media/` sem sobrecarregar a memória.
                     </p>
                   </div>
                 )}
@@ -2341,7 +2766,9 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                       title="Visualizar foto em tela cheia"
                     >
                       <img
-                        src={ph.dataUrl}
+                        src={resolvePhotoPreviewSrc(ph)}
+                        loading="lazy"
+                        decoding="async"
                         alt={formatPhotoSequenceLabel(code, idx, photos.length)}
                         className="w-full h-40 object-cover"
                       />
@@ -2359,7 +2786,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                         value={ph.caption ?? ph.watermark.caption ?? ''}
                         onChange={(e) => {
                           const nextCap = e.target.value;
-                          setPhotos((prev) =>
+                          commitPhotos((prev) =>
                             prev.map((x) =>
                               x.id === ph.id
                                 ? {
@@ -2403,8 +2830,8 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            setDeletedIds((d) => [...d, ph.id]);
-                            setPhotos((p) => p.filter((x) => x.id !== ph.id));
+                            commitDeletedIds((d) => [...d, ph.id]);
+                            commitPhotos((p) => p.filter((x) => x.id !== ph.id));
                           }}
                           className="p-1.5 rounded bg-red-500/20 text-red-400"
                           title="Excluir somente esta foto"
@@ -2442,7 +2869,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                   <X className="w-5 h-5" />
                 </button>
                 <img
-                  src={fullscreenPhoto.dataUrl}
+                  src={resolvePhotoFullSrc(fullscreenPhoto)}
                   alt={fullscreenPhoto.caption || code}
                   className="max-w-full max-h-[82vh] object-contain rounded-lg"
                 />

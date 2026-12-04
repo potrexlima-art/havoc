@@ -1,5 +1,9 @@
 import { jsPDF } from 'jspdf';
 import type { Project } from '../../types/models';
+import {
+  HAVOC_AUTHORSHIP_FOOTER,
+  HAVOC_CEMIG_HEADER_TITLE,
+} from '../remoCemigFormatting';
 
 export type CroquiSheetFormat = 'A1' | 'A2' | 'A3' | 'A4';
 
@@ -276,11 +280,11 @@ export async function renderCroquiSvgToA4CanvasPng(
       ctx.fillStyle = '#0F172A';
       ctx.fillRect(sx, sy, sw, headerH);
       ctx.fillStyle = '#F59E0B';
-      ctx.font = `bold ${Math.round(3.6 * pxPerMm)}px sans-serif`;
+      ctx.font = `bold ${Math.round(2.75 * pxPerMm)}px sans-serif`;
       ctx.fillText(
-        `CROQUI GEORREFERENCIADO — PADRÃO TÉCNICO CEMIG (ND-3.1 / ND-3.2) (${dims.format} • ${dims.dpi} DPI)`,
+        `${HAVOC_CEMIG_HEADER_TITLE} (${dims.format} • ${dims.dpi} DPI)`,
         sx + Math.round(3 * pxPerMm),
-        sy + Math.round(5.2 * pxPerMm),
+        sy + Math.round(5.1 * pxPerMm),
       );
 
       const surv = options.project.surveyor;
@@ -312,7 +316,7 @@ export async function renderCroquiSvgToA4CanvasPng(
       ctx.fillStyle = '#475569';
       ctx.font = `${Math.round(2.2 * pxPerMm)}px sans-serif`;
       ctx.fillText(
-        'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda',
+        HAVOC_AUTHORSHIP_FOOTER,
         sx + Math.round(3 * pxPerMm),
         sy + stampH - Math.round(1.6 * pxPerMm),
       );
@@ -387,19 +391,20 @@ export function generateCroquiA4PdfBlob(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
     doc.text(
-      `CROQUI ${dims.format} (${dims.dpi} DPI) — ${options.project.name}`,
+      `${HAVOC_CEMIG_HEADER_TITLE} — ${dims.format} (${dims.dpi} DPI) — ${options.project.name}`,
       m + 6,
       m + 12,
+      { maxWidth: dims.widthMm - m * 2 - 12 },
     );
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.text(
       `Município: ${options.project.municipality} | Concessionária: ${options.project.concessionaire} | Datum: ${options.project.datum} UTM ${options.project.utmZone}${options.project.utmHemisphere}`,
       m + 6,
-      m + 20,
+      m + 22,
     );
     doc.text(
-      'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda',
+      HAVOC_AUTHORSHIP_FOOTER,
       dims.widthMm / 2,
       dims.heightMm - m - 3,
       { align: 'center' },

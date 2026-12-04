@@ -14,9 +14,19 @@ export const CEMIG_BT_CABLE_PRESETS = [
 ] as const;
 
 export const CEMIG_MT_CABLE_PRESETS = [
+  '1#4 AWG CAA',
+  '1#2 AWG CAA',
+  '1#1/0 AWG CAA',
+  '3#4 AWG CAA',
+  '3#2 AWG CAA',
+  '3#1/0 AWG CAA',
   '3x1/0 AWG CAA',
   '3x4/0 AWG CAA',
   '3x336,4 MCM CAA',
+  'Aço Galvanizado 3 fios (MRT)',
+  '3#50mm² XLPE + Mensageiro 9,5mm',
+  '3#150mm² XLPE + Mensageiro 9,5mm',
+  '3#185mm² XLPE + Mensageiro 9,5mm',
   '3x50 mm² Protegido (Compacta)',
   '3x150 mm² Protegido (Compacta)',
   'Sem MT',

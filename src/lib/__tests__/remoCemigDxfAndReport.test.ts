@@ -65,13 +65,13 @@ describe('Remo/CEMIG Composite Formatting, Resilient DXF & Road Clearance Report
       updatedAt: '2026-12-02T14:01:00Z',
     };
     expect(formatRemoPoleSpec(pExist)).toBe('11-300DT');
-    expect(formatRemoLuminaireTag(pExist)).toBe('60C-AB');
+    expect(formatRemoLuminaireTag(pExist)).toBe('60W C');
     expect(formatRemoEffortTag(171.5)).toBe('171,5daN');
     expect(formatPoleNumberBalloon(1)).toBe('01');
 
     const legend = collectProjectLuminaireLegend([pExist]);
     expect(legend).toHaveLength(1);
-    expect(legend[0].code).toBe('60C-AB');
+    expect(legend[0].code).toBe('60W C');
     expect(legend[0].count).toBe(1);
   });
 
@@ -181,7 +181,7 @@ describe('Remo/CEMIG Composite Formatting, Resilient DXF & Road Clearance Report
     expect(dxf).toContain('ENDSEC\n0\nEOF');
     expect(dxf).toContain('11096-3-45kVA');
     expect(dxf).toContain('100A-10kA-3H');
-    expect(dxf).toContain('60C-AB');
+    expect(dxf).toContain('60W C');
     expect(dxf).toContain('ESTRUTURAS_ENCABECAMENTO');
     expect(dxf).not.toContain('171,5daN');
     expect(dxf).toContain('11-300DT | Poste retirado deteriorado');
@@ -232,7 +232,7 @@ describe('Remo/CEMIG Composite Formatting, Resilient DXF & Road Clearance Report
     expect(rows).toHaveLength(1);
     expect(rows[0].poleAndStructure).toContain('11-300DT');
     expect(rows[0].curbOffsetAndAlignment).toContain('0.45 m');
-    expect(rows[0].equipmentIpAndNotes).toContain('IP: 60C-AB');
+    expect(rows[0].equipmentIpAndNotes).toContain('IP: 60W C');
 
     const pdf = generatePdfBlob(bundle);
     expect(pdf).toBeInstanceOf(Blob);

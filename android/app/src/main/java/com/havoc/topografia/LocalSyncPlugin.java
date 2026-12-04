@@ -229,15 +229,23 @@ public class LocalSyncPlugin extends Plugin {
             }
 
             String body = "";
+            byte[] bodyBytes = new byte[0];
             if (contentLength > 0 && contentLength < 25 * 1024 * 1024) {
-                byte[] bodyBytes = new byte[contentLength];
+                bodyBytes = new byte[contentLength];
                 int readTotal = 0;
                 while (readTotal < contentLength) {
                     int r = in.read(bodyBytes, readTotal, contentLength - readTotal);
                     if (r == -1) break;
                     readTotal += r;
                 }
-                body = new String(bodyBytes, 0, readTotal, StandardCharsets.UTF_8);
+                if (readTotal != contentLength) {
+                    byte[] trimmed = new byte[readTotal];
+                    System.arraycopy(bodyBytes, 0, trimmed, 0, readTotal);
+                    bodyBytes = trimmed;
+                }
+                if (!path.startsWith("/media/upload")) {
+                    body = new String(bodyBytes, StandardCharsets.UTF_8);
+                }
             }
 
             if ("OPTIONS".equalsIgnoreCase(method)) {
@@ -361,9 +369,95 @@ public class LocalSyncPlugin extends Plugin {
                 }
             }
 
+            if (path.startsWith("/media/upload") && "POST".equalsIgnoreCase(method)) {
+                String serviceIdParam = extractQueryParam(path, "serviceId").replaceAll("[^a-zA-Z0-9_-]", "_");
+                String fileNameParam = extractQueryParam(path, "fileName").replaceAll("[^a-zA-Z0-9._-]", "_");
+                if (serviceIdParam.isEmpty() || fileNameParam.isEmpty()) {
+                    sendResponse(sock.getOutputStream(), 400, "Bad Request", "{\"error\":\"serviceId ou fileName ausente\"}");
+                    return;
+                }
+                File mediaDir = new File(new File(getContext().getFilesDir(), "havoc_media"), serviceIdParam);
+                if (!mediaDir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    mediaDir.mkdirs();
+                }
+                File targetFile = new File(mediaDir, fileNameParam);
+                byte[] bytesToWrite = bodyBytes;
+                // Se vier como Base64 em texto (ex.: browser/JSON fallback), decodifica antes de salvar
+                if (bytesToWrite.length > 0 && bytesToWrite[0] == '{') {
+                    String asJson = new String(bytesToWrite, StandardCharsets.UTF_8);
+                    JSONObject obj = new JSONObject(asJson);
+                    String b64 = obj.optString("base64", "");
+                    if (!b64.isEmpty()) {
+                        int commaIdx = b64.indexOf(',');
+                        if (commaIdx >= 0) b64 = b64.substring(commaIdx + 1);
+                        bytesToWrite = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+                    }
+                }
+                try (FileOutputStream fos = new FileOutputStream(targetFile)) {
+                    fos.write(bytesToWrite);
+                }
+                String relPath = "havoc_media/" + serviceIdParam + "/" + fileNameParam;
+                JSObject ev = new JSObject();
+                ev.put("serviceId", serviceIdParam);
+                ev.put("fileName", fileNameParam);
+                ev.put("relativePath", relPath);
+                notifyListeners("mediaFileReceived", ev);
+                sendResponse(sock.getOutputStream(), 200, "OK", "{\"ok\":true,\"relativePath\":\"" + relPath + "\"}");
+                return;
+            }
+
+            if (path.startsWith("/media/download/") && "GET".equalsIgnoreCase(method)) {
+                String cleanPath = path.split("\\?")[0];
+                String suffix = cleanPath.substring("/media/download/".length());
+                String[] segs = suffix.split("/");
+                if (segs.length >= 2) {
+                    String safeService = segs[0].replaceAll("[^a-zA-Z0-9_-]", "_");
+                    String safeFile = segs[1].replaceAll("[^a-zA-Z0-9._-]", "_");
+                    File targetFile = new File(new File(new File(getContext().getFilesDir(), "havoc_media"), safeService), safeFile);
+                    if (targetFile.exists()) {
+                        byte[] imgBytes = new byte[(int) targetFile.length()];
+                        try (FileInputStream fis = new FileInputStream(targetFile)) {
+                            int rTotal = 0;
+                            while (rTotal < imgBytes.length) {
+                                int r = fis.read(imgBytes, rTotal, imgBytes.length - rTotal);
+                                if (r == -1) break;
+                                rTotal += r;
+                            }
+                        }
+                        sendBinaryResponse(sock.getOutputStream(), 200, "OK", "image/jpeg", imgBytes);
+                        return;
+                    }
+                }
+                sendResponse(sock.getOutputStream(), 404, "Not Found", "{\"error\":\"Arquivo de mídia não encontrado\"}");
+                return;
+            }
+
             sendResponse(sock.getOutputStream(), 404, "Not Found", "{\"error\":\"Not found\"}");
         } catch (Exception ignored) {
         }
+    }
+
+    private String extractQueryParam(String path, String key) {
+        int qIdx = path.indexOf(key + "=");
+        if (qIdx < 0) return "";
+        String tail = path.substring(qIdx + key.length() + 1);
+        int amp = tail.indexOf('&');
+        return amp >= 0 ? tail.substring(0, amp) : tail;
+    }
+
+    private void sendBinaryResponse(OutputStream out, int status, String statusText, String contentType, byte[] bytes) throws IOException {
+        String headers =
+            "HTTP/1.1 " + status + " " + statusText + "\r\n" +
+            "Content-Type: " + contentType + "\r\n" +
+            "Access-Control-Allow-Origin: *\r\n" +
+            "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
+            "Access-Control-Allow-Headers: Content-Type\r\n" +
+            "Content-Length: " + bytes.length + "\r\n" +
+            "Connection: close\r\n\r\n";
+        out.write(headers.getBytes(StandardCharsets.UTF_8));
+        if (bytes.length > 0) out.write(bytes);
+        out.flush();
     }
 
     private void sendResponse(OutputStream out, int status, String statusText, String body) throws IOException {

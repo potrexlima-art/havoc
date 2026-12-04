@@ -1,6 +1,5 @@
 import {
   CEMIG_COLORS,
-  type GuyWireType,
   type NetworkSpan,
   type PoleStatus,
   type SurveyPoint,
@@ -15,15 +14,20 @@ import { computeClearanceFootprintUtm } from '../clearanceTemplates';
 import { findCemigBlockDefinition } from '../cemigBlocksCatalog';
 import { latLngToUtm } from '../coords';
 import {
+  HAVOC_AUTHORSHIP_FOOTER,
+  HAVOC_CEMIG_HEADER_TITLE,
   formatCemigTransformerLabel,
+  formatCleanLuminaireBalloon,
+  formatCounterPoleTieLabel,
   formatPoleCurbClearanceTag,
   formatPoleNumberBalloon,
-  formatRemoLuminaireTag,
   formatRemoPoleSpec,
   formatRemoSwitchTag,
   isDeadEndStructure,
+  resolvePointGuyingAnchors,
   resolveRemovalAnnotation,
 } from '../remoCemigFormatting';
+import { formatServiceDropTag } from '../cemigNormsCatalog';
 import { planRealScaleSheets } from '../sheetPagination';
 import { resolveLabelWorldOffset } from '../croquiViewport';
 import type { ExportBundle } from './types';
@@ -98,18 +102,6 @@ function rotateOffset(dx: number, dy: number, deg: number): [number, number] {
   const c = Math.cos(rad);
   const s = Math.sin(rad);
   return [dx * c - dy * s, dx * s + dy * c];
-}
-
-function resolvePointGuyWireType(
-  pt: Pick<SurveyPoint, 'guyWireType' | 'guyWire'>,
-): GuyWireType | null {
-  if (pt.guyWireType) return pt.guyWireType;
-  const text = (pt.guyWire ?? '').toLowerCase();
-  if (!text.trim()) return null;
-  if (text.includes('subsolo') || text.includes('passeio')) {
-    return 'SUBSOLO_PASSEIO';
-  }
-  return 'ANCORA_SOLO';
 }
 
 function resolveSpanDxfLayer(span: NetworkSpan): string {
@@ -706,7 +698,7 @@ function cleanDxfText(value: unknown): string {
     .replace(/[^\x20-\x7E\u00B0\u00B1\u00B2\u00B3\u00B5\u00D8\u00F8]/g, ' ')
     .replace(/[\r\n]+/g, ' ')
     .trim()
-    .slice(0, 120);
+    .slice(0, 240);
 }
 
 export function generateDxfString(bundle: ExportBundle): string {
@@ -933,6 +925,8 @@ export function generateDxfString(bundle: ExportBundle): string {
     dxfLayerDef('AFASTAMENTO_EDIFICACAO', 6), // Magenta (ou Vermelho por entidade se inseguro)
     dxfLayerDef('CEMIG_RAMAIS', 4), // Ciano
     dxfLayerDef('PRANCHAS_ARTICULACAO', 6), // Articulações e linhas de corte de folhas (1:1000)
+    dxfLayerDef('CONTRAPOSTES', 5), // Contrapostes vinculados e amarrações
+    dxfLayerDef('RAMAIS_ND51_ND52', 4), // Ramais de Ligação / Padrões ND-5.1 e ND-5.2
     '0',
     'ENDTAB',
     '0',
@@ -961,32 +955,62 @@ export function generateDxfString(bundle: ExportBundle): string {
 
   const labelOffsets = bundle.project?.croquiSettings?.labelOffsets;
 
-  // Responsible Surveyor Metadata Text Header in CEMIG_TEXTOS
+  // Official CEMIG Header + Surveyor Metadata + Authorship Footer in CEMIG_TEXTOS
   const surv = bundle.project.surveyor;
   const respName = surv?.fullName || bundle.project.responsibleEngineer;
   const respCre = surv?.registryNumber || bundle.project.crea;
-  if (respName || respCre || surv?.equipment) {
-    out.push(
-      '0',
-      'TEXT',
-      '8',
-      'CEMIG_TEXTOS',
-      '62',
-      '7',
-      '10',
-      minE.toFixed(3),
-      '20',
-      (maxN + 6.0).toFixed(3),
-      '30',
-      '0.0',
-      '40',
-      '1.0',
-      '1',
-      cleanDxfText(
-        `SERVICO: ${bundle.project.name} | RESP. TECNICO: ${respName || '-'} | CREA/CFT: ${respCre || '-'} | EQUIP: ${surv?.equipment || '-'} | Havoc (Brayan Silva & Neudson Miranda)`,
-      ),
-    );
-  }
+  out.push(
+    '0',
+    'TEXT',
+    '8',
+    'CEMIG_TEXTOS',
+    '62',
+    '7',
+    '10',
+    minE.toFixed(3),
+    '20',
+    (maxN + 6.0).toFixed(3),
+    '30',
+    '0.0',
+    '40',
+    '1.0',
+    '1',
+    cleanDxfText(HAVOC_CEMIG_HEADER_TITLE),
+    '0',
+    'TEXT',
+    '8',
+    'CEMIG_TEXTOS',
+    '62',
+    '7',
+    '10',
+    minE.toFixed(3),
+    '20',
+    (maxN + 4.4).toFixed(3),
+    '30',
+    '0.0',
+    '40',
+    '0.95',
+    '1',
+    cleanDxfText(
+      `SERVICO: ${bundle.project.name} | RESP. TECNICO: ${respName || '-'} | CREA/CFT: ${respCre || '-'} | EQUIP: ${surv?.equipment || '-'}`,
+    ),
+    '0',
+    'TEXT',
+    '8',
+    'CEMIG_TEXTOS',
+    '62',
+    '7',
+    '10',
+    minE.toFixed(3),
+    '20',
+    (maxN + 2.9).toFixed(3),
+    '30',
+    '0.0',
+    '40',
+    '0.85',
+    '1',
+    cleanDxfText(HAVOC_AUTHORSHIP_FOOTER),
+  );
 
   // Insert poles as BLOCK INSERT + ATTRIBs + CEMIG ND-3.1 composite tags
   for (const pt of points) {
@@ -999,7 +1023,7 @@ export function generateDxfString(bundle: ExportBundle): string {
     const z = ptCoords.elevation.toFixed(3);
     const structStr = [pt.structureMt, pt.structureBt].filter(Boolean).join('/') || '-';
     const remoPoleSpec = formatRemoPoleSpec(pt);
-    const remoLum = formatRemoLuminaireTag(pt);
+    const remoLum = formatCleanLuminaireBalloon(pt);
     const remoTrafo = formatCemigTransformerLabel(pt);
     const descStr = cleanDxfText(
       `${remoPoleSpec} ${remoLum ?? ''} ${remoTrafo ? `Trafo ${remoTrafo}` : ''}`.trim(),
@@ -1283,14 +1307,18 @@ export function generateDxfString(bundle: ExportBundle): string {
       );
     };
 
-    const gwType = resolvePointGuyWireType(pt);
-    if (gwType) {
+    const guyingAnchors = resolvePointGuyingAnchors(pt);
+    for (const anc of guyingAnchors) {
+      const ang =
+        anc.id === 'legacy-guy-1' && !pt.guyingAnchors?.length
+          ? safeNum(anc.angleDeg, 45) + rot
+          : safeNum(anc.angleDeg, 0);
       pushPoleAttach(
         'ESTAIS',
-        gwType === 'SUBSOLO_PASSEIO' ? 'ESTAI_SUBSOLO' : 'ESTAI_ANCORA',
+        anc.type === 'SUBSOLO_PASSEIO' ? 'ESTAI_SUBSOLO' : 'ESTAI_ANCORA',
         0,
         0,
-        safeNum(pt.guyWireAzimuthDeg, 45) + rot,
+        ang,
       );
     }
 
@@ -1314,25 +1342,25 @@ export function generateDxfString(bundle: ExportBundle): string {
     }
     const primarySpanDeg = spanAnglesDxf[0]?.deg ?? 0;
 
-    // 1. Setas curtas de encabeçamento encostadas na borda do poste (SEM texto daN)
+    // 1. Seta invertida de encabeçamento: ponta (apex) em 0.8*scl encostada na borda do poste apontando para o centro, base para fora (SEM texto daN)
     if (isDeadEndStructure(pt)) {
       const deadEndAngles =
         spanAnglesDxf.length > 0 ? spanAnglesDxf.map((s) => s.deg) : [0, 180];
       for (const ang of deadEndAngles) {
-        const [a0x, a0y] = rotateOffset(0.8 * scl, 0, ang);
-        const [a1x, a1y] = rotateOffset(1.85 * scl, 0, ang);
-        const [h1x, h1y] = rotateOffset(1.38 * scl, 0.36 * scl, ang);
-        const [h2x, h2y] = rotateOffset(1.38 * scl, -0.36 * scl, ang);
+        const [apexX, apexY] = rotateOffset(0.8 * scl, 0, ang);
+        const [tailX, tailY] = rotateOffset(1.85 * scl, 0, ang);
+        const [b1x, b1y] = rotateOffset(1.42 * scl, 0.38 * scl, ang);
+        const [b2x, b2y] = rotateOffset(1.42 * scl, -0.38 * scl, ang);
         out.push(
           '0', 'LINE', '8', 'ESTRUTURAS_ENCABECAMENTO', '62', String(aci),
-          '10', (ptCoords.easting + a0x).toFixed(3), '20', (ptCoords.northing + a0y).toFixed(3), '30', z,
-          '11', (ptCoords.easting + a1x).toFixed(3), '21', (ptCoords.northing + a1y).toFixed(3), '31', z,
+          '10', (ptCoords.easting + apexX).toFixed(3), '20', (ptCoords.northing + apexY).toFixed(3), '30', z,
+          '11', (ptCoords.easting + tailX).toFixed(3), '21', (ptCoords.northing + tailY).toFixed(3), '31', z,
           '0', 'LINE', '8', 'ESTRUTURAS_ENCABECAMENTO', '62', String(aci),
-          '10', (ptCoords.easting + h1x).toFixed(3), '20', (ptCoords.northing + h1y).toFixed(3), '30', z,
-          '11', (ptCoords.easting + a1x).toFixed(3), '21', (ptCoords.northing + a1y).toFixed(3), '31', z,
+          '10', (ptCoords.easting + b1x).toFixed(3), '20', (ptCoords.northing + b1y).toFixed(3), '30', z,
+          '11', (ptCoords.easting + apexX).toFixed(3), '21', (ptCoords.northing + apexY).toFixed(3), '31', z,
           '0', 'LINE', '8', 'ESTRUTURAS_ENCABECAMENTO', '62', String(aci),
-          '10', (ptCoords.easting + h2x).toFixed(3), '20', (ptCoords.northing + h2y).toFixed(3), '30', z,
-          '11', (ptCoords.easting + a1x).toFixed(3), '21', (ptCoords.northing + a1y).toFixed(3), '31', z,
+          '10', (ptCoords.easting + b2x).toFixed(3), '20', (ptCoords.northing + b2y).toFixed(3), '30', z,
+          '11', (ptCoords.easting + apexX).toFixed(3), '21', (ptCoords.northing + apexY).toFixed(3), '31', z,
         );
       }
     }
@@ -1528,14 +1556,14 @@ export function generateDxfString(bundle: ExportBundle): string {
       }
     }
 
-    // Public Lighting Luminaire vector arm + label on CEMIG_IP layer
-    if (pt.luminaireType || pt.luminairePowerW || pt.luminaireCode) {
-      const lumLabel = remoLum || `${pt.luminaireModel ?? 'LED'} ${pt.luminairePowerW ?? 150}W`;
-      const [ax, ay] = rotateOffset(-1.6 * scl, -1.3 * scl, rot);
-      const [tx, ty] = rotateOffset(-1.9 * scl, -2.1 * scl, rot);
-      const armX = (ptCoords.easting + ax).toFixed(3);
-      const armY = (ptCoords.northing + ay).toFixed(3);
-      pushPoleAttach('CEMIG_IP', 'LUMINARIA_LED', 0, 0, rot);
+    // Public Lighting Luminaire in Clean Text Balloon ONLY (no vector luminaire/arm/circle; e.g. 150W C)
+    if (remoLum) {
+      const customIpOff = resolveLabelUtmOffset(labelOffsets, `ip:${pt.id}`);
+      const [defTx, defTy] = rotateOffset(-2.2 * scl, 2.2 * scl, rot);
+      const tx = customIpOff.moved ? customIpOff.dE : defTx;
+      const ty = customIpOff.moved ? customIpOff.dN : defTy;
+      const lblX = (ptCoords.easting + tx).toFixed(3);
+      const lblY = (ptCoords.northing + ty).toFixed(3);
       out.push(
         '0',
         'LINE',
@@ -1550,25 +1578,11 @@ export function generateDxfString(bundle: ExportBundle): string {
         '30',
         z,
         '11',
-        armX,
+        lblX,
         '21',
-        armY,
+        lblY,
         '31',
         z,
-        '0',
-        'CIRCLE',
-        '8',
-        'CEMIG_IP',
-        '62',
-        String(aci),
-        '10',
-        armX,
-        '20',
-        armY,
-        '30',
-        z,
-        '40',
-        '0.35',
         '0',
         'TEXT',
         '8',
@@ -1576,15 +1590,106 @@ export function generateDxfString(bundle: ExportBundle): string {
         '62',
         String(aci),
         '10',
-        (ptCoords.easting + tx).toFixed(3),
+        lblX,
         '20',
-        (ptCoords.northing + ty).toFixed(3),
+        lblY,
         '30',
         z,
         '40',
-        '0.65',
+        '0.7',
         '1',
-        cleanDxfText(lumLabel),
+        cleanDxfText(remoLum),
+      );
+    }
+
+    // Contraposte vinculado ao Poste Principal (CONTRAPOSTE <POSTE> - <AMARRACAO>)
+    if (pt.isCounterPole && pt.counterPoleTargetId) {
+      const targetPt = points.find((p) => p.id === pt.counterPoleTargetId);
+      const targetCoords = safeCoordsByPointId.get(pt.counterPoleTargetId);
+      if (targetPt && targetCoords) {
+        const mx = ((ptCoords.easting + targetCoords.easting) / 2).toFixed(3);
+        const my = ((ptCoords.northing + targetCoords.northing) / 2 + 0.8).toFixed(3);
+        const tieLbl = formatCounterPoleTieLabel(pt.counterPoleTieType);
+        out.push(
+          '0',
+          'LINE',
+          '8',
+          'CONTRAPOSTES',
+          '62',
+          String(aci),
+          '10',
+          e,
+          '20',
+          n,
+          '30',
+          z,
+          '11',
+          targetCoords.easting.toFixed(3),
+          '21',
+          targetCoords.northing.toFixed(3),
+          '31',
+          targetCoords.elevation.toFixed(3),
+          '0',
+          'TEXT',
+          '8',
+          'CONTRAPOSTES',
+          '62',
+          String(aci),
+          '10',
+          mx,
+          '20',
+          my,
+          '30',
+          z,
+          '40',
+          '0.65',
+          '1',
+          cleanDxfText(`CONTRAPOSTE ${targetPt.code} - ${tieLbl}`),
+        );
+      }
+    }
+
+    // Ramal de Ligação / Padrão de Entrada (ND-5.1 / ND-5.2)
+    const dropTag = formatServiceDropTag(pt.serviceDrop);
+    if (dropTag) {
+      const [dx, dy] = rotateOffset(0, -6.5 * scl, rot);
+      const endX = (ptCoords.easting + dx).toFixed(3);
+      const endY = (ptCoords.northing + dy).toFixed(3);
+      out.push(
+        '0',
+        'LINE',
+        '8',
+        'RAMAIS_ND51_ND52',
+        '62',
+        '4',
+        '10',
+        e,
+        '20',
+        n,
+        '30',
+        z,
+        '11',
+        endX,
+        '21',
+        endY,
+        '31',
+        z,
+        '0',
+        'TEXT',
+        '8',
+        'RAMAIS_ND51_ND52',
+        '62',
+        '4',
+        '10',
+        endX,
+        '20',
+        endY,
+        '30',
+        z,
+        '40',
+        '0.6',
+        '1',
+        cleanDxfText(dropTag),
       );
     }
   }
@@ -2455,7 +2560,7 @@ export function generateDxfString(bundle: ExportBundle): string {
       '1.8',
       '1',
       cleanDxfText(
-        `FOLHA: ${sh.sheetCode} | ESCALA: 1:${sh.scaleDenom} | FORMATO: ${sh.format} | CEMIG ND-3.1 | Havoc (Brayan Silva & Neudson Miranda)`,
+        `FOLHA: ${sh.sheetCode} | ESCALA: 1:${sh.scaleDenom} | FORMATO: ${sh.format} | ${HAVOC_AUTHORSHIP_FOOTER}`,
       ),
     );
   }

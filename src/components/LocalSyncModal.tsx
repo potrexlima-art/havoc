@@ -172,8 +172,8 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({
 
   const modalNode = (
     <div
-      style={{ zIndex: 9999 }}
-      className="fixed inset-0 z-[9999] bg-black/75 backdrop-blur-xs flex items-center justify-center p-3"
+      style={{ position: 'fixed', inset: 0, zIndex: 99999, pointerEvents: 'auto' }}
+      className="bg-black/75 backdrop-blur-xs flex items-center justify-center p-3"
     >
       <div
         className={`w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${cardBg}`}

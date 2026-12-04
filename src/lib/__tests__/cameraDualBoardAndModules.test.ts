@@ -186,7 +186,8 @@ describe('Multi-Format A1-A4 Croqui Exporter & Vector CAD', () => {
     };
     const dxf = generateDxfString(bundle);
     expect(dxf).toContain('CEMIG_IP');
-    expect(dxf).toContain('LED 150W');
+    expect(dxf).toContain('150W C');
+    expect(dxf).not.toContain('INSERT\n8\nCEMIG_IP');
     expect(dxf).toContain('VIAS_MEIO_FIO');
     expect(dxf).toContain('EDIFICACAO_LOTE');
     expect(dxf).toContain('DIVISAS_DESENHO');

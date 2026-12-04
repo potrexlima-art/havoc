@@ -11,9 +11,9 @@ import type {
 } from '../types/models';
 import {
   formatCemigTransformerLabel,
-  formatRemoLuminaireTag,
   formatRemoSwitchTag,
   isDeadEndStructure,
+  resolvePointGuyingAnchors,
 } from '../lib/remoCemigFormatting';
 
 export const CAD_COLORS = {
@@ -804,14 +804,14 @@ export const FuseCutoutOnSpanSymbol: React.FC<{
   </g>
 );
 
-/** Seta curta de encabeçamento encostada na borda do círculo do poste (sem texto daN) */
+/** Seta invertida de encabeçamento com a ponta (`apex`) encostada na borda do círculo do poste apontando para o centro (sem texto daN) */
 export const DeadEndArrowSymbol: React.FC<{
   color: string;
   angleDeg: number;
 }> = ({ color, angleDeg }) => (
   <g transform={`rotate(${angleDeg})`}>
-    <line x1={9} y1={0} x2={17.5} y2={0} stroke={color} strokeWidth={1.8} strokeLinecap="round" />
-    <polygon points="18.5,0 13.5,-3.6 14.8,0 13.5,3.6" fill={color} />
+    <polygon points="9,0 15.2,-3.8 14,0 15.2,3.8" fill={color} />
+    <line x1={14} y1={0} x2={20} y2={0} stroke={color} strokeWidth={1.7} strokeLinecap="round" />
   </g>
 );
 
@@ -916,13 +916,12 @@ export const CompositePoleAttachments: React.FC<{
   color: string;
   spanAnglesDeg?: number[];
   btSectionSpanAngleDeg?: number;
-}> = ({ pt, color, spanAnglesDeg = [], btSectionSpanAngleDeg }) => {
-  const gwType = resolvePointGuyWireType(pt);
+}> = ({ pt, spanAnglesDeg = [], btSectionSpanAngleDeg }) => {
+  const guyingAnchors = resolvePointGuyingAnchors(pt);
   const rot = pt.blockRotationDeg ?? 0;
   const trafoAxisDeg = rot - 90;
   const scl = pt.blockScale ?? 1;
   const statusCol = resolveCadStatusColor(pt.status);
-  const lumTag = formatRemoLuminaireTag(pt);
   const switchTag = formatRemoSwitchTag(pt);
 
   const hasGroupedTrafo =
@@ -937,14 +936,13 @@ export const CompositePoleAttachments: React.FC<{
   const showDeadEndArrows = isDeadEndStructure(pt);
 
   const hasAttachments =
-    Boolean(gwType) ||
+    guyingAnchors.length > 0 ||
     hasGroupedTrafo ||
     hasSwitchOnNetwork ||
     showDeadEndArrows ||
     Boolean(pt.hasSurgeArresterBt) ||
     Boolean(pt.hasBtSectioning) ||
-    Boolean(pt.specialEquipment?.length) ||
-    Boolean(lumTag);
+    Boolean(pt.specialEquipment?.length);
 
   if (!hasAttachments) return null;
 
@@ -956,24 +954,23 @@ export const CompositePoleAttachments: React.FC<{
 
   return (
     <g transform={scaleTransform}>
-      {lumTag && (
-        <LuminaireSymbol
-          label={lumTag}
-          color={
-            pt.luminaireStatus ? resolveCadStatusColor(pt.luminaireStatus) : color
-          }
-          scale={0.95}
-        />
-      )}
-
-      {gwType && (
-        <GuyWireSymbol
-          type={gwType}
-          color={statusCol}
-          angleDeg={(pt.guyWireAzimuthDeg ?? 45) + rot}
-          scale={0.85}
-        />
-      )}
+      {guyingAnchors.map((anc) => {
+        const ang =
+          anc.id === 'legacy-guy-1' && !pt.guyingAnchors?.length
+            ? anc.angleDeg + rot
+            : anc.angleDeg;
+        const ancScale =
+          0.85 * Math.max(0.75, Math.min(1.65, (anc.lengthM ?? 6) / 6));
+        return (
+          <GuyWireSymbol
+            key={anc.id}
+            type={anc.type ?? 'ANCORA_SOLO'}
+            color={statusCol}
+            angleDeg={ang}
+            scale={ancScale}
+          />
+        );
+      })}
 
       {/* Setas curtas de encabeçamento encostadas na borda do poste (sem texto daN) */}
       {showDeadEndArrows &&
@@ -1091,10 +1088,29 @@ export const CemigBlockSymbol: React.FC<{
         <GuyWireSymbol type="SUBSOLO_PASSEIO" color={color} />
       )}
       {kind === 'LUMINARIA_LED' && (
-        <LuminaireSymbol
-          label={powerW ? `LED ${powerW}W` : label || 'LED 150W'}
-          color={color}
-        />
+        <g>
+          <rect
+            x={-16}
+            y={-7.5}
+            width={32}
+            height={15}
+            rx={3.5}
+            fill="#FFFFFF"
+            fillOpacity={0.92}
+            stroke={color}
+            strokeWidth={1.1}
+          />
+          <text
+            x={0}
+            y={2.5}
+            textAnchor="middle"
+            fontSize={7.2}
+            fontWeight="900"
+            fill={color}
+          >
+            {powerW ? `${powerW}W C` : label || '150W C'}
+          </text>
+        </g>
       )}
       {kind === 'SETA_NORTE' && (
         <g>

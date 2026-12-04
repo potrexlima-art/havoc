@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import {
   Bot,
@@ -77,6 +79,7 @@ import {
   stopLocalSyncHost,
   subscribeHostIncomingDelta,
   subscribeHostIncomingSync,
+  subscribeHostMediaReceived,
   subscribeHostPhotoSignals,
   syncClientWithHost,
   updateLocalSyncHostPackage,
@@ -86,7 +89,18 @@ import {
   type SyncDeltaEvent,
   type SyncDeltaType,
 } from './lib/localWifiSync';
-import { globalPhotoSyncQueue } from './lib/photoSyncQueue';
+import {
+  downloadMediaFromPeer,
+  enqueueMediaSync,
+  flushPendingMediaSync,
+  globalPhotoSyncQueue,
+} from './lib/photoSyncQueue';
+import {
+  clearPreCameraCheckpoint,
+  copyCapturedUriToMediaDir,
+  loadPreCameraCheckpoint,
+  savePreCameraCheckpoint,
+} from './lib/nativeCameraService';
 import {
   clearSyncSessionConfig,
   enqueueOutboxDelta,
@@ -807,6 +821,23 @@ export function App() {
         if (!pt?.id || pt.projectId !== activeProjectIdRef.current) return;
         setPoints((prev) => mergeEntityUpsertByTimestamp(prev, pt).next);
         void db.points.put(pt);
+        const conn = clientConnectionRef.current;
+        if (conn && Array.isArray(pt.photos) && pt.photos.length > 0) {
+          void (async () => {
+            for (const pref of pt.photos!) {
+              if (pref?.fileName) {
+                await downloadMediaFromPeer(
+                  conn.hostUrl,
+                  conn.roomCode,
+                  pt.projectId,
+                  pref.fileName,
+                  pt.id,
+                  pref.id,
+                ).catch(() => null);
+              }
+            }
+          })();
+        }
         scheduleDiskBackup(activeProjectIdRef.current);
         if (role === 'HOST') {
           scheduleHostPackageRefresh(activeProjectIdRef.current);
@@ -909,6 +940,7 @@ export function App() {
     let deltaHandle: { remove: () => Promise<void> } | null = null;
     let pkgHandle: { remove: () => Promise<void> } | null = null;
     let sigHandle: { remove: () => Promise<void> } | null = null;
+    let mediaHandle: { remove: () => Promise<void> } | null = null;
 
     globalPhotoSyncQueue.setOnPhotoSynced(() => {
       const pid = activeProjectIdRef.current;
@@ -998,13 +1030,27 @@ export function App() {
       });
     }
 
+    const mSub = subscribeHostMediaReceived((info) => {
+      const pid = activeProjectIdRef.current;
+      if (pid && info.serviceId === pid) {
+        scheduleDiskBackup(pid);
+        scheduleHostPackageRefresh(pid);
+      }
+    });
+    if (mSub) {
+      void mSub.then((h) => {
+        mediaHandle = h;
+      });
+    }
+
     return () => {
       void deltaHandle?.remove();
       void pkgHandle?.remove();
       void sigHandle?.remove();
+      void mediaHandle?.remove();
       globalPhotoSyncQueue.setOnPhotoSynced(undefined);
     };
-  }, [syncRole, hostSession, applyIncomingDelta, loadProjectData]);
+  }, [syncRole, hostSession, applyIncomingDelta, loadProjectData, scheduleDiskBackup, scheduleHostPackageRefresh]);
 
   // Loop de tempo real (~250ms) quando CLIENTE conectado
   useEffect(() => {
@@ -1163,12 +1209,33 @@ export function App() {
       }
       void saveFullServiceSnapshotToDisk(finalServiceId);
 
-      // Reconcilia deltas pendentes criados offline (Outbox) para o serviço ativo
+      // Reconcilia deltas pendentes criados offline (Outbox) e fotos pendentes para o serviço ativo
       const flushed = await flushOutboxDeltasToHost(
         hostUrl.trim(),
         roomCode.trim(),
         finalServiceId,
       ).catch(() => 0);
+      void flushPendingMediaSync(hostUrl.trim(), roomCode.trim()).catch(() => 0);
+      const loadedPoints = await db.points
+        .where('projectId')
+        .equals(finalServiceId)
+        .toArray();
+      for (const lp of loadedPoints) {
+        if (Array.isArray(lp.photos) && lp.photos.length > 0) {
+          for (const pref of lp.photos) {
+            if (pref?.fileName) {
+              void downloadMediaFromPeer(
+                hostUrl.trim(),
+                roomCode.trim(),
+                finalServiceId,
+                pref.fileName,
+                lp.id,
+                pref.id,
+              ).catch(() => null);
+            }
+          }
+        }
+      }
 
       const summary = res.switchedToServiceId
         ? `Conectado ao Host! Serviço alterado para "${res.project.name}" (${res.addedPoints} pts${flushed ? `, ${flushed} offline enviados` : ''}).`
@@ -1281,6 +1348,123 @@ export function App() {
       netSub?.remove();
     };
   }, [ready, handleStartHostSession, handleConnectClient]);
+
+  // Recupera foto nativa caso HyperOS (POCO C85) ou One UI (Samsung A16) recrie a Activity durante a câmera
+  useEffect(() => {
+    if (!ready || !Capacitor.isNativePlatform()) return;
+    let handle: { remove: () => Promise<void> } | null = null;
+    void CapacitorApp.addListener('appRestoredResult', (result) => {
+      if (
+        result?.pluginId === 'Camera' &&
+        result?.methodName === 'getPhoto' &&
+        result?.success &&
+        result?.data
+      ) {
+        const data = result.data as { path?: string; webPath?: string };
+        const srcUri = data.path || data.webPath;
+        if (!srcUri) return;
+        void (async () => {
+          const ckpt = await loadPreCameraCheckpoint();
+          const serviceId = ckpt?.activeServiceId || activeProjectIdRef.current;
+          const targetPointId = ckpt?.activePointId;
+          if (!serviceId || !targetPointId) return;
+          try {
+            const copied = await copyCapturedUriToMediaDir(
+              srcUri,
+              serviceId,
+              targetPointId,
+              ckpt?.lat ?? 0,
+              ckpt?.lng ?? 0,
+            );
+            const pt = await db.points.get(targetPointId);
+            if (pt) {
+              const nextRefs = [...(pt.photos ?? []), copied.photoRef];
+              const updatedPt: SurveyPoint = {
+                ...pt,
+                photos: nextRefs,
+                updatedAt: new Date().toISOString(),
+              };
+              await db.points.put(updatedPt);
+              setPoints((prev) =>
+                prev.some((x) => x.id === updatedPt.id)
+                  ? prev.map((x) => (x.id === updatedPt.id ? updatedPt : x))
+                  : [...prev, updatedPt],
+              );
+            }
+            const restoredPhoto: FieldPhoto = {
+              id: copied.photoRef.id,
+              projectId: serviceId,
+              pointId: targetPointId,
+              dataUrl: '',
+              thumbnailDataUrl: copied.previewSrc,
+              localFileUri: copied.localFileUri,
+              fileName: copied.photoRef.fileName,
+              relativePath: copied.photoRef.relativePath,
+              watermark: {
+                projectName: '',
+                pointCode: pt?.code ?? targetPointId,
+                status: pt?.status ?? 'EXISTENTE',
+                easting: pt?.easting ?? 0,
+                northing: pt?.northing ?? 0,
+                utmZone: pt?.utmZone ?? 23,
+                utmHemisphere: pt?.utmHemisphere ?? 'S',
+                elevation: pt?.elevation ?? 0,
+                elevationSource: pt?.elevationSource ?? 'GNSS',
+                lat: ckpt?.lat ?? pt?.lat ?? 0,
+                lng: ckpt?.lng ?? pt?.lng ?? 0,
+                accuracyM: pt?.accuracyM ?? 0,
+                azimuthDeg: pt?.azimuthDeg ?? 0,
+                capturedAt: copied.photoRef.timestamp,
+                notes: '',
+              },
+              createdAt: copied.photoRef.timestamp,
+            };
+            await db.photos.put(restoredPhoto);
+            setPhotos((prev) => [restoredPhoto, ...prev]);
+            enqueueMediaSync({
+              serviceId,
+              pointId: targetPointId,
+              photoId: restoredPhoto.id,
+              fileName: copied.photoRef.fileName,
+              relativePath: copied.photoRef.relativePath,
+            });
+            await saveFullServiceSnapshotToDisk(serviceId);
+            await clearPreCameraCheckpoint();
+            showToast('Foto recuperada após retorno da câmera e salva no ponto!');
+          } catch {
+            // Não trava inicialização caso arquivo temporário tenha expirado
+          }
+        })();
+      }
+    }).then((h) => {
+      handle = h;
+    });
+
+    return () => {
+      void handle?.remove();
+    };
+  }, [ready, showToast]);
+
+  // Mantém container do mapa bloqueado atrás dos modais enquanto qualquer modal/pop-up estiver aberto
+  useEffect(() => {
+    const anyModalOpen = Boolean(
+      servicesModalOpen ||
+        captureModalOpen ||
+        localSyncOpen ||
+        pendingImportPkg ||
+        completedServicePrompt,
+    );
+    document.body.classList.toggle('havoc-modal-open', anyModalOpen);
+    return () => {
+      document.body.classList.remove('havoc-modal-open');
+    };
+  }, [
+    servicesModalOpen,
+    captureModalOpen,
+    localSyncOpen,
+    pendingImportPkg,
+    completedServicePrompt,
+  ]);
 
   const handleSelectProject = async (projectId: string) => {
     if (syncRoleRef.current === 'CLIENT') {
@@ -1877,18 +2061,50 @@ export function App() {
     pointPhotos: FieldPhoto[],
     deletedPhotoIds: string[],
   ) => {
-    await db.points.put(point);
+    const existingPt = await db.points.get(point.id);
+    const mergedPhotoRefs = [...(point.photos ?? existingPt?.photos ?? [])].filter(
+      (ref) => !deletedPhotoIds.includes(ref.id),
+    );
+    for (const np of pointPhotos) {
+      if (np.fileName && np.relativePath && !mergedPhotoRefs.some((r) => r.id === np.id)) {
+        mergedPhotoRefs.push({
+          id: np.id,
+          fileName: np.fileName,
+          relativePath: np.relativePath,
+          timestamp: np.createdAt,
+          lat: np.watermark.lat,
+          lng: np.watermark.lng,
+        });
+      }
+    }
+    const finalPoint: SurveyPoint = {
+      ...point,
+      photos: mergedPhotoRefs.length > 0 ? mergedPhotoRefs : point.photos,
+    };
+
+    await db.points.put(finalPoint);
     if (pointPhotos.length > 0) {
       await db.photos.bulkPut(pointPhotos);
+      for (const np of pointPhotos) {
+        if (np.fileName && np.relativePath) {
+          enqueueMediaSync({
+            serviceId: finalPoint.projectId,
+            pointId: finalPoint.id,
+            photoId: np.id,
+            fileName: np.fileName,
+            relativePath: np.relativePath,
+          });
+        }
+      }
     }
     if (deletedPhotoIds.length > 0) {
       await db.photos.bulkDelete(deletedPhotoIds);
     }
     setPoints((prev) => {
-      const exists = prev.some((p) => p.id === point.id);
+      const exists = prev.some((p) => p.id === finalPoint.id);
       return exists
-        ? prev.map((p) => (p.id === point.id ? point : p))
-        : [...prev, point];
+        ? prev.map((p) => (p.id === finalPoint.id ? finalPoint : p))
+        : [...prev, finalPoint];
     });
     setPhotos((prev) => {
       const kept = prev.filter(
@@ -1898,8 +2114,15 @@ export function App() {
       );
       return [...pointPhotos, ...kept];
     });
-    emitLocalDelta('POINT_UPSERT', point, point.projectId);
-    showToast(`${point.code} salvo offline!`);
+    await saveFullServiceSnapshotToDisk(finalPoint.projectId);
+    if (syncRoleRef.current === 'CLIENT' && clientConnectionRef.current) {
+      void flushPendingMediaSync(
+        clientConnectionRef.current.hostUrl,
+        clientConnectionRef.current.roomCode,
+      ).catch(() => 0);
+    }
+    emitLocalDelta('POINT_UPSERT', finalPoint, finalPoint.projectId);
+    showToast(`Ponto e ${pointPhotos.length} foto(s) salvos com sucesso`);
   };
 
   const handleDeletePoint = async (pointId: string) => {
@@ -2954,92 +3177,102 @@ export function App() {
       />
 
       {/* Pop-Up Pós-Conclusão de Serviço */}
-      {completedServicePrompt && (
-        <div className="fixed inset-0 z-[1160] bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl border border-emerald-500/50 bg-slate-900 text-slate-100 p-5 shadow-2xl space-y-3 text-xs">
-            <h3 className="font-black text-sm text-emerald-400">
-              Serviço Concluído e Salvo na Pasta!
-            </h3>
-            <p className="opacity-85 leading-relaxed">
-              O serviço <b>&quot;{completedServicePrompt.name}&quot;</b> foi marcado como{' '}
-              <b>Concluído</b> e gravado em disco. Você pode reabrir e editá-lo a qualquer momento. O que deseja fazer agora?
-            </p>
-            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+      {completedServicePrompt &&
+        createPortal(
+          <div
+            style={{ position: 'fixed', inset: 0, zIndex: 99999, pointerEvents: 'auto' }}
+            className="bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <div className="w-full max-w-md rounded-2xl border border-emerald-500/50 bg-slate-900 text-slate-100 p-5 shadow-2xl space-y-3 text-xs">
+              <h3 className="font-black text-sm text-emerald-400">
+                Serviço Concluído e Salvo na Pasta!
+              </h3>
+              <p className="opacity-85 leading-relaxed">
+                O serviço <b>&quot;{completedServicePrompt.name}&quot;</b> foi marcado como{' '}
+                <b>Concluído</b> e gravado em disco. Você pode reabrir e editá-lo a qualquer momento. O que deseja fazer agora?
+              </p>
+              <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCompletedServicePrompt(null);
+                    setServicesModalOpen(true);
+                  }}
+                  className="flex-1 px-3 py-2 rounded-xl bg-amber-500 text-slate-950 font-black"
+                >
+                  Voltar à Lista de Serviços
+                </button>
+                <button
+                  type="button"
+                  disabled={syncRole === 'CLIENT'}
+                  onClick={() => {
+                    setCompletedServicePrompt(null);
+                    setServicesModalOpen(true);
+                  }}
+                  className="flex-1 px-3 py-2 rounded-xl bg-emerald-500 text-slate-950 font-black disabled:opacity-40"
+                >
+                  Iniciar Novo Serviço
+                </button>
+              </div>
               <button
                 type="button"
-                onClick={() => {
-                  setCompletedServicePrompt(null);
-                  setServicesModalOpen(true);
-                }}
-                className="flex-1 px-3 py-2 rounded-xl bg-amber-500 text-slate-950 font-black"
+                onClick={() => setCompletedServicePrompt(null)}
+                className="w-full py-1.5 rounded-lg border border-slate-700 opacity-75"
               >
-                Voltar à Lista de Serviços
-              </button>
-              <button
-                type="button"
-                disabled={syncRole === 'CLIENT'}
-                onClick={() => {
-                  setCompletedServicePrompt(null);
-                  setServicesModalOpen(true);
-                }}
-                className="flex-1 px-3 py-2 rounded-xl bg-emerald-500 text-slate-950 font-black disabled:opacity-40"
-              >
-                Iniciar Novo Serviço
+                Continuar neste serviço
               </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setCompletedServicePrompt(null)}
-              className="w-full py-1.5 rounded-lg border border-slate-700 opacity-75"
-            >
-              Continuar neste serviço
-            </button>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
 
       {/* .havoc Import Conflict Resolution Modal */}
-      {pendingImportPkg && (
-        <div className="fixed inset-0 z-[1150] bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl border border-amber-500/50 bg-slate-900 text-slate-100 p-4 shadow-2xl space-y-3 text-xs">
-            <h3 className="font-black text-sm text-amber-400">
-              Serviço já existente neste dispositivo
-            </h3>
-            <p className="opacity-85 leading-relaxed">
-              O pacote <b>{pendingImportPkg.pkg.project.name}</b> possui o mesmo ID do serviço já salvo{' '}
-              <b>&quot;{pendingImportPkg.existingName}&quot;</b> ({pendingImportPkg.pkg.data.points.length} pontos,{' '}
-              {pendingImportPkg.pkg.data.photos.length} fotos). Como deseja importar?
-            </p>
-            <div className="flex flex-col sm:flex-row gap-2 pt-2">
+      {pendingImportPkg &&
+        createPortal(
+          <div
+            style={{ position: 'fixed', inset: 0, zIndex: 99999, pointerEvents: 'auto' }}
+            className="bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <div className="w-full max-w-md rounded-2xl border border-amber-500/50 bg-slate-900 text-slate-100 p-4 shadow-2xl space-y-3 text-xs">
+              <h3 className="font-black text-sm text-amber-400">
+                Serviço já existente neste dispositivo
+              </h3>
+              <p className="opacity-85 leading-relaxed">
+                O pacote <b>{pendingImportPkg.pkg.project.name}</b> possui o mesmo ID do serviço já salvo{' '}
+                <b>&quot;{pendingImportPkg.existingName}&quot;</b> ({pendingImportPkg.pkg.data.points.length} pontos,{' '}
+                {pendingImportPkg.pkg.data.photos.length} fotos). Como deseja importar?
+              </p>
+              <div className="flex flex-col sm:flex-row gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void finalizeHavocImport(pendingImportPkg.pkg, 'REPLACE')
+                  }
+                  className="flex-1 px-3 py-2 rounded-xl bg-amber-500 text-slate-950 font-black"
+                >
+                  Substituir / Atualizar Existente
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void finalizeHavocImport(pendingImportPkg.pkg, 'NEW_COPY')
+                  }
+                  className="flex-1 px-3 py-2 rounded-xl bg-sky-500 text-slate-950 font-black"
+                >
+                  Importar como Nova Cópia
+                </button>
+              </div>
               <button
                 type="button"
-                onClick={() =>
-                  void finalizeHavocImport(pendingImportPkg.pkg, 'REPLACE')
-                }
-                className="flex-1 px-3 py-2 rounded-xl bg-amber-500 text-slate-950 font-black"
+                onClick={() => setPendingImportPkg(null)}
+                className="w-full py-1.5 rounded-lg border border-slate-700 opacity-75"
               >
-                Substituir / Atualizar Existente
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  void finalizeHavocImport(pendingImportPkg.pkg, 'NEW_COPY')
-                }
-                className="flex-1 px-3 py-2 rounded-xl bg-sky-500 text-slate-950 font-black"
-              >
-                Importar como Nova Cópia
+                Cancelar
               </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setPendingImportPkg(null)}
-              className="w-full py-1.5 rounded-lg border border-slate-700 opacity-75"
-            >
-              Cancelar
-            </button>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
 
       {/* Point + Conota Camera Modal */}
       {captureModalOpen && (
@@ -3057,6 +3290,52 @@ export function App() {
           }
           allPoints={points}
           allSpans={spans}
+          onBeforeNativeCamera={async (ptId, lat, lng) => {
+            await savePreCameraCheckpoint({
+              activeServiceId: activeProject.id,
+              activePointId: ptId,
+              lat,
+              lng,
+              savedAt: new Date().toISOString(),
+            });
+            await saveFullServiceSnapshotToDisk(activeProject.id);
+          }}
+          onImmediatePhotoCaptured={async (draftPoint, newPhoto, photoRef) => {
+            const existingPt = await db.points.get(draftPoint.id);
+            const prevRefs = existingPt?.photos ?? draftPoint.photos ?? [];
+            const nextRefs = prevRefs.some((r) => r.id === photoRef.id)
+              ? prevRefs
+              : [...prevRefs, photoRef];
+            const savedPt: SurveyPoint = {
+              ...draftPoint,
+              photos: nextRefs,
+              updatedAt: new Date().toISOString(),
+            };
+            await db.points.put(savedPt);
+            await db.photos.put(newPhoto);
+            setPoints((prev) =>
+              prev.some((p) => p.id === savedPt.id)
+                ? prev.map((p) => (p.id === savedPt.id ? savedPt : p))
+                : [...prev, savedPt],
+            );
+            setPhotos((prev) => [newPhoto, ...prev.filter((p) => p.id !== newPhoto.id)]);
+            enqueueMediaSync({
+              serviceId: savedPt.projectId,
+              pointId: savedPt.id,
+              photoId: newPhoto.id,
+              fileName: photoRef.fileName,
+              relativePath: photoRef.relativePath,
+            });
+            await saveFullServiceSnapshotToDisk(savedPt.projectId);
+            await clearPreCameraCheckpoint();
+            if (syncRoleRef.current === 'CLIENT' && clientConnectionRef.current) {
+              void flushPendingMediaSync(
+                clientConnectionRef.current.hostUrl,
+                clientConnectionRef.current.roomCode,
+              ).catch(() => 0);
+            }
+            emitLocalDelta('POINT_UPSERT', savedPt, savedPt.projectId);
+          }}
           onAddFence={async (fn) => {
             await db.fences.put(fn);
             setFences((prev) => [...prev, fn]);

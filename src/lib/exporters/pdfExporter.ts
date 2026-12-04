@@ -24,9 +24,15 @@ export function generatePdfBlob(
   doc.setFillColor(15, 23, 42);
   doc.rect(0, 0, 210, 28, 'F');
   doc.setTextColor(245, 158, 11);
-  doc.setFontSize(16);
+  doc.setFontSize(13.5);
   doc.setFont('helvetica', 'bold');
-  doc.text('HAVOC — RELATÓRIO TÉCNICO & FOTOGRÁFICO', 14, 12);
+  doc.text('CROQUI GEORREFERENCIADO — PADRÃO TÉCNICO CEMIG', 14, 10);
+  doc.setFontSize(8);
+  doc.text(
+    '(ND-2.1 / ND-2.2 / ND-2.7 / ND-2.9 / ND-3.1 / ND-3.2 / ND-5.1 / ND-5.2)',
+    14,
+    14.5,
+  );
 
   doc.setTextColor(226, 232, 240);
   doc.setFontSize(9.5);

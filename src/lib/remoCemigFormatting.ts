@@ -1,12 +1,20 @@
 import type {
+  CounterPoleTieType,
+  GuyingAnchor,
   NetworkSpan,
   Project,
   SurveyPoint,
 } from '../types/models';
 import { resolveSpanCables } from './spanCables';
 
+export const HAVOC_CEMIG_HEADER_TITLE =
+  'CROQUI GEORREFERENCIADO — PADRÃO TÉCNICO CEMIG (ND-2.1 / ND-2.2 / ND-2.7 / ND-2.9 / ND-3.1 / ND-3.2 / ND-5.1 / ND-5.2)';
+
+export const HAVOC_AUTHORSHIP_FOOTER =
+  'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda';
+
 /**
- * Formats height/load/type into Remo/CEMIG board shorthand:
+ * Formats height/load/type into CEMIG board shorthand:
  * e.g. `11-300DT`, `10-150L`, `10-300`, `11-600P`
  */
 export function formatRemoPoleSpec(pt: SurveyPoint): string {
@@ -24,27 +32,68 @@ export function formatRemoPoleSpec(pt: SurveyPoint): string {
 }
 
 /**
- * Formats Public Lighting luminaire into Remo/CEMIG label:
- * e.g. `60C-AB`, `40C-AB`, `60C-BC`, or falls back to luminairePowerW/luminaireType.
+ * Resolves the clean IP luminaire arm size code (`C`, `M`, `L`):
+ * - `C`: Braço Curto
+ * - `M`: Braço Médio
+ * - `L`: Braço Longo
+ */
+export function resolveLuminaireArmCode(
+  pt: Pick<SurveyPoint, 'luminaireArmSize' | 'luminaireArm' | 'luminaireCode'>,
+): 'C' | 'M' | 'L' {
+  if (pt.luminaireArmSize === 'C' || pt.luminaireArmSize === 'M' || pt.luminaireArmSize === 'L') {
+    return pt.luminaireArmSize;
+  }
+  const armText = (pt.luminaireArm ?? '').toLowerCase();
+  if (armText.includes('long') || armText === 'l' || /\(\s*l\s*\)/.test(armText)) {
+    return 'L';
+  }
+  if (armText.includes('méd') || armText.includes('med') || armText === 'm' || /\(\s*m\s*\)/.test(armText)) {
+    return 'M';
+  }
+  if (armText.includes('curt') || armText === 'c' || /\(\s*c\s*\)/.test(armText)) {
+    return 'C';
+  }
+  const rawCode = (pt.luminaireCode ?? '').toUpperCase();
+  if (/\d+\s*W?\s*L\b/.test(rawCode)) return 'L';
+  if (/\d+\s*W?\s*M\b/.test(rawCode)) return 'M';
+  return 'C';
+}
+
+/**
+ * Formats Public Lighting luminaire into clean balloon label without vector luminaire drawing:
+ * e.g. `150W C`, `100W M`, `250W L`.
+ */
+export function formatCleanLuminaireBalloon(
+  pt: Pick<
+    SurveyPoint,
+    'luminaireCode' | 'luminairePowerW' | 'luminaireType' | 'luminaireArm' | 'luminaireArmSize'
+  >,
+): string | undefined {
+  const powerMatch = (pt.luminaireType || pt.luminaireCode || '').match(/(\d{2,4})\s*W?/i);
+  const powerW =
+    pt.luminairePowerW && pt.luminairePowerW > 0
+      ? Math.round(pt.luminairePowerW)
+      : powerMatch
+        ? Number(powerMatch[1])
+        : undefined;
+
+  if (!powerW && !pt.luminaireType?.trim() && !pt.luminaireCode?.trim()) {
+    return undefined;
+  }
+
+  const armCode = resolveLuminaireArmCode(pt);
+  if (powerW && Number.isFinite(powerW)) {
+    return `${powerW}W ${armCode}`;
+  }
+  const cleanType = (pt.luminaireCode || pt.luminaireType || 'IP').trim();
+  return `${cleanType} ${armCode}`;
+}
+
+/**
+ * Formats Public Lighting luminaire label (delegates to clean CEMIG balloon format `150W C`).
  */
 export function formatRemoLuminaireTag(pt: SurveyPoint): string | undefined {
-  if (pt.luminaireCode && pt.luminaireCode.trim()) {
-    const base = pt.luminaireCode.trim().toUpperCase();
-    if (pt.luminairePhase && !base.includes('-')) {
-      return `${base}-${pt.luminairePhase}`;
-    }
-    return base;
-  }
-  if (!pt.luminaireType && !pt.luminairePowerW) return undefined;
-  if (pt.luminairePhase && pt.luminairePowerW) {
-    const armShort = (pt.luminaireArm ?? '').toLowerCase().includes('long')
-      ? 'L'
-      : 'C';
-    return `${pt.luminairePowerW}${armShort}-${pt.luminairePhase}`;
-  }
-  return pt.luminairePowerW
-    ? `LED ${pt.luminairePowerW}W`
-    : pt.luminaireType || 'IP';
+  return formatCleanLuminaireBalloon(pt);
 }
 
 /**
@@ -83,8 +132,8 @@ export function formatCemigTransformerLabel(pt: SurveyPoint): string | undefined
 
 /**
  * Determines whether a pole requires network dead-end arrows (Encabeçamento)
- * automatically from CEMIG structures (`CE4`, `SI4`, `CE2`, `CE3`, `N4`, `M4`)
- * or explicit manual flag `hasDeadEndArrows`.
+ * automatically from CEMIG structures (`CE2`, `CE3`, `CE4`, `CEN3`, `CEN4`, `SI4`,
+ * `N4`, `M4`, `U3`, `U4`, `B4`, `BECO-ANCORAGEM`) or explicit manual flag `hasDeadEndArrows`.
  */
 export function isDeadEndStructure(
   pt: Pick<SurveyPoint, 'structureMt' | 'structureBt' | 'structureConfig' | 'hasDeadEndArrows'>,
@@ -92,7 +141,46 @@ export function isDeadEndStructure(
   if (pt.hasDeadEndArrows === true) return true;
   if (pt.structureConfig === 'ENCABECADA') return true;
   const combined = `${pt.structureMt ?? ''} ${pt.structureBt ?? ''}`.toUpperCase();
-  return /\b(CE2|CE3|CE4|SI4|SI-4|N4|M4|B4)\b/.test(combined);
+  return /\b(CE2|CE3|CE4|CEN3|CEN4|SI4|SI-4|N4|M4|U3|U4|B4|BECO-ANCORAGEM)\b/.test(
+    combined,
+  );
+}
+
+export function formatCounterPoleTieLabel(tieType?: CounterPoleTieType): string {
+  switch (tieType) {
+    case 'POSTE_A_POSTE':
+      return 'POSTE A POSTE';
+    case 'CRUZETA_A_CRUZETA':
+      return 'CRUZETA A CRUZETA';
+    case 'CRUZETA_A_POSTE':
+    default:
+      return 'CRUZETA A POSTE';
+  }
+}
+
+export function resolvePointGuyingAnchors(
+  pt: Pick<SurveyPoint, 'guyingAnchors' | 'guyWire' | 'guyWireType' | 'guyWireAzimuthDeg'>,
+): GuyingAnchor[] {
+  if (Array.isArray(pt.guyingAnchors) && pt.guyingAnchors.length > 0) {
+    return pt.guyingAnchors;
+  }
+  if (pt.guyWireType || (pt.guyWire && pt.guyWire.trim())) {
+    const text = (pt.guyWire ?? '').toLowerCase();
+    const inferredType =
+      pt.guyWireType ??
+      (text.includes('subsolo') || text.includes('passeio')
+        ? 'SUBSOLO_PASSEIO'
+        : 'ANCORA_SOLO');
+    return [
+      {
+        id: 'legacy-guy-1',
+        angleDeg: pt.guyWireAzimuthDeg ?? 45,
+        lengthM: 6,
+        type: inferredType,
+      },
+    ];
+  }
+  return [];
 }
 
 /**

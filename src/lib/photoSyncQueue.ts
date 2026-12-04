@@ -259,6 +259,213 @@ export class PhotoSyncQueue {
 
 export const globalPhotoSyncQueue = new PhotoSyncQueue();
 
+export interface PendingMediaSyncItem {
+  serviceId: string;
+  pointId: string;
+  photoId: string;
+  fileName: string;
+  relativePath: string;
+  createdAt?: number;
+}
+
+const PENDING_MEDIA_SYNC_KEY = 'havoc_pending_media_sync';
+
+export function loadPendingMediaSync(): PendingMediaSyncItem[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(PENDING_MEDIA_SYNC_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PendingMediaSyncItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePendingMediaSync(items: PendingMediaSyncItem[]): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(
+        PENDING_MEDIA_SYNC_KEY,
+        JSON.stringify(items.slice(-300)),
+      );
+    }
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function enqueueMediaSync(item: PendingMediaSyncItem): void {
+  const existing = loadPendingMediaSync();
+  if (existing.some((x) => x.relativePath === item.relativePath)) return;
+  existing.push({ ...item, createdAt: item.createdAt ?? Date.now() });
+  savePendingMediaSync(existing);
+}
+
+async function readLocalMediaBase64(relativePath: string, photoId: string): Promise<string | null> {
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const res = await Filesystem.readFile({
+        path: relativePath,
+        directory: Directory.Data,
+      });
+      if (typeof res.data === 'string' && res.data.length > 0) {
+        return res.data;
+      }
+    } catch {
+      // fallback below
+    }
+  }
+  const existing = await db.photos.get(photoId);
+  if (existing?.dataUrl) {
+    return toBase64Body(existing.dataUrl);
+  }
+  return null;
+}
+
+/**
+ * Envia arquivos físicos da fila `pendingMediaSync` via POST `/media/upload`.
+ */
+export async function flushPendingMediaSync(
+  baseUrl: string,
+  roomCode: string,
+): Promise<number> {
+  const items = loadPendingMediaSync();
+  if (items.length === 0) return 0;
+  let uploaded = 0;
+  const remaining: PendingMediaSyncItem[] = [];
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    try {
+      const base64 = await readLocalMediaBase64(item.relativePath, item.photoId);
+      if (!base64) {
+        continue;
+      }
+      const url = `${baseUrl}/media/upload?code=${encodeURIComponent(roomCode)}&serviceId=${encodeURIComponent(item.serviceId)}&fileName=${encodeURIComponent(item.fileName)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          photoId: item.photoId,
+          pointId: item.pointId,
+          base64,
+        }),
+      });
+      if (!res.ok) {
+        remaining.push(item);
+        continue;
+      }
+      uploaded += 1;
+    } catch {
+      remaining.push(...items.slice(i));
+      break;
+    }
+  }
+
+  savePendingMediaSync(remaining);
+  return uploaded;
+}
+
+/**
+ * Baixa uma foto física do outro aparelho pareado via GET `/media/download/:serviceId/:fileName`
+ * e salva em `Directory.Data/havoc_media/${serviceId}/${fileName}`.
+ */
+export async function downloadMediaFromPeer(
+  baseUrl: string,
+  roomCode: string,
+  serviceId: string,
+  fileName: string,
+  pointId: string,
+  photoId: string,
+): Promise<{ localFileUri?: string; relativePath: string } | null> {
+  const safeService = serviceId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeFile = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const relativePath = `havoc_media/${safeService}/${safeFile}`;
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const stat = await Filesystem.stat({
+        path: relativePath,
+        directory: Directory.Data,
+      });
+      if (stat.uri) {
+        return { localFileUri: stat.uri, relativePath };
+      }
+    } catch {
+      // Precisa baixar
+    }
+  }
+
+  const url = `${baseUrl}/media/download/${encodeURIComponent(safeService)}/${encodeURIComponent(safeFile)}?code=${encodeURIComponent(roomCode)}`;
+  const res = await fetch(url);
+  if (!res.ok) return null;
+  const blob = await res.blob();
+  const base64DataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () =>
+      typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('read fail'));
+    reader.onerror = () => reject(new Error('read err'));
+    reader.readAsDataURL(blob);
+  });
+  const base64Body = toBase64Body(base64DataUrl);
+  let localFileUri: string | undefined;
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await Filesystem.mkdir({
+        path: `havoc_media/${safeService}`,
+        directory: Directory.Data,
+        recursive: true,
+      });
+    } catch {
+      // já existe
+    }
+    const writeRes = await Filesystem.writeFile({
+      path: relativePath,
+      data: base64Body,
+      directory: Directory.Data,
+      recursive: true,
+    });
+    localFileUri = writeRes.uri;
+  }
+
+  const existing = await db.photos.get(photoId);
+  if (!existing) {
+    const thumb = await createThumb200(base64DataUrl);
+    await db.photos.put({
+      id: photoId,
+      projectId: serviceId,
+      pointId,
+      dataUrl: Capacitor.isNativePlatform() ? '' : base64DataUrl,
+      thumbnailDataUrl: thumb,
+      localFileUri,
+      fileName: safeFile,
+      relativePath,
+      watermark: {
+        projectName: '',
+        pointCode: pointId,
+        status: 'EXISTENTE',
+        easting: 0,
+        northing: 0,
+        utmZone: 23,
+        utmHemisphere: 'S',
+        elevation: 0,
+        elevationSource: 'GNSS',
+        lat: 0,
+        lng: 0,
+        accuracyM: 0,
+        azimuthDeg: 0,
+        capturedAt: new Date().toISOString(),
+        notes: '',
+      },
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  return { localFileUri, relativePath };
+}
+
 /**
  * Uploads a single photo to the sync Host and emits the lightweight
  * `NEW_PHOTO_AVAILABLE` signal.

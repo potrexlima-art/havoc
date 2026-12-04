@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  HAVOC_AUTHORSHIP_FOOTER,
+  HAVOC_CEMIG_HEADER_TITLE,
   formatCemigTransformerLabel,
+  formatCleanLuminaireBalloon,
   isDeadEndStructure,
 } from '../remoCemigFormatting';
+import { searchCemigStructures } from '../cemigNormsCatalog';
+import { CEMIG_MT_CABLE_PRESETS } from '../spanCables';
 import { generateDxfString } from '../exporters/dxfExporter';
 import { validateIncomingSyncHeader } from '../localWifiSync';
 import type { ExportBundle } from '../exporters/types';
@@ -90,6 +95,11 @@ describe('Padrão CEMIG ND-3.1, Identidade Exclusiva e Segurança de Serviço', 
 
   it('detecta encabeçamento automático por estrutura CEMIG ou opção manual', () => {
     expect(isDeadEndStructure(makePoint({ structureMt: 'CE4' }))).toBe(true);
+    expect(isDeadEndStructure(makePoint({ structureMt: 'CEN3' }))).toBe(true);
+    expect(isDeadEndStructure(makePoint({ structureMt: 'CEN4' }))).toBe(true);
+    expect(isDeadEndStructure(makePoint({ structureMt: 'U3' }))).toBe(true);
+    expect(isDeadEndStructure(makePoint({ structureMt: 'U4' }))).toBe(true);
+    expect(isDeadEndStructure(makePoint({ structureMt: 'BECO-ANCORAGEM' }))).toBe(true);
     expect(isDeadEndStructure(makePoint({ structureBt: 'SI4' }))).toBe(true);
     expect(isDeadEndStructure(makePoint({ structureMt: 'N4' }))).toBe(true);
     expect(isDeadEndStructure(makePoint({ structureMt: 'M4' }))).toBe(true);
@@ -99,7 +109,34 @@ describe('Padrão CEMIG ND-3.1, Identidade Exclusiva e Segurança de Serviço', 
     expect(isDeadEndStructure(makePoint({ structureMt: 'N1', structureConfig: 'PASSANTE' }))).toBe(false);
   });
 
-  it('exporta DXF com autoria exclusiva Brayan Silva & Neudson Miranda, trafo ND-3.1 e conversão Lat/Lng -> UTM 23S', () => {
+  it('pesquisa normas CEMIG (CEN3/BJ/BECO/U1-U4), condutores rurais/compactos e formata balão IP limpo', () => {
+    expect(searchCemigStructures('CEN3').some((s) => s.code === 'CEN3')).toBe(true);
+    expect(searchCemigStructures('BJ').some((s) => s.code === 'BJ')).toBe(true);
+    expect(searchCemigStructures('BECO').some((s) => s.code === 'BECO-ANCORAGEM')).toBe(true);
+    expect(searchCemigStructures('U3').some((s) => s.code === 'U3')).toBe(true);
+
+    expect(CEMIG_MT_CABLE_PRESETS).toContain('Aço Galvanizado 3 fios (MRT)');
+    expect(CEMIG_MT_CABLE_PRESETS).toContain('3#185mm² XLPE + Mensageiro 9,5mm');
+    expect(CEMIG_MT_CABLE_PRESETS).toContain('1#4 AWG CAA');
+
+    expect(
+      formatCleanLuminaireBalloon(
+        makePoint({ luminairePowerW: 150, luminaireArmSize: 'C', luminaireType: 'LED 150W' }),
+      ),
+    ).toBe('150W C');
+    expect(
+      formatCleanLuminaireBalloon(
+        makePoint({ luminairePowerW: 100, luminaireArmSize: 'M', luminaireType: 'LED 100W' }),
+      ),
+    ).toBe('100W M');
+    expect(
+      formatCleanLuminaireBalloon(
+        makePoint({ luminairePowerW: 250, luminaireArmSize: 'L', luminaireType: 'LED 250W' }),
+      ),
+    ).toBe('250W L');
+  });
+
+  it('exporta DXF com autoria exclusiva, normas CEMIG completas, contraposte, múltiplos estais, ramal e IP sem vetor', () => {
     const pt1 = makePoint({
       id: 'p1',
       code: 'PT-001',
@@ -113,6 +150,18 @@ describe('Padrão CEMIG ND-3.1, Identidade Exclusiva e Segurança de Serviço', 
       hasBtSectioning: true,
       btSectioningLabel: 'SECCIONAMENTO BT',
       resultantEffortDaN: 292.6, // não deve emitir daN no DXF
+      luminaireType: 'LED 150W',
+      luminairePowerW: 150,
+      luminaireArmSize: 'C',
+      guyingAnchors: [
+        { id: 'e1', angleDeg: 30, lengthM: 6, type: 'ANCORA_SOLO' },
+        { id: 'e2', angleDeg: 210, lengthM: 7, type: 'SUBSOLO_PASSEIO' },
+      ],
+      serviceDrop: {
+        norm: 'ND-5.2',
+        phaseType: 'COLETIVA_MULTIPLOS_MEDIDORES',
+        metersCount: 4,
+      },
     });
     const pt2 = makePoint({
       id: 'p2',
@@ -122,6 +171,9 @@ describe('Padrão CEMIG ND-3.1, Identidade Exclusiva e Segurança de Serviço', 
       lng: -44.0535,
       easting: 599040,
       northing: 7794960,
+      isCounterPole: true,
+      counterPoleTargetId: 'p1',
+      counterPoleTieType: 'CRUZETA_A_POSTE',
     });
     const bundle: ExportBundle = {
       project: BASE_PROJ,
@@ -146,7 +198,10 @@ describe('Padrão CEMIG ND-3.1, Identidade Exclusiva e Segurança de Serviço', 
     };
 
     const dxf = generateDxfString(bundle);
-    expect(dxf).toContain('Brayan Silva & Neudson Miranda');
+    expect(HAVOC_CEMIG_HEADER_TITLE).toContain('ND-5.1 / ND-5.2');
+    expect(HAVOC_AUTHORSHIP_FOOTER).toContain('Brayan Silva e Neudson Miranda');
+    expect(dxf).toContain('Brayan Silva e Neudson Miranda');
+    expect(dxf).toContain('ND-2.1 / ND-2.2 / ND-2.7 / ND-2.9 / ND-3.1 / ND-3.2 / ND-5.1 / ND-5.2');
     expect(dxf).not.toContain('REMO / CEMIG');
     expect(dxf).not.toContain('Construtora Remo');
     expect(dxf).not.toContain('292,6daN');
@@ -155,6 +210,14 @@ describe('Padrão CEMIG ND-3.1, Identidade Exclusiva e Segurança de Serviço', 
     expect(dxf).toContain('SOLID'); // Triângulo sólido a implantar
     expect(dxf).toContain('ESTRUTURAS_ENCABECAMENTO');
     expect(dxf).toContain('SECCIONAMENTO BT');
+    expect(dxf).toContain('150W C');
+    expect(dxf).not.toContain('INSERT\n8\nCEMIG_IP');
+    expect(dxf).toContain('CONTRAPOSTES');
+    expect(dxf).toContain('CONTRAPOSTE PT-001 - CRUZETA A POSTE');
+    expect(dxf).toContain('RAMAIS_ND51_ND52');
+    expect(dxf).toContain('RAMAL ND-5.2 COLETIVA (4 MED.)');
+    expect(dxf).toContain('ESTAI_ANCORA');
+    expect(dxf).toContain('ESTAI_SUBSOLO');
   });
 
   it('aceita FORCE_LOAD_HOST_SERVICE somente no Cliente e bloqueia pacotes cruzados', () => {

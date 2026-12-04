@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Briefcase,
   Check,
@@ -149,8 +150,11 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
     ? 'bg-slate-50 border-slate-300 text-slate-900'
     : 'bg-slate-950 border-slate-700 text-slate-100';
 
-  return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+  const modalNode = (
+    <div
+      style={{ position: 'fixed', inset: 0, zIndex: 99999, pointerEvents: 'auto' }}
+      className="bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+    >
       <div
         className={`w-full sm:max-w-2xl max-h-[92vh] rounded-t-2xl sm:rounded-2xl border flex flex-col shadow-2xl ${cardBg}`}
       >
@@ -492,7 +496,10 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
 
       {/* Pop-Up Modal Obrigatório de Confirmação para Exclusão Manual de Serviço */}
       {confirmDeleteProj && (
-        <div className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          style={{ position: 'fixed', inset: 0, zIndex: 99999, pointerEvents: 'auto' }}
+          className="bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+        >
           <div
             className={`w-full max-w-md rounded-2xl border border-red-500/60 p-5 shadow-2xl space-y-4 text-xs ${cardBg}`}
           >
@@ -530,4 +537,9 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
       )}
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(modalNode, document.body);
+  }
+  return modalNode;
 };

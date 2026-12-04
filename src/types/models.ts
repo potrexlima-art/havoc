@@ -180,6 +180,41 @@ export interface Project {
   updatedAt: string;
 }
 
+export interface PointPhotoRef {
+  id: string;
+  fileName: string;
+  relativePath: string;
+  timestamp: string;
+  lat: number;
+  lng: number;
+}
+
+export interface GuyingAnchor {
+  id: string;
+  angleDeg: number;
+  lengthM: number;
+  type?: GuyWireType;
+}
+
+export type CounterPoleTieType =
+  | 'CRUZETA_A_POSTE'
+  | 'POSTE_A_POSTE'
+  | 'CRUZETA_A_CRUZETA';
+
+export interface ServiceDropSpec {
+  norm: 'ND-5.1' | 'ND-5.2';
+  phaseType:
+    | 'MONOFASICO'
+    | 'BIFASICO'
+    | 'TRIFASICO'
+    | 'COLETIVA_MULTIPLOS_MEDIDORES';
+  metersCount?: number;
+  targetBuildingId?: string;
+  targetLat?: number;
+  targetLng?: number;
+  label?: string;
+}
+
 export interface SurveyPoint {
   id: string;
   projectId: string;
@@ -232,7 +267,8 @@ export interface SurveyPoint {
   luminairePhase?: 'AB' | 'AC' | 'BC' | 'FN';
   luminairePowerW?: number;
   luminaireStatus?: PoleStatus;
-  luminaireArm?: string; // e.g. "Braço curvo 2,0m"
+  luminaireArm?: string; // e.g. "Braço Curto (C)", "Braço Médio (M)", "Braço Longo (L)"
+  luminaireArmSize?: 'C' | 'M' | 'L';
   transformerCode?: string; // ex.: "419305-75", "(419305-75)", "75kVA"
   switchRating?: string; // ex.: "100A-10kA-3H"
   resultantEffortDaN?: number; // ex.: 130, 171.5, 292.6
@@ -243,6 +279,12 @@ export interface SurveyPoint {
   guyWire?: string; // e.g. "Estai de âncora", "Estai de subsolo"
   guyWireType?: GuyWireType;
   guyWireAzimuthDeg?: number;
+  guyingAnchors?: GuyingAnchor[];
+  isCounterPole?: boolean;
+  counterPoleTargetId?: string;
+  counterPoleTieType?: CounterPoleTieType;
+  serviceDrop?: ServiceDropSpec;
+  photos?: PointPhotoRef[];
   notes: string;
   createdAt: string;
   updatedAt: string;
@@ -328,9 +370,11 @@ export interface FieldPhoto {
   id: string;
   projectId: string;
   pointId: string;
-  dataUrl: string; // Full watermarked JPEG base64
+  dataUrl: string; // Full watermarked JPEG base64 (or preview URL)
   thumbnailDataUrl: string; // Resized JPEG base64 for fast lists and KMZ
   localFileUri?: string; // URI persistida em Directory.Data no Android nativo
+  fileName?: string; // Nome do arquivo físico em Directory.Data/havoc_media/<serviceId>/<fileName>
+  relativePath?: string; // Ex.: havoc_media/<serviceId>/<fileName>
   watermark: WatermarkMeta;
   caption?: string; // Legenda individual (ex.: "Base do poste")
   aiAnalysis?: PoleAiAnalysis;

@@ -175,6 +175,10 @@ interface HavocLocalSyncPlugin {
     eventName: 'photoSignalReceived',
     cb: (data: { signal?: string; photoId?: string }) => void,
   ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'mediaFileReceived',
+    cb: (data: { serviceId?: string; fileName?: string; relativePath?: string }) => void,
+  ): Promise<{ remove: () => Promise<void> }>;
 }
 
 const HavocLocalSync = registerPlugin<HavocLocalSyncPlugin>('HavocLocalSync');
@@ -534,6 +538,21 @@ export function subscribeHostPhotoSignals(
   }
   if (!Capacitor.isNativePlatform()) return null;
   return HavocLocalSync.addListener('photoSignalReceived', parseAndDispatch);
+}
+
+export function subscribeHostMediaReceived(
+  onMedia: (info: { serviceId: string; fileName: string; relativePath: string }) => void,
+): Promise<{ remove: () => Promise<void> }> | null {
+  if (!Capacitor.isNativePlatform()) return null;
+  return HavocLocalSync.addListener('mediaFileReceived', (ev) => {
+    if (ev?.serviceId && ev?.fileName) {
+      onMedia({
+        serviceId: ev.serviceId,
+        fileName: ev.fileName,
+        relativePath: ev.relativePath || `havoc_media/${ev.serviceId}/${ev.fileName}`,
+      });
+    }
+  });
 }
 
 export function normalizeSyncBaseUrl(rawInput: string): string {

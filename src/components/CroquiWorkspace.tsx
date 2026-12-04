@@ -48,6 +48,7 @@ import {
   type FenceRecord,
   type FenceType,
   type GnssFixQuality,
+  type GuyingAnchor,
   type LiveTelemetry,
   type ManualSketchRecord,
   type NetworkSpan,
@@ -130,11 +131,15 @@ import {
 } from '../lib/cemigBlocksCatalog';
 import {
   collectProjectLuminaireLegend,
+  formatCleanLuminaireBalloon,
+  formatCounterPoleTieLabel,
   formatPoleCurbClearanceTag,
   formatPoleNumberBalloon,
   formatRemoPoleSpec,
+  resolvePointGuyingAnchors,
   resolveRemovalAnnotation,
 } from '../lib/remoCemigFormatting';
+import { formatServiceDropTag } from '../lib/cemigNormsCatalog';
 import { generateDxfString } from '../lib/exporters/dxfExporter';
 import { PhotoGalleryEditor } from './PhotoGalleryEditor';
 import { getFencePhotos, readFileAsDataUrl } from '../lib/photoAttachments';
@@ -248,7 +253,12 @@ interface CroquiWorkspaceProps {
   onDeleteCemigBlock?: (id: string) => Promise<void>;
   onUpdatePointBlockTransform?: (
     pointId: string,
-    patch: { blockRotationDeg?: number; blockScale?: number },
+    patch: {
+      blockRotationDeg?: number;
+      blockScale?: number;
+      guyingAnchors?: GuyingAnchor[];
+      guyWireAzimuthDeg?: number;
+    },
   ) => Promise<void>;
   onOpenClearance?: () => void;
 }
@@ -403,8 +413,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   } | null>(null);
   const blockRotateRef = useRef<{
     active: boolean;
-    targetType: 'MANUAL' | 'POLE';
+    targetType: 'MANUAL' | 'POLE' | 'GUY';
     targetId: string;
+    anchorId?: string;
     centerX: number;
     centerY: number;
   } | null>(null);
@@ -437,8 +448,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     northing: number;
   } | null>(null);
   const [rotatingPreviewDeg, setRotatingPreviewDeg] = useState<{
-    type: 'MANUAL' | 'POLE';
+    type: 'MANUAL' | 'POLE' | 'GUY';
     id: string;
+    anchorId?: string;
     deg: number;
   } | null>(null);
   const [drawLayer, setDrawLayer] = useState<VectorDrawingLayer>('MEIO_FIO_RUA');
@@ -2258,6 +2270,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         W,
         H,
       );
+      const angleOffset = blockRotateRef.current.targetType === 'GUY' ? 0 : 90;
       const rawDeg =
         (Math.atan2(
           svgY - blockRotateRef.current.centerY,
@@ -2265,7 +2278,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         ) *
           180) /
           Math.PI +
-        90;
+        angleOffset;
       const rawNorm = ((rawDeg % 360) + 360) % 360;
       const normDeg = rotationSnap15
         ? (Math.round(rawNorm / 15) * 15) % 360
@@ -2273,6 +2286,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       setRotatingPreviewDeg({
         type: blockRotateRef.current.targetType,
         id: blockRotateRef.current.targetId,
+        anchorId: blockRotateRef.current.anchorId,
         deg: normDeg,
       });
       return;
@@ -2480,6 +2494,20 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               ...blk,
               rotationDeg: rotatingPreviewDeg.deg,
               updatedAt: new Date().toISOString(),
+            });
+          }
+        } else if (activeRot.targetType === 'GUY' && onUpdatePointBlockTransform) {
+          const targetPt = points.find((p) => p.id === activeRot.targetId);
+          if (targetPt) {
+            const existingAnchors = resolvePointGuyingAnchors(targetPt);
+            const nextAnchors = existingAnchors.map((anc) =>
+              anc.id === activeRot.anchorId
+                ? { ...anc, angleDeg: rotatingPreviewDeg.deg }
+                : anc,
+            );
+            void onUpdatePointBlockTransform(activeRot.targetId, {
+              guyingAnchors: nextAnchors,
+              guyWireAzimuthDeg: nextAnchors[0]?.angleDeg,
             });
           }
         } else if (onUpdatePointBlockTransform) {
@@ -4417,7 +4445,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
             onTouchMove={handleTouchMove}
             onTouchEnd={handleTouchEnd}
             onWheel={handleWheel}
-            className={`w-full h-full max-w-[1160px] rounded-xl border border-slate-700 ${isInteracting ? '' : 'shadow-2xl'} select-none touch-none ${
+            className={`havoc-croqui-canvas w-full h-full max-w-[1160px] rounded-xl border border-slate-700 ${isInteracting ? '' : 'shadow-2xl'} select-none touch-none ${
               tool === 'SELECT' ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'
             }`}
             style={{ background: boardBg }}
@@ -5237,6 +5265,98 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               </g>
             )}
 
+            {/* Ligações de Contraposte + Ramais de Ligação (ND-5.1 / ND-5.2) */}
+            {points.map((pt) => {
+              if (!pt.isCounterPole || !pt.counterPoleTargetId) return null;
+              const mainPt = pointMap.get(pt.counterPoleTargetId);
+              if (!mainPt) return null;
+              const pA = proj.toSvg(pt.easting, pt.northing);
+              const pB = proj.toSvg(mainPt.easting, mainPt.northing);
+              const mx = (pA.x + pB.x) / 2;
+              const my = (pA.y + pB.y) / 2;
+              const col = resolveCadStatusColor(pt.status);
+              const tieLbl = formatCounterPoleTieLabel(pt.counterPoleTieType);
+              return (
+                <g key={`cp-link-${pt.id}`}>
+                  <line
+                    x1={pA.x}
+                    y1={pA.y}
+                    x2={pB.x}
+                    y2={pB.y}
+                    stroke={col}
+                    strokeWidth={1.8}
+                    strokeDasharray="6 3"
+                  />
+                  <text
+                    x={mx}
+                    y={my - 5}
+                    textAnchor="middle"
+                    fontSize={7.4}
+                    fontWeight="900"
+                    fill={col}
+                    stroke={!isSatView ? '#FFFFFF' : '#0F172A'}
+                    strokeWidth={2.4}
+                    paintOrder="stroke"
+                  >
+                    {`CONTRAPOSTE ${mainPt.code} - ${tieLbl}`}
+                  </text>
+                </g>
+              );
+            })}
+
+            {points.map((pt) => {
+              const dropTag = formatServiceDropTag(pt.serviceDrop);
+              if (!dropTag) return null;
+              const pOrigin = proj.toSvg(pt.easting, pt.northing);
+              const dropAngRad = (((pt.blockRotationDeg ?? 0) - 90) * Math.PI) / 180;
+              const endE =
+                pt.serviceDrop?.targetLng && pt.serviceDrop?.targetLat
+                  ? latLngToUtm(
+                      pt.serviceDrop.targetLat,
+                      pt.serviceDrop.targetLng,
+                      project.utmZone,
+                    ).easting
+                  : pt.easting + Math.cos(dropAngRad) * 6.5;
+              const endN =
+                pt.serviceDrop?.targetLng && pt.serviceDrop?.targetLat
+                  ? latLngToUtm(
+                      pt.serviceDrop.targetLat,
+                      pt.serviceDrop.targetLng,
+                      project.utmZone,
+                    ).northing
+                  : pt.northing - Math.sin(dropAngRad) * 6.5;
+              const pEnd = proj.toSvg(endE, endN);
+              return (
+                <g key={`drop-${pt.id}`}>
+                  <line
+                    x1={pOrigin.x}
+                    y1={pOrigin.y}
+                    x2={pEnd.x}
+                    y2={pEnd.y}
+                    stroke="#0284C7"
+                    strokeWidth={1.5}
+                    strokeDasharray="4 2"
+                  />
+                  <polygon
+                    points={`${pEnd.x - 3},${pEnd.y - 3} ${pEnd.x + 3},${pEnd.y - 3} ${pEnd.x + 3},${pEnd.y + 3} ${pEnd.x - 3},${pEnd.y + 3}`}
+                    fill="#0284C7"
+                  />
+                  <text
+                    x={pEnd.x + 5}
+                    y={pEnd.y + 3}
+                    fontSize={7.1}
+                    fontWeight="800"
+                    fill="#38BDF8"
+                    stroke={!isSatView ? '#FFFFFF' : '#0F172A'}
+                    strokeWidth={2}
+                    paintOrder="stroke"
+                  >
+                    {dropTag}
+                  </text>
+                </g>
+              );
+            })}
+
             {/* Croqui Annotations */}
             {annotations
               .filter((ann) => {
@@ -5427,6 +5547,60 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                               {Math.round(deg)}°
                             </text>
                           </g>
+
+                          {/* Alças individuais de rotação 360° para cada Estai (1, 2, 3...) */}
+                          {resolvePointGuyingAnchors(pt).map((anc, ancIdx) => {
+                            const effAng =
+                              rotatingPreviewDeg?.type === 'GUY' &&
+                              rotatingPreviewDeg.id === pt.id &&
+                              rotatingPreviewDeg.anchorId === anc.id
+                                ? rotatingPreviewDeg.deg
+                                : anc.id === 'legacy-guy-1' && !pt.guyingAnchors?.length
+                                  ? anc.angleDeg + (pt.blockRotationDeg ?? 0)
+                                  : anc.angleDeg;
+                            const aRad = (effAng * Math.PI) / 180;
+                            const aDist = 26 + Math.min(18, (anc.lengthM ?? 6) * 1.5);
+                            const ax = Math.cos(aRad) * aDist;
+                            const ay = Math.sin(aRad) * aDist;
+                            return (
+                              <g key={`guy-hdl-${anc.id}`}>
+                                <circle
+                                  cx={ax}
+                                  cy={ay}
+                                  r={5.5}
+                                  fill="#38BDF8"
+                                  stroke="#0F172A"
+                                  strokeWidth={1.4}
+                                  className="cursor-grab active:cursor-grabbing"
+                                  onPointerDown={(ev) => {
+                                    ev.stopPropagation();
+                                    blockRotateRef.current = {
+                                      active: true,
+                                      targetType: 'GUY',
+                                      targetId: pt.id,
+                                      anchorId: anc.id,
+                                      centerX: x,
+                                      centerY: y,
+                                    };
+                                  }}
+                                />
+                                <text
+                                  x={ax}
+                                  y={ay - 8}
+                                  textAnchor="middle"
+                                  fontSize={6.8}
+                                  fontWeight="900"
+                                  fill="#38BDF8"
+                                  stroke="#0F172A"
+                                  strokeWidth={2}
+                                  paintOrder="stroke"
+                                  pointerEvents="none"
+                                >
+                                  E{ancIdx + 1} {Math.round(effAng)}°
+                                </text>
+                              </g>
+                            );
+                          })}
                         </g>
                       );
                     })()}
@@ -5454,9 +5628,19 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 
                     <CompositePoleAttachments
                       pt={
-                        rotatingPreviewDeg?.type === 'POLE' &&
-                        rotatingPreviewDeg.id === pt.id
-                          ? { ...pt, blockRotationDeg: rotatingPreviewDeg.deg }
+                        rotatingPreviewDeg?.id === pt.id
+                          ? rotatingPreviewDeg.type === 'POLE'
+                            ? { ...pt, blockRotationDeg: rotatingPreviewDeg.deg }
+                            : rotatingPreviewDeg.type === 'GUY'
+                              ? {
+                                  ...pt,
+                                  guyingAnchors: resolvePointGuyingAnchors(pt).map((anc) =>
+                                    anc.id === rotatingPreviewDeg.anchorId
+                                      ? { ...anc, angleDeg: rotatingPreviewDeg.deg }
+                                      : anc,
+                                  ),
+                                }
+                              : pt
                           : pt
                       }
                       color={color}
@@ -5636,6 +5820,78 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                             fill={tagCol}
                           >
                             {curbTag.text}
+                          </text>
+                        </g>
+                      </g>
+                    );
+                  })()}
+                  {/* Balão/Rótulo Arrastável da Luminária IP (Sem simbologia vetorial; ex: 150W C) */}
+                  {(() => {
+                    const lumTag = formatCleanLuminaireBalloon(pt);
+                    if (!lumTag) return null;
+                    const lumColor = pt.luminaireStatus
+                      ? resolveCadStatusColor(pt.luminaireStatus)
+                      : color;
+                    const lumLbl = resolveLabelPosition(
+                      effE,
+                      effN,
+                      -32,
+                      -24,
+                      `ip:${pt.id}`,
+                    );
+                    const ix = lumLbl.dx;
+                    const iy = lumLbl.dy;
+                    const pillW = Math.max(40, Math.min(92, lumTag.length * 5.2 + 12));
+                    return (
+                      <g>
+                        <line
+                          x1={0}
+                          y1={0}
+                          x2={ix + pillW / 2}
+                          y2={iy + 7}
+                          stroke={lumColor}
+                          strokeWidth={0.85}
+                          strokeDasharray="2 2"
+                          opacity={0.8}
+                          pointerEvents="none"
+                        />
+                        <g
+                          transform={
+                            visualZoomScale !== 1
+                              ? `translate(${ix},${iy}) scale(${visualZoomScale})`
+                              : `translate(${ix},${iy})`
+                          }
+                          onPointerDown={(ev) =>
+                            startLabelDrag(ev, `ip:${pt.id}`, -32, -24)
+                          }
+                          onClick={(ev) => {
+                            if (justDraggedLabelRef.current) ev.stopPropagation();
+                          }}
+                          className={
+                            tool === 'SELECT' && onUpdateProjectCroquiSettings
+                              ? 'cursor-grab active:cursor-grabbing'
+                              : undefined
+                          }
+                        >
+                          <rect
+                            x={0}
+                            y={0}
+                            width={pillW}
+                            height={14}
+                            rx={3.5}
+                            fill={isSatView ? 'rgba(15, 23, 42, 0.78)' : '#FFFFFF'}
+                            stroke={lumColor}
+                            strokeWidth={0.95}
+                          />
+                          <text
+                            x={pillW / 2}
+                            y={10}
+                            textAnchor="middle"
+                            fontSize={7.8}
+                            fontWeight="900"
+                            fill={lumColor}
+                          >
+                            {lumTag}
                           </text>
                         </g>
                       </g>
@@ -6687,6 +6943,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   const curbLbl = curbTag
                     ? resolveLabelPosition(pt.easting, pt.northing, 14, 22, `curb:${pt.id}`)
                     : null;
+                  const lumTag = formatCleanLuminaireBalloon(pt);
+                  const lumLbl = lumTag
+                    ? resolveLabelPosition(pt.easting, pt.northing, -32, -24, `ip:${pt.id}`)
+                    : null;
                   return (
                     <g key={`m-pt-${pt.id}`} transform={`translate(${x},${y})`}>
                       {poleLbl.hasCustomOffset && (
@@ -6712,6 +6972,28 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                       <text x={lx} y={ly + 10} fontSize={9} fontWeight="bold" fill={col}>
                         {pt.code}
                       </text>
+                      {lumTag && lumLbl && (
+                        <>
+                          <line
+                            x1={0}
+                            y1={0}
+                            x2={lumLbl.dx + 16}
+                            y2={lumLbl.dy + 6}
+                            stroke={col}
+                            strokeWidth={0.75}
+                            strokeDasharray="2 2"
+                          />
+                          <text
+                            x={lumLbl.dx}
+                            y={lumLbl.dy + 8}
+                            fontSize={7.6}
+                            fontWeight="900"
+                            fill={col}
+                          >
+                            {lumTag}
+                          </text>
+                        </>
+                      )}
                       {curbTag && curbLbl && (
                         <>
                           <line
@@ -7187,7 +7469,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                 {/* Escala de Engenharia */}
                 <div>
                   <label className="text-[11px] font-bold opacity-75">
-                    Escala Real de Projeto (Padrão CEMIG ND-3.1 / ND-3.2)
+                    Escala Real de Projeto (Padrão CEMIG ND-2.1 / ND-2.2 / ND-2.7 / ND-2.9 / ND-3.1 / ND-3.2 / ND-5.1 / ND-5.2)
                   </label>
                   <div className="mt-1 grid grid-cols-3 gap-1.5">
                     {([
