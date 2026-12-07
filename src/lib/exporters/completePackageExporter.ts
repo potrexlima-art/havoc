@@ -13,17 +13,199 @@ import {
 } from '../deflectionAndSummary';
 import { CROSSING_TYPES } from '../cemigNormsCatalog';
 import { latLngToUtm } from '../coords';
+import { sanitizeFilename } from './downloadHelper';
 import { generateDxfString } from './dxfExporter';
 import { generateKmlString } from './kmlExporter';
 import { generateCsvString } from './spreadsheetExporter';
 import { collectAllProjectPhotos } from './photoGalleryExporter';
 import { dataUrlToUint8Array, type ExportBundle } from './types';
 
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+const OBSTACLE_LABELS: Record<string, string> = {
+  RESIDENCIAL: 'Residencial (Sacada / Janela / Fachada)',
+  COMERCIAL_MARQUISE: 'Comercial / Marquise / Toldo',
+  GALPAO_COBERTURA: 'Galpão / Cobertura Metálica',
+  MURO_ESTRUTURA: 'Muro / Estrutura Metálica',
+};
+
+const VOLTAGE_LABELS: Record<string, string> = {
+  BT: 'Baixa Tensão (BT)',
+  MT_CONVENCIONAL: 'Média Tensão Convencional (MT)',
+  MT_COMPACTA: 'Média Tensão Compacta (Rede Protegida)',
+};
+
+const NORMATIVE_LABELS: Record<string, string> = {
+  CONFORME: 'Conforme (Afastamento Regulamentar)',
+  IRREGULAR_RISCO: 'Irregular / Risco de Contato (Requer Afastamento)',
+  CRITICO_EMERGENCIAL: 'Crítico / Emergencial (Intervenção Imediata)',
+};
+
+const SOLUTION_LABELS: Record<string, string> = {
+  ESTRUTURA_BECO: 'Estrutura de Afastamento / Beco (B1–B4)',
+  REDE_COMPACTA: 'Conversão para Rede Compacta',
+  DESLOCAMENTO_POSTE: 'Deslocamento de Poste / Travessia',
+  ISOLAMENTO_PROVISORIO: 'Isolamento Provisório / Adequação',
+};
+
+export interface ConsolidatedPruningEntry {
+  podaId: string;
+  refId: string;
+  sourceKind: 'PRUNING_RECORD' | 'POINT_TAG' | 'SPAN_VEG';
+  referenceCode: string;
+  pruningKindLabel: string;
+  severity: 'LEVE' | 'PESADA';
+  easting: number;
+  northing: number;
+  elevation: number;
+  lat: number;
+  lng: number;
+  lineCoords?: Array<{ lat: number; lng: number; elevation: number }>;
+  notes: string;
+  photos: string[];
+}
+
+export function collectConsolidatedPrunings(
+  bundle: ExportBundle,
+): ConsolidatedPruningEntry[] {
+  const entries: ConsolidatedPruningEntry[] = [];
+  const ptMap = new Map(bundle.points.map((p) => [p.id, p]));
+  const photosByPoint = new Map<string, string[]>();
+  for (const ph of bundle.photos) {
+    const src = ph.dataUrl || ph.thumbnailDataUrl;
+    if (!src || !src.startsWith('data:image/')) continue;
+    const arr = photosByPoint.get(ph.pointId) ?? [];
+    arr.push(src);
+    photosByPoint.set(ph.pointId, arr);
+  }
+
+  let seq = 1;
+  const nextId = () => `PODA-${String(seq++).padStart(2, '0')}`;
+
+  for (const pd of bundle.prunings) {
+    const list =
+      pd.photos && pd.photos.length > 0
+        ? pd.photos
+            .map((x) => x.dataUrl || x.thumbnailDataUrl || '')
+            .filter((s) => s.startsWith('data:image/'))
+        : pd.photoDataUrl && pd.photoDataUrl.startsWith('data:image/')
+          ? [pd.photoDataUrl]
+          : [];
+    entries.push({
+      podaId: nextId(),
+      refId: (pd.code || pd.id).replace(/[^a-zA-Z0-9_-]+/g, '_'),
+      sourceKind: 'PRUNING_RECORD',
+      referenceCode: pd.code,
+      pruningKindLabel:
+        pd.pruningType === 'SUPRESSAO'
+          ? 'Supressão / Pesada'
+          : pd.networkRisk === 'CONTATO_MT' || pd.networkRisk === 'CONTATO_BT'
+            ? 'Contato na Rede (Urgente)'
+            : pd.pruningType === 'PESADA'
+              ? 'Poda Pesada'
+              : 'Poda Leve / Condução',
+      severity:
+        pd.pruningType === 'SUPRESSAO' ||
+        pd.pruningType === 'PESADA' ||
+        pd.networkRisk === 'CONTATO_MT' ||
+        pd.networkRisk === 'CONTATO_BT'
+          ? 'PESADA'
+          : 'LEVE',
+      easting: pd.easting,
+      northing: pd.northing,
+      elevation: pd.elevation,
+      lat: pd.lat,
+      lng: pd.lng,
+      notes: `${pd.species ? `${pd.species}. ` : ''}${pd.notes || ''}`.trim() || '-',
+      photos: list,
+    });
+  }
+
+  for (const pt of bundle.points) {
+    const hasPruningTag = (pt.inspectionTags ?? []).some(
+      (t) =>
+        t.toLowerCase().includes('poda') ||
+        t.toLowerCase().includes('árvore') ||
+        t.toLowerCase().includes('arvore'),
+    );
+    if (!hasPruningTag) continue;
+    entries.push({
+      podaId: nextId(),
+      refId: (pt.code || pt.id).replace(/[^a-zA-Z0-9_-]+/g, '_'),
+      sourceKind: 'POINT_TAG',
+      referenceCode: pt.code,
+      pruningKindLabel: 'Contato na Rede / Árvore no Ponto',
+      severity: 'PESADA',
+      easting: pt.easting,
+      northing: pt.northing,
+      elevation: pt.elevation,
+      lat: pt.lat,
+      lng: pt.lng,
+      notes:
+        [...(pt.inspectionTags ?? []), pt.notes].filter(Boolean).join(' • ') || '-',
+      photos: photosByPoint.get(pt.id) ?? [],
+    });
+  }
+
+  for (const sp of bundle.spans) {
+    if (
+      sp.vegetationInterference !== 'PODA_LEVE' &&
+      sp.vegetationInterference !== 'PODA_PESADA_SUPRESSAO'
+    ) {
+      continue;
+    }
+    const a = ptMap.get(sp.fromPointId);
+    const b = ptMap.get(sp.toPointId);
+    if (!a || !b) continue;
+    const midLat = (a.lat + b.lat) / 2;
+    const midLng = (a.lng + b.lng) / 2;
+    const midE = (a.easting + b.easting) / 2;
+    const midN = (a.northing + b.northing) / 2;
+    const midZ = (a.elevation + b.elevation) / 2;
+    const isHeavy = sp.vegetationInterference === 'PODA_PESADA_SUPRESSAO';
+    const refLabel = `${a.code}-${b.code}`;
+    const spanPhotos = [
+      ...(photosByPoint.get(a.id) ?? []),
+      ...(photosByPoint.get(b.id) ?? []),
+    ];
+
+    entries.push({
+      podaId: nextId(),
+      refId: refLabel.replace(/[^a-zA-Z0-9_-]+/g, '_'),
+      sourceKind: 'SPAN_VEG',
+      referenceCode: `Vão ${a.code} -> ${b.code}`,
+      pruningKindLabel: isHeavy ? 'Poda Pesada / Supressão' : 'Poda Leve',
+      severity: isHeavy ? 'PESADA' : 'LEVE',
+      easting: midE,
+      northing: midN,
+      elevation: midZ,
+      lat: midLat,
+      lng: midLng,
+      lineCoords: [
+        { lat: a.lat, lng: a.lng, elevation: a.elevation },
+        { lat: b.lat, lng: b.lng, elevation: b.elevation },
+      ],
+      notes: sp.notes || `Interferência arbórea ao longo do vão (${resolveEffectiveSpanLengthM(sp).toFixed(1)}m)`,
+      photos: spanPhotos,
+    });
+  }
+
+  return entries;
+}
+
 function addCemigHeaderAndFooter(
   doc: jsPDF,
   bundle: ExportBundle,
   subtitle: string,
   pageNumber: number,
+  normHeaderOverride?: string,
 ) {
   const w = doc.internal.pageSize.getWidth();
   const h = doc.internal.pageSize.getHeight();
@@ -35,15 +217,11 @@ function addCemigHeaderAndFooter(
   doc.rect(0, 0, w, 20, 'F');
   doc.setTextColor(250, 204, 21);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.text(HAVOC_CEMIG_HEADER_TITLE, 10, 7.5);
+  doc.setFontSize(8.2);
+  doc.text(normHeaderOverride ?? HAVOC_CEMIG_HEADER_TITLE, 10, 7.5);
   doc.setTextColor(248, 250, 252);
   doc.setFontSize(10);
-  doc.text(
-    `${bundle.project.name}  |  ${subtitle}`,
-    10,
-    13.5,
-  );
+  doc.text(`${bundle.project.name}  |  ${subtitle}`, 10, 13.5);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
   doc.setTextColor(148, 163, 184);
@@ -68,7 +246,6 @@ function addCemigHeaderAndFooter(
 
 /**
  * Gera PDF vetorial de croqui A4 Paisagem (Satélite simulado escuro ou Fundo Branco)
- * como garantia offline sempre que não houver PNG pré-renderizado da tela.
  */
 export function generateVectorFallbackCroquiPdfBlob(
   bundle: ExportBundle,
@@ -87,8 +264,8 @@ export function generateVectorFallbackCroquiPdfBlob(
   const stampH = 22;
   const drawX = margin;
   const drawY = margin;
-  const drawW = w - margin * 2; // 277 mm
-  const drawH = h - margin * 2 - stampH; // 168 mm
+  const drawW = w - margin * 2;
+  const drawH = h - margin * 2 - stampH;
 
   if (options.darkSatelliteStyle) {
     doc.setFillColor(15, 23, 42);
@@ -97,11 +274,14 @@ export function generateVectorFallbackCroquiPdfBlob(
   }
   doc.rect(0, 0, w, h, 'F');
 
-  doc.setDrawColor(options.darkSatelliteStyle ? 100 : 15, options.darkSatelliteStyle ? 116 : 23, options.darkSatelliteStyle ? 139 : 42);
+  doc.setDrawColor(
+    options.darkSatelliteStyle ? 100 : 15,
+    options.darkSatelliteStyle ? 116 : 23,
+    options.darkSatelliteStyle ? 139 : 42,
+  );
   doc.setLineWidth(0.5);
   doc.rect(drawX, drawY, drawW, drawH);
 
-  // Compute UTM bounding box
   const es: number[] = [];
   const ns: number[] = [];
   for (const pt of bundle.points) {
@@ -144,7 +324,6 @@ export function generateVectorFallbackCroquiPdfBlob(
     y: offY + (maxN - n) * scale,
   });
 
-  // Optional KML Reference Layer
   if (options.includeKmlInPdf && bundle.project.kmlOverlay?.visible) {
     doc.setDrawColor(245, 158, 11);
     doc.setLineWidth(0.35);
@@ -153,16 +332,8 @@ export function generateVectorFallbackCroquiPdfBlob(
       ...bundle.project.kmlOverlay.polygons,
     ]) {
       for (let i = 0; i < g.coords.length - 1; i++) {
-        const u1 = latLngToUtm(
-          g.coords[i][0],
-          g.coords[i][1],
-          bundle.project.utmZone,
-        );
-        const u2 = latLngToUtm(
-          g.coords[i + 1][0],
-          g.coords[i + 1][1],
-          bundle.project.utmZone,
-        );
+        const u1 = latLngToUtm(g.coords[i][0], g.coords[i][1], bundle.project.utmZone);
+        const u2 = latLngToUtm(g.coords[i + 1][0], g.coords[i + 1][1], bundle.project.utmZone);
         const p1 = toMm(u1.easting, u1.northing);
         const p2 = toMm(u2.easting, u2.northing);
         doc.line(p1.x, p1.y, p2.x, p2.y);
@@ -170,7 +341,6 @@ export function generateVectorFallbackCroquiPdfBlob(
     }
   }
 
-  // Spans
   const ptMap = new Map(bundle.points.map((p) => [p.id, p]));
   for (const sp of bundle.spans) {
     const a = ptMap.get(sp.fromPointId);
@@ -190,7 +360,7 @@ export function generateVectorFallbackCroquiPdfBlob(
     doc.setLineWidth(0.55);
     doc.line(p1.x, p1.y, p2.x, p2.y);
     const effLen = resolveEffectiveSpanLengthM(sp);
-    doc.setFontSize(6.5);
+    doc.setFontSize(6);
     doc.setTextColor(
       options.darkSatelliteStyle ? 248 : 15,
       options.darkSatelliteStyle ? 250 : 23,
@@ -204,31 +374,29 @@ export function generateVectorFallbackCroquiPdfBlob(
     );
   }
 
-  // Poles
   for (const pt of bundle.points) {
     const c = toMm(pt.easting, pt.northing);
     if (pt.status === 'IMPLANTAR') {
       doc.setFillColor(239, 68, 68);
       doc.setDrawColor(239, 68, 68);
-      doc.circle(c.x, c.y, 1.5, 'FD');
+      doc.circle(c.x, c.y, 1.4, 'FD');
     } else if (pt.status === 'RETIRAR') {
       doc.setDrawColor(34, 197, 94);
-      doc.circle(c.x, c.y, 1.5, 'D');
+      doc.circle(c.x, c.y, 1.4, 'D');
     } else {
       doc.setDrawColor(37, 99, 235);
-      doc.circle(c.x, c.y, 1.5, 'D');
+      doc.circle(c.x, c.y, 1.4, 'D');
     }
-    doc.setFontSize(6.8);
+    doc.setFontSize(6.2);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(
       options.darkSatelliteStyle ? 250 : 15,
       options.darkSatelliteStyle ? 204 : 23,
       options.darkSatelliteStyle ? 21 : 42,
     );
-    doc.text(pt.code, c.x + 2, c.y - 1.2);
+    doc.text(pt.code, c.x + 1.8, c.y - 1);
   }
 
-  // Free Text Annotations
   for (const ann of bundle.annotations ?? []) {
     if (!ann.text) continue;
     const e =
@@ -242,7 +410,7 @@ export function generateVectorFallbackCroquiPdfBlob(
         ? ann.lng
         : latLngToUtm(ann.lat, ann.lng, bundle.project.utmZone).northing);
     const c = toMm(e, n);
-    doc.setFontSize(6.5);
+    doc.setFontSize(6);
     doc.setTextColor(
       options.darkSatelliteStyle ? 248 : 15,
       options.darkSatelliteStyle ? 250 : 23,
@@ -251,7 +419,6 @@ export function generateVectorFallbackCroquiPdfBlob(
     doc.text(ann.text, c.x, c.y);
   }
 
-  // Compact Technical Stamp (22mm)
   const sy = drawY + drawH;
   doc.setFillColor(248, 250, 252);
   doc.rect(drawX, sy, drawW, stampH, 'F');
@@ -281,7 +448,7 @@ export function generateVectorFallbackCroquiPdfBlob(
 }
 
 /**
- * 03_Relatorio_Tecnico_Quantitativo.pdf
+ * 03_Relatorio_Tecnico_e_Quantitativo.pdf
  */
 export function generateTechnicalQuantitativePdfBlob(bundle: ExportBundle): Blob {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -312,7 +479,6 @@ export function generateTechnicalQuantitativePdfBlob(bundle: ExportBundle): Blob
     }
   };
 
-  // Resumo Quantitativo
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(15, 23, 42);
@@ -359,7 +525,12 @@ export function generateTechnicalQuantitativePdfBlob(bundle: ExportBundle): Blob
   for (const pt of bundle.points) {
     ensureSpace(6);
     const defl = deflections.get(pt.id);
-    const line = `${pt.code} | ${POLE_TYPE_LABELS[pt.poleType] ?? pt.poleType} (${pt.poleHeightM ?? '-'}/${pt.poleLoadDaN ?? '-'}) | ${pt.status} | Est: ${pt.structureMt ?? '-'}/${pt.structureBt ?? '-'} | E:${pt.easting.toFixed(1)} N:${pt.northing.toFixed(1)} Z:${pt.elevation.toFixed(1)}m${defl ? ` | Defl: ${defl.deflectionDeg.toFixed(1)}°` : ''}`;
+    const specTxt = pt.poleHeightM
+      ? pt.poleLoadDaN && pt.poleLoadDaN > 0
+        ? `${pt.poleHeightM}m/${pt.poleLoadDaN}daN`
+        : `${pt.poleHeightM}m`
+      : '-';
+    const line = `${pt.code} | ${POLE_TYPE_LABELS[pt.poleType] ?? pt.poleType} (${specTxt}) | ${pt.status} | Est: ${pt.structureMt ?? '-'}/${pt.structureBt ?? '-'} | E:${pt.easting.toFixed(1)} N:${pt.northing.toFixed(1)} Z:${pt.elevation.toFixed(1)}m${defl ? ` | Defl: ${defl.deflectionDeg.toFixed(1)}°` : ''}`;
     doc.setFont('helvetica', 'normal');
     doc.text(line.slice(0, 118), 10, y);
     y += 4.2;
@@ -466,94 +637,506 @@ export function generatePolesPhotoBookPdfBlob(
     }))
     .filter((x) => Boolean(x.dataUrl));
 
-  return buildPhotoBookPdfBlob(bundle, 'Caderno Fotográfico de Postes', items);
+  return buildPhotoBookPdfBlob(bundle, 'Relatório Fotográfico de Postes', items);
+}
+
+/**
+ * 05_Relatorio_Tecnico_e_Fotografico_Podas.pdf
+ */
+export function generatePruningsReportAndPhotoPdfBlob(
+  bundle: ExportBundle,
+  _opts?: { includeWatermark?: boolean },
+): Blob {
+  const entries = collectConsolidatedPrunings(bundle);
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  let page = 1;
+  addCemigHeaderAndFooter(
+    doc,
+    bundle,
+    'Relatório Técnico e Fotográfico de Podas',
+    page,
+  );
+
+  let y = 27;
+  const ensureSpace = (neededMm: number) => {
+    if (y + neededMm > 280) {
+      doc.addPage();
+      page += 1;
+      addCemigHeaderAndFooter(
+        doc,
+        bundle,
+        'Relatório Técnico e Fotográfico de Podas (cont.)',
+        page,
+      );
+      y = 27;
+    }
+  };
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  doc.text(
+    `1. TABELA RESUMO DE MANEJO ARBÓREO / PODAS (${entries.length} ocorrências)`,
+    10,
+    y,
+  );
+  y += 5;
+
+  if (entries.length === 0) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.text(
+      'Nenhuma ocorrência de poda registrada neste serviço.',
+      12,
+      y + 2,
+    );
+    return doc.output('blob');
+  }
+
+  for (const item of entries) {
+    ensureSpace(11);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(item.severity === 'PESADA' ? 185 : 21, item.severity === 'PESADA' ? 28 : 128, item.severity === 'PESADA' ? 28 : 61);
+    doc.text(
+      `${item.podaId} | Ref: ${item.referenceCode} | ${item.pruningKindLabel}`,
+      10,
+      y,
+    );
+    y += 4;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text(
+      `UTM E: ${item.easting.toFixed(2)} | N: ${item.northing.toFixed(2)} | Z: ${item.elevation.toFixed(2)}m | Obs: ${item.notes}`.slice(
+        0,
+        118,
+      ),
+      12,
+      y,
+    );
+    y += 5;
+  }
+
+  // Grade fotográfica das podas (2 por página)
+  const photoEntries = entries.flatMap((en) =>
+    en.photos.map((src, idx) => ({
+      code: `${en.podaId} (${en.referenceCode}) - Foto ${idx + 1}`,
+      caption: `${en.pruningKindLabel} • E:${en.easting.toFixed(1)} N:${en.northing.toFixed(1)} Z:${en.elevation.toFixed(1)}m`,
+      dataUrl: src,
+    })),
+  );
+
+  if (photoEntries.length > 0) {
+    doc.addPage();
+    page += 1;
+    addCemigHeaderAndFooter(
+      doc,
+      bundle,
+      'Relatório Técnico e Fotográfico de Podas — Fotos Georreferenciadas',
+      page,
+    );
+    photoEntries.forEach((ph, idx) => {
+      const slot = idx % 2;
+      if (idx > 0 && slot === 0) {
+        doc.addPage();
+        page += 1;
+        addCemigHeaderAndFooter(
+          doc,
+          bundle,
+          'Relatório Técnico e Fotográfico de Podas — Fotos',
+          page,
+        );
+      }
+      const topY = slot === 0 ? 25 : 153;
+      doc.setDrawColor(203, 213, 225);
+      doc.rect(10, topY, 190, 122);
+      try {
+        const fmt = ph.dataUrl.includes('image/png') ? 'PNG' : 'JPEG';
+        doc.addImage(ph.dataUrl, fmt, 14, topY + 3, 182, 104);
+      } catch {
+        doc.setFontSize(8);
+        doc.text('[Foto indisponível]', 16, topY + 50);
+      }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.2);
+      doc.setTextColor(15, 23, 42);
+      doc.text(`${ph.code} | ${ph.caption}`.slice(0, 105), 14, topY + 114);
+    });
+  }
+
+  return doc.output('blob');
 }
 
 export function generatePruningsPhotoBookPdfBlob(
   bundle: ExportBundle,
-  _opts?: { includeWatermark?: boolean },
+  opts?: { includeWatermark?: boolean },
 ): Blob {
-  const items = bundle.prunings
-    .flatMap((pd) => {
-      const list =
-        pd.photos && pd.photos.length > 0
-          ? pd.photos
-          : pd.photoDataUrl
-            ? [{ dataUrl: pd.photoDataUrl, thumbnailDataUrl: pd.photoThumbnailDataUrl }]
-            : [];
-      return list.map((ph, idx) => ({
-        code: `${pd.code} (${idx + 1})`,
-        caption: `Poda ${pd.pruningType} • ${pd.species} • MT ${pd.distanceMtM}m / BT ${pd.distanceBtM}m`,
-        dataUrl: ph.dataUrl || ph.thumbnailDataUrl || '',
-      }));
-    })
-    .filter((x) => Boolean(x.dataUrl));
-
-  return buildPhotoBookPdfBlob(bundle, 'Caderno Fotográfico de Podas', items);
+  return generatePruningsReportAndPhotoPdfBlob(bundle, opts);
 }
 
 /**
- * Gera .ZIP exclusivo com pastas fotos/postes/ e fotos/podas/.
+ * 06_Relatorio_Afastamento_Rede_Predial.pdf
+ */
+export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const ptMap = new Map(bundle.points.map((p) => [p.id, p]));
+  const photosByPoint = new Map<string, string>();
+  for (const ph of bundle.photos) {
+    if (photosByPoint.has(ph.pointId)) continue;
+    const src = ph.dataUrl || ph.thumbnailDataUrl;
+    if (src && src.startsWith('data:image/')) {
+      photosByPoint.set(ph.pointId, src);
+    }
+  }
+
+  interface AssessmentCard {
+    refId: string;
+    easting: number;
+    northing: number;
+    elevation: number;
+    buildingTypeLabel: string;
+    horizontalDistM?: number;
+    verticalDistM?: number;
+    voltageLabel: string;
+    status: 'CONFORME' | 'IRREGULAR_RISCO' | 'CRITICO_EMERGENCIAL';
+    statusLabel: string;
+    solutionLabel: string;
+    notes: string;
+    photoDataUrl?: string;
+  }
+
+  const cards: AssessmentCard[] = [];
+
+  for (const pt of bundle.points) {
+    const bc = pt.buildingClearance;
+    if (!bc || !bc.enabled) continue;
+    cards.push({
+      refId: pt.code,
+      easting: pt.easting,
+      northing: pt.northing,
+      elevation: pt.elevation,
+      buildingTypeLabel: OBSTACLE_LABELS[bc.buildingType] ?? bc.buildingType,
+      horizontalDistM: bc.horizontalDistM,
+      verticalDistM: bc.verticalDistM,
+      voltageLabel: VOLTAGE_LABELS[bc.voltageLevel] ?? bc.voltageLevel,
+      status: bc.normativeStatus,
+      statusLabel: NORMATIVE_LABELS[bc.normativeStatus] ?? bc.normativeStatus,
+      solutionLabel:
+        SOLUTION_LABELS[bc.recommendedSolution] ?? bc.recommendedSolution,
+      notes: bc.notes || pt.notes || '-',
+      photoDataUrl: photosByPoint.get(pt.id),
+    });
+  }
+
+  for (const sp of bundle.spans) {
+    const bc = sp.buildingClearance;
+    if (!bc || !bc.enabled) continue;
+    const a = ptMap.get(sp.fromPointId);
+    const b = ptMap.get(sp.toPointId);
+    if (!a || !b) continue;
+    cards.push({
+      refId: `Vão ${a.code} -> ${b.code}`,
+      easting: (a.easting + b.easting) / 2,
+      northing: (a.northing + b.northing) / 2,
+      elevation: (a.elevation + b.elevation) / 2,
+      buildingTypeLabel: OBSTACLE_LABELS[bc.buildingType] ?? bc.buildingType,
+      horizontalDistM: bc.horizontalDistM,
+      verticalDistM: bc.verticalDistM,
+      voltageLabel: VOLTAGE_LABELS[bc.voltageLevel] ?? bc.voltageLevel,
+      status: bc.normativeStatus,
+      statusLabel: NORMATIVE_LABELS[bc.normativeStatus] ?? bc.normativeStatus,
+      solutionLabel:
+        SOLUTION_LABELS[bc.recommendedSolution] ?? bc.recommendedSolution,
+      notes: bc.notes || sp.notes || '-',
+      photoDataUrl: photosByPoint.get(a.id) ?? photosByPoint.get(b.id),
+    });
+  }
+
+  for (const cl of bundle.clearances ?? []) {
+    const linkedIds = Object.values(cl.linkedPoles ?? {});
+    const pt = linkedIds.length > 0 ? ptMap.get(linkedIds[0]) : undefined;
+    const hDist =
+      cl.dimensions?.horizontalM ??
+      cl.dimensions?.hM ??
+      cl.dimensions?.afastamentoH;
+    const vDist =
+      cl.dimensions?.verticalM ??
+      cl.dimensions?.vM ??
+      cl.dimensions?.afastamentoV;
+    cards.push({
+      refId: `${cl.code}${pt ? ` (${pt.code})` : ''}`,
+      easting: cl.anchorEasting || pt?.easting || 0,
+      northing: cl.anchorNorthing || pt?.northing || 0,
+      elevation: cl.anchorElevation || pt?.elevation || 0,
+      buildingTypeLabel: cl.title || `Situação ${cl.situationNumber}`,
+      horizontalDistM: typeof hDist === 'number' ? hDist : undefined,
+      verticalDistM: typeof vDist === 'number' ? vDist : undefined,
+      voltageLabel: `Situação CEMIG ${cl.situationNumber}`,
+      status: 'IRREGULAR_RISCO',
+      statusLabel: `Situação ${cl.situationNumber} — Avaliar Afastamento`,
+      solutionLabel: 'Adequação / Afastamento Predial CEMIG ND-2.1/2.7',
+      notes: cl.stamp?.notas || cl.title || '-',
+      photoDataUrl:
+        cl.photos?.[0]?.dataUrl || (pt ? photosByPoint.get(pt.id) : undefined),
+    });
+  }
+
+  let page = 1;
+  addCemigHeaderAndFooter(
+    doc,
+    bundle,
+    'Relatório Técnico — Situação de Afastamento de Rede Predial',
+    page,
+    'Havoc — Engenharia & Topografia de Redes | Padrão CEMIG (ND-2.1 / ND-2.7 / ND-3.1)',
+  );
+
+  const conformCount = cards.filter((c) => c.status === 'CONFORME').length;
+  const irregularCount = cards.length - conformCount;
+
+  let y = 27;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  doc.text('1. QUADRO RESUMO DE AFASTAMENTO PREDIAL', 10, y);
+  y += 5.5;
+
+  doc.setFillColor(241, 245, 249);
+  doc.rect(10, y, 190, 12, 'F');
+  doc.setFontSize(8.5);
+  doc.text(`Total Avaliado: ${cards.length} ocorrência(s)`, 14, y + 7.5);
+  doc.setTextColor(21, 128, 61);
+  doc.text(`Conformes: ${conformCount}`, 80, y + 7.5);
+  doc.setTextColor(irregularCount > 0 ? 185 : 51, irregularCount > 0 ? 28 : 65, irregularCount > 0 ? 28 : 85);
+  doc.text(`Irregulares / Críticos: ${irregularCount}`, 130, y + 7.5);
+  y += 18;
+
+  if (cards.length === 0) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      'Nenhuma ocorrência de Afastamento de Rede Predial cadastrada neste serviço.',
+      12,
+      y,
+    );
+    return doc.output('blob');
+  }
+
+  for (const card of cards) {
+    const needed = card.photoDataUrl ? 62 : 34;
+    if (y + needed > 282) {
+      doc.addPage();
+      page += 1;
+      addCemigHeaderAndFooter(
+        doc,
+        bundle,
+        'Relatório Técnico — Afastamento Predial (cont.)',
+        page,
+        'Havoc — Engenharia & Topografia de Redes | Padrão CEMIG (ND-2.1 / ND-2.7 / ND-3.1)',
+      );
+      y = 27;
+    }
+
+    const isAlert = card.status !== 'CONFORME';
+    doc.setDrawColor(isAlert ? 220 : 148, isAlert ? 38 : 163, isAlert ? 38 : 184);
+    doc.setLineWidth(isAlert ? 0.6 : 0.3);
+    doc.rect(10, y, 190, needed - 3);
+
+    doc.setFillColor(isAlert ? 254 : 248, isAlert ? 226 : 250, isAlert ? 226 : 252);
+    doc.rect(10, y, 190, 7, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(isAlert ? 185 : 15, isAlert ? 28 : 23, isAlert ? 28 : 42);
+    doc.text(`${card.refId}  •  ${card.statusLabel}`, 13, y + 4.8);
+
+    const textWidth = card.photoDataUrl ? 128 : 182;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    doc.setTextColor(30, 41, 59);
+    doc.text(
+      `UTM E:${card.easting.toFixed(2)} | N:${card.northing.toFixed(2)} | Z:${card.elevation.toFixed(2)}m`.slice(0, 90),
+      13,
+      y + 12,
+    );
+    doc.text(
+      `Edificação: ${card.buildingTypeLabel} | Tensão: ${card.voltageLabel}`.slice(0, 95),
+      13,
+      y + 16.5,
+    );
+    doc.text(
+      `Dist. Horizontal: ${card.horizontalDistM !== undefined ? `${card.horizontalDistM.toFixed(2)} m` : '-'} | Dist. Vertical: ${card.verticalDistM !== undefined ? `${card.verticalDistM.toFixed(2)} m` : '-'}`,
+      13,
+      y + 21,
+    );
+    doc.setFont('helvetica', 'bold');
+    doc.text(`Solução: ${card.solutionLabel}`.slice(0, 95), 13, y + 25.5);
+    doc.setFont('helvetica', 'normal');
+    const obsLines = doc.splitTextToSize(`Obs: ${card.notes}`, textWidth);
+    doc.text(obsLines.slice(0, 3), 13, y + 30);
+
+    if (card.photoDataUrl) {
+      try {
+        const fmt = card.photoDataUrl.includes('image/png') ? 'PNG' : 'JPEG';
+        doc.addImage(card.photoDataUrl, fmt, 146, y + 9, 51, 46);
+      } catch {
+        // skip broken preview
+      }
+    }
+
+    y += needed + 2;
+  }
+
+  return doc.output('blob');
+}
+
+/**
+ * 06_Podas_${nomeServico}.kml / 08_Podas_${nomeServico}.kml (Exclusivo Podas)
+ */
+export function generatePruningsOnlyKmlString(bundle: ExportBundle): string {
+  const entries = collectConsolidatedPrunings(bundle);
+
+  const placemarks = entries
+    .map((en) => {
+      const styleId = en.severity === 'PESADA' ? '#style_poda_pesada' : '#style_poda_leve';
+      const desc = escapeXml(
+        `ID: ${en.podaId} | Ref: ${en.referenceCode} | Tipo: ${en.pruningKindLabel} | UTM E:${en.easting.toFixed(2)} N:${en.northing.toFixed(2)} Z:${en.elevation.toFixed(2)}m | Obs: ${en.notes}`,
+      );
+      if (en.lineCoords && en.lineCoords.length >= 2) {
+        const coordsStr = en.lineCoords
+          .map((c) => `${c.lng},${c.lat},${c.elevation.toFixed(2)}`)
+          .join(' ');
+        return `
+    <Placemark>
+      <name>${escapeXml(`${en.podaId} - ${en.pruningKindLabel} (${en.referenceCode})`)}</name>
+      <styleUrl>${styleId}</styleUrl>
+      <description>${desc}</description>
+      <LineString>
+        <tessellate>1</tessellate>
+        <coordinates>${coordsStr}</coordinates>
+      </LineString>
+    </Placemark>`;
+      }
+      return `
+    <Placemark>
+      <name>${escapeXml(`${en.podaId} - ${en.pruningKindLabel} (${en.referenceCode})`)}</name>
+      <styleUrl>${styleId}</styleUrl>
+      <description>${desc}</description>
+      <Point>
+        <coordinates>${en.lng},${en.lat},${en.elevation.toFixed(2)}</coordinates>
+      </Point>
+    </Placemark>`;
+    })
+    .join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <name>Podas - ${escapeXml(bundle.project.name)} (Havoc CEMIG)</name>
+    <Style id="style_poda_leve">
+      <IconStyle><color>ff00ff00</color><scale>1.1</scale></IconStyle>
+      <LineStyle><color>ff00ff00</color><width>4</width></LineStyle>
+    </Style>
+    <Style id="style_poda_pesada">
+      <IconStyle><color>ff0088ff</color><scale>1.25</scale></IconStyle>
+      <LineStyle><color>ff0088ff</color><width>5</width></LineStyle>
+    </Style>
+    <Folder>
+      <name>Manejo Arbóreo e Podas (${entries.length})</name>
+      ${placemarks}
+    </Folder>
+  </Document>
+</kml>`;
+}
+
+function appendPruningPhotosToFolder(
+  folder: JSZip | null,
+  bundle: ExportBundle,
+): void {
+  if (!folder) return;
+  const entries = collectConsolidatedPrunings(bundle);
+  for (const en of entries) {
+    en.photos.forEach((src, idx) => {
+      if (src.startsWith('data:image/')) {
+        folder.file(
+          `PODA_${en.refId}_Foto_${idx + 1}.jpg`,
+          dataUrlToUint8Array(src),
+        );
+      }
+    });
+  }
+}
+
+/**
+ * Gera Dossiê exclusivo de Podas (.ZIP)
+ */
+export async function generatePruningsDossierZipBlob(
+  bundle: ExportBundle,
+  opts?: { includeWatermark?: boolean },
+): Promise<Blob> {
+  const zip = new JSZip();
+  const safeName = sanitizeFilename(bundle.project.name) || 'Servico';
+  zip.file(
+    '05_Relatorio_Tecnico_e_Fotografico_Podas.pdf',
+    generatePruningsReportAndPhotoPdfBlob(bundle, opts),
+  );
+  zip.file(`06_Podas_${safeName}.kml`, generatePruningsOnlyKmlString(bundle));
+  appendPruningPhotosToFolder(zip.folder('fotos/Podas'), bundle);
+  return zip.generateAsync({ type: 'blob' });
+}
+
+/**
+ * Gera .ZIP exclusivo com pastas fotos/Postes/ e fotos/Podas/.
  */
 export async function generatePhotosOnlyZipBlob(
   bundle: ExportBundle,
   _opts?: { includeWatermark?: boolean },
 ): Promise<Blob> {
   const zip = new JSZip();
-  const polesFolder = zip.folder('fotos/postes');
-  const pruningsFolder = zip.folder('fotos/podas');
+  const polesFolder = zip.folder('fotos/Postes');
+  const pruningsFolder = zip.folder('fotos/Podas');
 
-  const allPhotos = collectAllProjectPhotos(bundle);
-  for (const ph of allPhotos) {
+  for (const ph of collectAllProjectPhotos(bundle)) {
     if (ph.category !== 'POSTE') continue;
     const src = ph.dataUrl || ph.thumbnailDataUrl;
     if (src && src.startsWith('data:image/')) {
       polesFolder?.file(ph.filename, dataUrlToUint8Array(src));
     }
   }
-
-  for (const pd of bundle.prunings) {
-    const list =
-      pd.photos && pd.photos.length > 0
-        ? pd.photos
-        : pd.photoDataUrl
-          ? [{ dataUrl: pd.photoDataUrl, thumbnailDataUrl: pd.photoThumbnailDataUrl }]
-          : [];
-    list.forEach((ph, idx) => {
-      const src = ph.dataUrl || ph.thumbnailDataUrl;
-      if (src && src.startsWith('data:image/')) {
-        pruningsFolder?.file(`${pd.code}_poda_${idx + 1}.jpg`, dataUrlToUint8Array(src));
-      }
-    });
-  }
+  appendPruningPhotosToFolder(pruningsFolder, bundle);
 
   return zip.generateAsync({ type: 'blob' });
 }
 
 /**
- * Gera o Pacote Completo de Engenharia (.ZIP) contendo todos os 10 itens:
- * 01_Croqui_Satelite_A4.pdf
- * 02_Croqui_FundoBranco_A4.pdf
- * 03_Relatorio_Tecnico_Quantitativo.pdf
- * 04_Caderno_Fotografico_Postes.pdf
- * 05_Caderno_Fotografico_Podas.pdf
- * 06_Projeto_CAD_SIRGAS2000.dxf
- * 07_GoogleEarth_Georreferenciado.kml
- * 08_Planilha_Levantamento.csv
- * fotos/postes/
- * fotos/podas/
+ * Gera o Pacote Completo de Engenharia (.ZIP) contendo todos os 12 itens:
+ * 01_Croqui_Satelite_1_${escala}.pdf
+ * 02_Croqui_Fundo_Branco_1_${escala}.pdf
+ * 03_Relatorio_Tecnico_e_Quantitativo.pdf
+ * 04_Relatorio_Fotografico_Postes.pdf
+ * 05_Relatorio_Tecnico_e_Fotografico_Podas.pdf
+ * 06_Relatorio_Afastamento_Rede_Predial.pdf
+ * 07_Levantamento_Completo_${nomeServico}.kml
+ * 08_Podas_${nomeServico}.kml
+ * 09_Levantamento_${nomeServico}_UTM23S.dxf
+ * 10_Coordenadas_Altimetria_${nomeServico}.csv
+ * 11_Backup_Projeto_${nomeServico}.json
+ * Pastas fotos/Postes/ e fotos/Podas/
  */
 export async function generateCompleteProjectZipBlob(
   bundle: ExportBundle,
   opts?: {
     includeWatermark?: boolean;
     includeKmlInPdf?: boolean;
+    scaleDenom?: number;
     satCroquiPdfBlob?: Blob;
     whiteCroquiPdfBlob?: Blob;
   },
 ): Promise<Blob> {
   const zip = new JSZip();
   const includeKml = opts?.includeKmlInPdf ?? true;
+  const safeName = sanitizeFilename(bundle.project.name) || 'Servico';
+  const scaleDenom = opts?.scaleDenom ?? 1000;
 
   const satPdf =
     opts?.satCroquiPdfBlob ??
@@ -567,24 +1150,42 @@ export async function generateCompleteProjectZipBlob(
       darkSatelliteStyle: false,
       includeKmlInPdf: includeKml,
     });
-  const techPdf = generateTechnicalQuantitativePdfBlob(bundle);
-  const polesPhotoPdf = generatePolesPhotoBookPdfBlob(bundle, opts);
-  const pruningsPhotoPdf = generatePruningsPhotoBookPdfBlob(bundle, opts);
-  const dxfStr = generateDxfString(bundle);
-  const kmlStr = generateKmlString(bundle);
-  const csvStr = generateCsvString(bundle);
 
-  zip.file('01_Croqui_Satelite_A4.pdf', satPdf);
-  zip.file('02_Croqui_FundoBranco_A4.pdf', whitePdf);
-  zip.file('03_Relatorio_Tecnico_Quantitativo.pdf', techPdf);
-  zip.file('04_Caderno_Fotografico_Postes.pdf', polesPhotoPdf);
-  zip.file('05_Caderno_Fotografico_Podas.pdf', pruningsPhotoPdf);
-  zip.file('06_Projeto_CAD_SIRGAS2000.dxf', dxfStr);
-  zip.file('07_GoogleEarth_Georreferenciado.kml', kmlStr);
-  zip.file('08_Planilha_Levantamento.csv', csvStr);
+  zip.file(`01_Croqui_Satelite_1_${scaleDenom}.pdf`, satPdf);
+  zip.file(`02_Croqui_Fundo_Branco_1_${scaleDenom}.pdf`, whitePdf);
+  zip.file(
+    '03_Relatorio_Tecnico_e_Quantitativo.pdf',
+    generateTechnicalQuantitativePdfBlob(bundle),
+  );
+  zip.file(
+    '04_Relatorio_Fotografico_Postes.pdf',
+    generatePolesPhotoBookPdfBlob(bundle, opts),
+  );
+  zip.file(
+    '05_Relatorio_Tecnico_e_Fotografico_Podas.pdf',
+    generatePruningsReportAndPhotoPdfBlob(bundle, opts),
+  );
+  zip.file(
+    '06_Relatorio_Afastamento_Rede_Predial.pdf',
+    generateBuildingClearancePdfBlob(bundle),
+  );
+  zip.file(
+    `07_Levantamento_Completo_${safeName}.kml`,
+    generateKmlString(bundle),
+  );
+  zip.file(`08_Podas_${safeName}.kml`, generatePruningsOnlyKmlString(bundle));
+  zip.file(`09_Levantamento_${safeName}_UTM23S.dxf`, generateDxfString(bundle));
+  zip.file(
+    `10_Coordenadas_Altimetria_${safeName}.csv`,
+    generateCsvString(bundle),
+  );
+  zip.file(
+    `11_Backup_Projeto_${safeName}.json`,
+    JSON.stringify(bundle, null, 2),
+  );
 
-  const polesFolder = zip.folder('fotos/postes');
-  const pruningsFolder = zip.folder('fotos/podas');
+  const polesFolder = zip.folder('fotos/Postes');
+  const pruningsFolder = zip.folder('fotos/Podas');
   for (const ph of collectAllProjectPhotos(bundle)) {
     if (ph.category !== 'POSTE') continue;
     const src = ph.dataUrl || ph.thumbnailDataUrl;
@@ -592,20 +1193,7 @@ export async function generateCompleteProjectZipBlob(
       polesFolder?.file(ph.filename, dataUrlToUint8Array(src));
     }
   }
-  for (const pd of bundle.prunings) {
-    const list =
-      pd.photos && pd.photos.length > 0
-        ? pd.photos
-        : pd.photoDataUrl
-          ? [{ dataUrl: pd.photoDataUrl, thumbnailDataUrl: pd.photoThumbnailDataUrl }]
-          : [];
-    list.forEach((ph, idx) => {
-      const src = ph.dataUrl || ph.thumbnailDataUrl;
-      if (src && src.startsWith('data:image/')) {
-        pruningsFolder?.file(`${pd.code}_poda_${idx + 1}.jpg`, dataUrlToUint8Array(src));
-      }
-    });
-  }
+  appendPruningPhotosToFolder(pruningsFolder, bundle);
 
   return zip.generateAsync({ type: 'blob' });
 }

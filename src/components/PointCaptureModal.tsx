@@ -17,6 +17,7 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  type BuildingClearanceAssessment,
   CEMIG_COLORS,
   type CounterPoleTieType,
   type CrossarmCondition,
@@ -63,6 +64,10 @@ import {
 import { latLngToUtm, utmDistanceM, utmToLatLng } from '../lib/coords';
 import { computeVertexDeflections } from '../lib/deflectionAndSummary';
 import { HybridComboInput } from './HybridComboInput';
+import {
+  BuildingClearanceFormSection,
+  createDefaultBuildingClearance,
+} from './BuildingClearanceFormSection';
 import { formatFixQualityLabel } from '../lib/manualCapture';
 import {
   formatPhotoSequenceLabel,
@@ -226,8 +231,25 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   const [poleHeightM, setPoleHeightM] = useState<number>(
     existingPoint?.poleHeightM ?? initialVoiceDraft?.poleHeightM ?? 11,
   );
-  const [poleLoadDaN, setPoleLoadDaN] = useState<number>(
-    existingPoint?.poleLoadDaN ?? initialVoiceDraft?.poleLoadDaN ?? 300,
+  const [poleLoadDaN, setPoleLoadDaN] = useState<number | ''>(() => {
+    const initType = existingPoint?.poleType ?? initialVoiceDraft?.poleType ?? 'CIRCULAR';
+    if (
+      initType === 'ACO' ||
+      initType === 'ORNAMENTAL' ||
+      initType === 'PADRAO_ENTRADA' ||
+      initType === 'CAIXA_PASSAGEM'
+    ) {
+      return '';
+    }
+    if (existingPoint) {
+      return typeof existingPoint.poleLoadDaN === 'number' && existingPoint.poleLoadDaN > 0
+        ? existingPoint.poleLoadDaN
+        : '';
+    }
+    return initialVoiceDraft?.poleLoadDaN ?? 300;
+  });
+  const [buildingClearance, setBuildingClearance] = useState<BuildingClearanceAssessment>(
+    existingPoint?.buildingClearance ?? createDefaultBuildingClearance(),
   );
   const [structureMt, setStructureMt] = useState(
     existingPoint?.structureMt ?? initialVoiceDraft?.structureMt ?? 'N1',
@@ -720,7 +742,18 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       status,
       poleType,
       poleHeightM,
-      poleLoadDaN,
+      poleLoadDaN:
+        poleType === 'ACO' ||
+        poleType === 'ORNAMENTAL' ||
+        poleType === 'PADRAO_ENTRADA' ||
+        poleType === 'CAIXA_PASSAGEM' ||
+        poleLoadDaN === '' ||
+        Number(poleLoadDaN) <= 0
+          ? null
+          : Number(poleLoadDaN),
+      buildingClearance: buildingClearance.enabled
+        ? buildingClearance
+        : undefined,
       steelPoleBase:
         poleType === 'ACO' || poleType === 'ORNAMENTAL'
           ? steelPoleBase
@@ -956,7 +989,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     const meta = buildWatermarkMeta(photos.length, photos.length + 1);
     const { dataUrl, thumbnailDataUrl } = generateSimulatedPolePhoto(
       meta,
-      `${code} • ${poleType} ${poleHeightM}/${poleLoadDaN} • ${structureMt || 'BT'}`,
+      `${code} • ${poleType} ${poleHeightM}m${poleLoadDaN ? `/${poleLoadDaN}daN` : ''} • ${structureMt || 'BT'}`,
     );
     const newPhoto: FieldPhoto = {
       id: `ph-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -1074,17 +1107,11 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
 
   const modalNode = (
     <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 99999,
-        pointerEvents: 'auto',
-        backgroundColor: 'rgba(15, 23, 42, 0.88)',
-      }}
-      className="flex items-end sm:items-center justify-center p-0 sm:p-4"
+      data-havoc-modal="true"
+      className="havoc-modal-backdrop"
     >
       <div
-        className={`w-full sm:max-w-2xl max-h-[94vh] rounded-t-2xl sm:rounded-2xl border flex flex-col ${cardBg}`}
+        className={`w-full sm:max-w-2xl rounded-2xl border flex flex-col ${cardBg}`}
       >
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-700/60">
@@ -1355,7 +1382,20 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 <label className="text-[11px] font-semibold opacity-75">Tipo</label>
                 <select
                   value={poleType}
-                  onChange={(e) => setPoleType(e.target.value as PoleType)}
+                  onChange={(e) => {
+                    const nextType = e.target.value as PoleType;
+                    setPoleType(nextType);
+                    if (
+                      nextType === 'ACO' ||
+                      nextType === 'ORNAMENTAL' ||
+                      nextType === 'PADRAO_ENTRADA' ||
+                      nextType === 'CAIXA_PASSAGEM'
+                    ) {
+                      setPoleLoadDaN('');
+                    } else if (poleLoadDaN === '') {
+                      setPoleLoadDaN(300);
+                    }
+                  }}
                   className={`mt-1 w-full rounded-lg border px-2 py-2 text-xs ${inputBg}`}
                 >
                   <option value="CIRCULAR">Circular</option>
@@ -1384,20 +1424,30 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                   ))}
                 </select>
               </div>
-              <div>
-                <label className="text-[11px] font-semibold opacity-75">Esforço (daN)</label>
-                <select
-                  value={poleLoadDaN}
-                  onChange={(e) => setPoleLoadDaN(Number(e.target.value))}
-                  className={`mt-1 w-full rounded-lg border px-2 py-2 text-xs font-mono ${inputBg}`}
-                >
-                  {[100, 150, 200, 300, 400, 600, 800, 1000].map((l) => (
-                    <option key={l} value={l}>
-                      {l} daN
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {poleType !== 'ACO' &&
+                poleType !== 'ORNAMENTAL' &&
+                poleType !== 'PADRAO_ENTRADA' &&
+                poleType !== 'CAIXA_PASSAGEM' && (
+                  <div>
+                    <label className="text-[11px] font-semibold opacity-75">Esforço (daN)</label>
+                    <select
+                      value={poleLoadDaN === '' ? '' : String(poleLoadDaN)}
+                      onChange={(e) =>
+                        setPoleLoadDaN(
+                          e.target.value === '' ? '' : Number(e.target.value),
+                        )
+                      }
+                      className={`mt-1 w-full rounded-lg border px-2 py-2 text-xs font-mono ${inputBg}`}
+                    >
+                      <option value="">Nenhum / Não se aplica</option>
+                      {[150, 200, 300, 400, 600, 800, 1000, 1500, 2000].map((l) => (
+                        <option key={l} value={l}>
+                          {l} daN
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
             </div>
 
             {(poleType === 'ACO' || poleType === 'ORNAMENTAL') && (
@@ -1500,29 +1550,34 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 </div>
               </div>
             )}
-            <div className="flex flex-wrap gap-1">
-              {HEIGHT_LOAD_PRESETS.map((p) => {
-                const active = `${poleHeightM}/${poleLoadDaN}` === p;
-                return (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => {
-                      const [h, l] = p.split('/').map(Number);
-                      setPoleHeightM(h);
-                      setPoleLoadDaN(l);
-                    }}
-                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
-                      active
-                        ? 'border-amber-500 bg-amber-500/20 text-amber-300'
-                        : 'border-slate-700 opacity-70'
-                    }`}
-                  >
-                    {p}
-                  </button>
-                );
-              })}
-            </div>
+            {poleType !== 'ACO' &&
+              poleType !== 'ORNAMENTAL' &&
+              poleType !== 'PADRAO_ENTRADA' &&
+              poleType !== 'CAIXA_PASSAGEM' && (
+                <div className="flex flex-wrap gap-1">
+                  {HEIGHT_LOAD_PRESETS.map((p) => {
+                    const active = `${poleHeightM}/${poleLoadDaN}` === p;
+                    return (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => {
+                          const [h, l] = p.split('/').map(Number);
+                          setPoleHeightM(h);
+                          setPoleLoadDaN(l);
+                        }}
+                        className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                          active
+                            ? 'border-amber-500 bg-amber-500/20 text-amber-300'
+                            : 'border-slate-700 opacity-70'
+                        }`}
+                      >
+                        {p}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
           </div>
 
           {/* BLOCO 2 — ESTRUTURA DA REDE (MT / BT + PASSANTE / ENCABEÇADA) */}
@@ -1844,6 +1899,12 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
               })}
             </div>
           </div>
+
+          <BuildingClearanceFormSection
+            value={buildingClearance}
+            onChange={setBuildingClearance}
+            inputBg={inputBg}
+          />
 
           {/* BLOCO 3 — PATOLOGIAS, CONDIÇÃO ESTRUTURAL E ALINHAMENTO VIÁRIO */}
           <div className="rounded-xl border border-rose-500/40 p-3 space-y-2.5 bg-rose-500/5">

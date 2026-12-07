@@ -68,9 +68,12 @@ import {
   generateCroquiA4PdfBlob,
 } from '../lib/exporters/croquiA4Exporter';
 import {
+  generateBuildingClearancePdfBlob,
   generateCompleteProjectZipBlob,
   generatePhotosOnlyZipBlob,
+  generatePruningsDossierZipBlob,
 } from '../lib/exporters/completePackageExporter';
+import { sanitizeFilename } from '../lib/exporters/downloadHelper';
 import {
   PAVEMENT_CUT_LABELS,
   POLE_TYPE_LABELS,
@@ -462,10 +465,16 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
       | 'CROQUI_A4'
       | 'DOCX'
       | 'FULL_ZIP'
-      | 'PHOTOS_ZIP',
+      | 'PHOTOS_ZIP'
+      | 'BUILDING_CLEARANCE_PDF'
+      | 'PRUNINGS_DOSSIER_ZIP',
   ) => {
     setExportMsg(`Gerando ${kind} do serviço "${project.name}"...`);
-    if (kind === 'FULL_ZIP' || kind === 'PHOTOS_ZIP') {
+    if (
+      kind === 'FULL_ZIP' ||
+      kind === 'PHOTOS_ZIP' ||
+      kind === 'PRUNINGS_DOSSIER_ZIP'
+    ) {
       setZipBusy(true);
     }
     try {
@@ -566,11 +575,9 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
           dialogTitle: `Exportar Word (${filename})`,
         });
       } else if (kind === 'FULL_ZIP') {
-        filename = buildServiceExportFilename(
-          project.name,
-          'PACOTE_COMPLETO_HAVOC',
-          'zip',
-        );
+        const safeName = sanitizeFilename(project.name) || 'Servico';
+        const today = new Date().toISOString().slice(0, 10);
+        filename = `Havoc_${safeName}_${today}.zip`;
         const satPdf = croquiSnapshot
           ? generateCroquiA4PdfBlob(croquiSnapshot, {
               project,
@@ -593,6 +600,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
         const zipBlob = await generateCompleteProjectZipBlob(bundle, {
           includeWatermark: includePhotoWatermark,
           includeKmlInPdf,
+          scaleDenom: 1000,
           satCroquiPdfBlob: satPdf,
         });
         await exportFileNativeOrWeb({
@@ -611,6 +619,29 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
           blob: photosZip,
           mimeType: 'application/zip',
           dialogTitle: `Exportar Fotos (.ZIP) (${filename})`,
+        });
+      } else if (kind === 'BUILDING_CLEARANCE_PDF') {
+        const safeName = sanitizeFilename(project.name) || 'Servico';
+        filename = `Relatorio_Afastamento_Rede_Predial_${safeName}.pdf`;
+        const blob = generateBuildingClearancePdfBlob(bundle);
+        await exportFileNativeOrWeb({
+          filename,
+          blob,
+          mimeType: 'application/pdf',
+          dialogTitle: `Exportar PDF Afastamento Predial (${filename})`,
+        });
+      } else if (kind === 'PRUNINGS_DOSSIER_ZIP') {
+        const safeName = sanitizeFilename(project.name) || 'Servico';
+        const today = new Date().toISOString().slice(0, 10);
+        filename = `Havoc_Dossie_Podas_${safeName}_${today}.zip`;
+        const podasZip = await generatePruningsDossierZipBlob(bundle, {
+          includeWatermark: includePhotoWatermark,
+        });
+        await exportFileNativeOrWeb({
+          filename,
+          blob: podasZip,
+          mimeType: 'application/zip',
+          dialogTitle: `Exportar Dossiê de Podas (.ZIP) (${filename})`,
         });
       }
       setExportMsg(`${kind} (${filename}) exportado com sucesso!${savedPathHint}`);
@@ -1310,6 +1341,24 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                 >
                   <FileArchive className="w-4 h-4" />
                   {zipBusy ? 'Compactando Pacote .ZIP...' : 'Exportar Pacote Completo (.ZIP)'}
+                </button>
+                <button
+                  type="button"
+                  disabled={zipBusy}
+                  onClick={() => void runExport('BUILDING_CLEARANCE_PDF')}
+                  className="px-3.5 py-2.5 rounded-xl bg-orange-500 text-slate-950 font-black flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <FileText className="w-4 h-4" />
+                  Exportar PDF Afastamento Predial
+                </button>
+                <button
+                  type="button"
+                  disabled={zipBusy}
+                  onClick={() => void runExport('PRUNINGS_DOSSIER_ZIP')}
+                  className="px-3.5 py-2.5 rounded-xl border border-emerald-400/60 bg-emerald-500/15 text-emerald-200 font-bold flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Trees className="w-4 h-4" />
+                  Exportar Apenas Dossiê de Podas (.ZIP)
                 </button>
                 <button
                   type="button"

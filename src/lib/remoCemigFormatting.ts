@@ -14,12 +14,33 @@ export const HAVOC_AUTHORSHIP_FOOTER =
   'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda';
 
 /**
- * Formats height/load/type into CEMIG board shorthand:
- * e.g. `11-300DT`, `10-150L`, `10-300`, `11-600P`
+ * Formats height/load/type into CEMIG board shorthand cleanly:
+ * - Steel/Ornamental/QM/CP without daN -> `Aço 8m`, `Ornamental 4m`, `QM/CM`, `CP`
+ * - Concrete with daN -> `11-300DT`, `10-150L`, `10-300`
+ * - Concrete without daN -> `11m DT`, `11m` (never `11m-`, `undefined` or `0 daN`)
  */
 export function formatRemoPoleSpec(pt: SurveyPoint): string {
-  const h = pt.poleHeightM ?? 11;
-  const load = pt.poleLoadDaN ?? 300;
+  const h = pt.poleHeightM;
+  const hasLoad = typeof pt.poleLoadDaN === 'number' && Number.isFinite(pt.poleLoadDaN) && pt.poleLoadDaN > 0;
+
+  if (pt.poleType === 'ACO') {
+    const hTxt = h ? `${h}m` : '';
+    return hasLoad ? `Aço ${hTxt} ${pt.poleLoadDaN}daN`.trim() : `Aço ${hTxt}`.trim();
+  }
+  if (pt.poleType === 'ORNAMENTAL') {
+    const hTxt = h ? `${h}m` : '';
+    return hasLoad
+      ? `Ornamental ${hTxt} ${pt.poleLoadDaN}daN`.trim()
+      : `Ornamental ${hTxt}`.trim();
+  }
+  if (pt.poleType === 'PADRAO_ENTRADA') {
+    return h ? `QM/CM ${h}m` : 'QM/CM';
+  }
+  if (pt.poleType === 'CAIXA_PASSAGEM') {
+    return 'CP';
+  }
+
+  const effH = h ?? 11;
   const suffix =
     pt.poleType === 'DUPLO_T'
       ? 'DT'
@@ -28,7 +49,10 @@ export function formatRemoPoleSpec(pt: SurveyPoint): string {
         : pt.poleType === 'METALICO'
           ? 'P'
           : '';
-  return `${h}-${load}${suffix}`;
+  if (hasLoad) {
+    return `${effH}-${pt.poleLoadDaN}${suffix}`;
+  }
+  return suffix ? `${effH}m ${suffix}` : `${effH}m`;
 }
 
 /**

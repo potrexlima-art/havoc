@@ -50,6 +50,27 @@
   will-change: transform;
 }
 
+.havoc-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: center;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 12px 45vh 12px;
+  background-color: rgba(15, 23, 42, 0.88);
+  transform: none !important;
+  will-change: auto !important;
+}
+
+.havoc-modal-backdrop * {
+  -webkit-overflow-scrolling: touch;
+}
+
 /* Ensure Leaflet zoom controls stay below modals but above map layers */
 .leaflet-top,
 .leaflet-bottom {

@@ -3,6 +3,7 @@ import {
   POLE_TYPE_LABELS,
   computeVertexDeflections,
 } from '../deflectionAndSummary';
+import { formatRemoPoleSpec } from '../remoCemigFormatting';
 import { formatFixQualityLabel } from '../manualCapture';
 import { resolveSpanCables } from '../spanCables';
 import { buildMaterialSummary, type ExportBundle } from './types';
@@ -61,7 +62,7 @@ export function generateCsvString(bundle: ExportBundle): string {
     return [
       pt.code,
       POLE_TYPE_LABELS[pt.poleType] ?? pt.poleType,
-      `${pt.poleHeightM ?? '-'}/${pt.poleLoadDaN ?? '-'}`,
+      formatRemoPoleSpec(pt),
       [pt.structureMt, pt.structureBt].filter(Boolean).join(' / ') || '-',
       pt.status,
       pt.easting.toFixed(3),

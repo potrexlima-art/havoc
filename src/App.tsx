@@ -475,6 +475,29 @@ export function App() {
     };
   }, [loadProjectData, activateEmergencyBlankProject]);
 
+  // Global modal focusin guard: smooth-scroll active input into center above virtual keyboard
+  useEffect(() => {
+    let focusTimer: ReturnType<typeof setTimeout> | null = null;
+    const onFocusIn = (ev: FocusEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target || !target.matches('input, textarea')) return;
+      if (!target.closest('[data-havoc-modal="true"]')) return;
+      if (focusTimer) clearTimeout(focusTimer);
+      focusTimer = setTimeout(() => {
+        try {
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } catch {
+          // ignore unsupported smooth scroll options on older WebViews
+        }
+      }, 150);
+    };
+    document.addEventListener('focusin', onFocusIn);
+    return () => {
+      document.removeEventListener('focusin', onFocusIn);
+      if (focusTimer) clearTimeout(focusTimer);
+    };
+  }, []);
+
   // Online / Offline listener
   useEffect(() => {
     const onUp = () => setIsOnline(true);
@@ -3246,8 +3269,8 @@ export function App() {
       {quickVoiceOpen &&
         createPortal(
           <div
-            style={{ position: 'fixed', inset: 0, zIndex: 99999, pointerEvents: 'auto', backgroundColor: 'rgba(15, 23, 42, 0.88)' }}
-            className="flex items-center justify-center p-4"
+            data-havoc-modal="true"
+            className="havoc-modal-backdrop"
           >
             <div className="w-full max-w-md rounded-2xl border border-purple-500/60 bg-slate-900 text-slate-100 p-4 space-y-3">
             <div className="flex items-center justify-between">
@@ -3345,8 +3368,8 @@ export function App() {
       {completedServicePrompt &&
         createPortal(
           <div
-            style={{ position: 'fixed', inset: 0, zIndex: 99999, pointerEvents: 'auto', backgroundColor: 'rgba(15, 23, 42, 0.88)' }}
-            className="flex items-center justify-center p-4"
+            data-havoc-modal="true"
+            className="havoc-modal-backdrop"
           >
             <div className="w-full max-w-md rounded-2xl border border-emerald-500/60 bg-slate-900 text-slate-100 p-5 space-y-3 text-xs">
               <h3 className="font-black text-sm text-emerald-400">
@@ -3395,8 +3418,8 @@ export function App() {
       {pendingImportPkg &&
         createPortal(
           <div
-            style={{ position: 'fixed', inset: 0, zIndex: 99999, pointerEvents: 'auto', backgroundColor: 'rgba(15, 23, 42, 0.88)' }}
-            className="flex items-center justify-center p-4"
+            data-havoc-modal="true"
+            className="havoc-modal-backdrop"
           >
             <div className="w-full max-w-md rounded-2xl border border-amber-500/60 bg-slate-900 text-slate-100 p-4 space-y-3 text-xs">
               <h3 className="font-black text-sm text-amber-400">

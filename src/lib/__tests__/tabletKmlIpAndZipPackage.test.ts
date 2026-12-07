@@ -16,7 +16,14 @@ import { computeUsableSheetMm } from '../sheetPagination';
 import { generateDxfString } from '../exporters/dxfExporter';
 import { generateCsvString } from '../exporters/spreadsheetExporter';
 import { generateKmlString } from '../exporters/kmlExporter';
-import { generateCompleteProjectZipBlob } from '../exporters/completePackageExporter';
+import { formatRemoPoleSpec } from '../remoCemigFormatting';
+import { sanitizeFilename } from '../exporters/downloadHelper';
+import {
+  generateBuildingClearancePdfBlob,
+  generateCompleteProjectZipBlob,
+  generatePruningsDossierZipBlob,
+  generatePruningsOnlyKmlString,
+} from '../exporters/completePackageExporter';
 import type { ExportBundle } from '../exporters/types';
 
 function makePt(
@@ -185,13 +192,39 @@ describe('Havoc Tablet/IP/KML/ZIP Integrated Suite', () => {
     expect(summary.subterraneanByCutM.ASFALTO).toBe(28.5);
   });
 
-  it('exports DXF (TEXTOS_LIVRES, REDE_SUBTERRANEA, POSTES_ACO_ORNAMENTAL), 14-column CSV, KML texts and 10-item Complete ZIP', async () => {
+  it('exports DXF, 14-column CSV, KML texts, Building Clearance PDF, Prunings Dossier and 12-item Complete ZIP + clean daN labels', async () => {
     const p1 = makePt(1, 583800, 7791900, {
       poleType: 'ACO',
       poleHeightM: 8,
+      poleLoadDaN: null,
       luminaireType: 'LED 100W',
+      inspectionTags: ['Poda Necessária (Árvore na Rede)'],
+      buildingClearance: {
+        enabled: true,
+        buildingType: 'RESIDENCIAL',
+        horizontalDistM: 0.9,
+        verticalDistM: 2.1,
+        voltageLevel: 'MT_CONVENCIONAL',
+        normativeStatus: 'CRITICO_EMERGENCIAL',
+        recommendedSolution: 'ESTRUTURA_BECO',
+        notes: 'Sacada próxima à rede MT',
+      },
     });
-    const p2 = makePt(2, 583830, 7791900, { poleType: 'ORNAMENTAL', poleHeightM: 6 });
+    const p2 = makePt(2, 583830, 7791900, {
+      poleType: 'ORNAMENTAL',
+      poleHeightM: 4,
+      poleLoadDaN: null,
+    });
+    const p3 = makePt(3, 583860, 7791900, {
+      poleType: 'CIRCULAR',
+      poleHeightM: 11,
+      poleLoadDaN: null,
+    });
+
+    expect(formatRemoPoleSpec(p1)).toBe('Aço 8m');
+    expect(formatRemoPoleSpec(p2)).toBe('Ornamental 4m');
+    expect(formatRemoPoleSpec(p3)).toBe('11m');
+
     const sp: NetworkSpan = {
       id: 'sp-subt',
       projectId: 'srv-ip-01',
@@ -204,12 +237,25 @@ describe('Havoc Tablet/IP/KML/ZIP Integrated Suite', () => {
       manualLengthM: 28.5,
       installationType: 'SUBTERRANEO',
       pavementCutType: 'ASFALTO',
+      vegetationInterference: 'PODA_PESADA_SUPRESSAO',
+      buildingClearance: {
+        enabled: true,
+        buildingType: 'COMERCIAL_MARQUISE',
+        horizontalDistM: 1.1,
+        verticalDistM: 2.4,
+        voltageLevel: 'BT',
+        normativeStatus: 'IRREGULAR_RISCO',
+        recommendedSolution: 'REDE_COMPACTA',
+      },
       createdAt: '2026-12-07T12:00:00Z',
     };
 
+    const dummyJpgDataUrl =
+      'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
+
     const bundle: ExportBundle = {
       project: SAMPLE_PROJECT,
-      points: [p1, p2],
+      points: [p1, p2, p3],
       spans: [sp],
       fences: [],
       annotations: [
@@ -229,7 +275,33 @@ describe('Havoc Tablet/IP/KML/ZIP Integrated Suite', () => {
       ],
       prunings: [],
       serviceDrops: [],
-      photos: [],
+      photos: [
+        {
+          id: 'ph-1',
+          projectId: 'srv-ip-01',
+          pointId: p1.id,
+          dataUrl: dummyJpgDataUrl,
+          thumbnailDataUrl: dummyJpgDataUrl,
+          createdAt: '2026-12-07T12:00:00Z',
+          watermark: {
+            projectName: SAMPLE_PROJECT.name,
+            pointCode: p1.code,
+            status: p1.status,
+            easting: p1.easting,
+            northing: p1.northing,
+            utmZone: 23,
+            utmHemisphere: 'S',
+            elevation: p1.elevation,
+            elevationSource: 'GNSS',
+            lat: p1.lat,
+            lng: p1.lng,
+            accuracyM: 0.03,
+            azimuthDeg: 0,
+            capturedAt: '2026-12-07T12:00:00Z',
+            notes: '',
+          },
+        },
+      ],
       clearances: [],
     };
 
@@ -242,24 +314,49 @@ describe('Havoc Tablet/IP/KML/ZIP Integrated Suite', () => {
     const csv = generateCsvString(bundle);
     expect(csv).toContain('"Angulo_Deflexao"');
     expect(csv).toContain('"Iluminacao_Publica"');
+    expect(csv).toContain('"Aço 8m"');
     expect(csv.split('\r\n')[0].split(';')).toHaveLength(14);
 
     const kml = generateKmlString(bundle);
     expect(kml).toContain('Anotações de Texto Livre');
     expect(kml).toContain('TRAVESSIA SUBTERRANEA ASFALTO');
 
+    const bcPdf = generateBuildingClearancePdfBlob(bundle);
+    expect(bcPdf.size).toBeGreaterThan(1000);
+
+    const pruningsKml = generatePruningsOnlyKmlString(bundle);
+    expect(pruningsKml).toContain('PODA-01');
+    expect(pruningsKml).toContain('PODA-02');
+
+    const safeName = sanitizeFilename(SAMPLE_PROJECT.name);
+    const pruningsDossier = await generatePruningsDossierZipBlob(bundle);
+    const loadedPodas = await JSZip.loadAsync(await pruningsDossier.arrayBuffer());
+    expect(
+      loadedPodas.file('05_Relatorio_Tecnico_e_Fotografico_Podas.pdf'),
+    ).not.toBeNull();
+    expect(loadedPodas.file(`06_Podas_${safeName}.kml`)).not.toBeNull();
+    expect(loadedPodas.file('fotos/Podas/PODA_PT-001_Foto_1.jpg')).not.toBeNull();
+
     const zipBlob = await generateCompleteProjectZipBlob(bundle);
     expect(zipBlob.size).toBeGreaterThan(2000);
     const loaded = await JSZip.loadAsync(await zipBlob.arrayBuffer());
-    expect(loaded.file('01_Croqui_Satelite_A4.pdf')).not.toBeNull();
-    expect(loaded.file('02_Croqui_FundoBranco_A4.pdf')).not.toBeNull();
-    expect(loaded.file('03_Relatorio_Tecnico_Quantitativo.pdf')).not.toBeNull();
-    expect(loaded.file('04_Caderno_Fotografico_Postes.pdf')).not.toBeNull();
-    expect(loaded.file('05_Caderno_Fotografico_Podas.pdf')).not.toBeNull();
-    expect(loaded.file('06_Projeto_CAD_SIRGAS2000.dxf')).not.toBeNull();
-    expect(loaded.file('07_GoogleEarth_Georreferenciado.kml')).not.toBeNull();
-    expect(loaded.file('08_Planilha_Levantamento.csv')).not.toBeNull();
-    expect(loaded.folder('fotos/postes')).not.toBeNull();
-    expect(loaded.folder('fotos/podas')).not.toBeNull();
+    expect(loaded.file('01_Croqui_Satelite_1_1000.pdf')).not.toBeNull();
+    expect(loaded.file('02_Croqui_Fundo_Branco_1_1000.pdf')).not.toBeNull();
+    expect(loaded.file('03_Relatorio_Tecnico_e_Quantitativo.pdf')).not.toBeNull();
+    expect(loaded.file('04_Relatorio_Fotografico_Postes.pdf')).not.toBeNull();
+    expect(
+      loaded.file('05_Relatorio_Tecnico_e_Fotografico_Podas.pdf'),
+    ).not.toBeNull();
+    expect(
+      loaded.file('06_Relatorio_Afastamento_Rede_Predial.pdf'),
+    ).not.toBeNull();
+    expect(loaded.file(`07_Levantamento_Completo_${safeName}.kml`)).not.toBeNull();
+    expect(loaded.file(`08_Podas_${safeName}.kml`)).not.toBeNull();
+    expect(loaded.file(`09_Levantamento_${safeName}_UTM23S.dxf`)).not.toBeNull();
+    expect(loaded.file(`10_Coordenadas_Altimetria_${safeName}.csv`)).not.toBeNull();
+    expect(loaded.file(`11_Backup_Projeto_${safeName}.json`)).not.toBeNull();
+    expect(loaded.folder('fotos/Postes')).not.toBeNull();
+    expect(loaded.folder('fotos/Podas')).not.toBeNull();
+    expect(loaded.file('fotos/Podas/PODA_PT-001_Foto_1.jpg')).not.toBeNull();
   });
 });

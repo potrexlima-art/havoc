@@ -172,11 +172,11 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({
 
   const modalNode = (
     <div
-      style={{ position: 'fixed', inset: 0, zIndex: 99999, pointerEvents: 'auto' }}
-      className="bg-black/75 backdrop-blur-xs flex items-center justify-center p-3"
+      data-havoc-modal="true"
+      className="havoc-modal-backdrop"
     >
       <div
-        className={`w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${cardBg}`}
+        className={`w-full max-w-lg rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${cardBg}`}
       >
         <div className="flex items-center justify-between border-b border-slate-700/60 pb-2">
           <h3 className="font-black text-sm text-sky-400 flex items-center gap-1.5">

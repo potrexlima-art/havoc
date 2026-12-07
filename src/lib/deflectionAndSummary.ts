@@ -177,9 +177,10 @@ export function buildQuantitativeSummary(bundle: ExportBundle): QuantitativeSumm
       totalPoles += 1;
       const baseName = POLE_TYPE_LABELS[pt.poleType] ?? pt.poleType;
       const heightStr = pt.poleHeightM ? `${pt.poleHeightM}m` : '';
-      const loadStr = pt.poleLoadDaN ? `/${pt.poleLoadDaN}daN` : '';
+      const hasLoad = typeof pt.poleLoadDaN === 'number' && Number.isFinite(pt.poleLoadDaN) && pt.poleLoadDaN > 0;
+      const loadStr = hasLoad ? `/${pt.poleLoadDaN}daN` : '';
       const baseNote =
-        pt.poleType === 'ACO' && pt.steelPoleBase
+        (pt.poleType === 'ACO' || pt.poleType === 'ORNAMENTAL') && pt.steelPoleBase
           ? ` (${pt.steelPoleBase === 'FLANGEADA' ? 'Flangeada' : 'Engastada'})`
           : '';
       const lbl = `${baseName} ${heightStr}${loadStr}${baseNote}`.trim();

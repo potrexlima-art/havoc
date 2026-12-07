@@ -40,6 +40,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import {
+  type BuildingClearanceAssessment,
   CEMIG_COLORS,
   type CemigBlockCategory,
   type CemigBlockKind,
@@ -183,6 +184,10 @@ import {
   POLE_TYPE_LABELS,
 } from '../lib/deflectionAndSummary';
 import { HybridComboInput } from './HybridComboInput';
+import {
+  BuildingClearanceFormSection,
+  createDefaultBuildingClearance,
+} from './BuildingClearanceFormSection';
 import {
   computePoleLabelLayouts,
   computePruningLabelLayouts,
@@ -597,7 +602,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   );
   const [editSpanCrossing, setEditSpanCrossing] = useState('');
   const [editSpanLowestHeight, setEditSpanLowestHeight] = useState('');
-  const [editSpanVegInterference, setEditSpanVegInterference] = useState(false);
+  const [editSpanVegInterference, setEditSpanVegInterference] = useState<
+    'SEM_INTERFERENCIA' | 'PODA_LEVE' | 'PODA_PESADA_SUPRESSAO'
+  >('SEM_INTERFERENCIA');
+  const [editSpanBuildingClearance, setEditSpanBuildingClearance] =
+    useState<BuildingClearanceAssessment>(createDefaultBuildingClearance());
   const [firstPoint, setFirstPoint] = useState<SurveyPoint | null>(null);
   const [textInput, setTextInput] = useState('');
   const [showGrid, setShowGrid] = useState(
@@ -832,10 +841,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     exportSheetOverride,
   ]);
 
-  // Escala legível ao dar zoom in (sem divisor inverso; volta a 1.0 apenas na folha de impressão)
+  // Escala proporcional ao nível de zoom (discreta ao afastar, nítida ao aproximar; 1.0 na folha)
   const visualZoomScale = exportSheetOverride
     ? 1
-    : Math.max(1, Math.min(2.8, Number(Math.pow(zoom, 0.72).toFixed(3))));
+    : Math.max(0.45, Math.min(2.6, Number(Math.pow(zoom, 0.65).toFixed(3))));
 
   // Keep mutable cameraRef synchronized with committed React state
   useEffect(() => {
@@ -1206,7 +1215,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     setEditSpanLowestHeight(
       sp.lowestCableHeightM !== undefined ? String(sp.lowestCableHeightM) : '',
     );
-    setEditSpanVegInterference(Boolean(sp.vegetationInterference));
+    setEditSpanVegInterference(sp.vegetationInterference ?? 'SEM_INTERFERENCIA');
+    setEditSpanBuildingClearance(
+      sp.buildingClearance ?? createDefaultBuildingClearance(),
+    );
   };
 
   const handleSaveSpanEdit = async (e: React.FormEvent) => {
@@ -1237,7 +1249,13 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         editSpanLowestHeight.trim() && Number.isFinite(parsedLowest) && parsedLowest > 0
           ? Number(parsedLowest.toFixed(2))
           : undefined,
-      vegetationInterference: editSpanVegInterference ? 'PODA_LEVE' : undefined,
+      vegetationInterference:
+        editSpanVegInterference === 'SEM_INTERFERENCIA'
+          ? undefined
+          : editSpanVegInterference,
+      buildingClearance: editSpanBuildingClearance.enabled
+        ? editSpanBuildingClearance
+        : undefined,
     };
     await onUpdateSpan(updated);
     setEditingSpan(null);
@@ -2710,7 +2728,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   };
 
   const handleTouchStart = (e: React.TouchEvent<SVGSVGElement>) => {
-    if (e.touches.length === 2 && svgRef.current) {
+    const svgEl = e.currentTarget || svgRef.current;
+    if (e.touches.length === 2 && svgEl) {
       // Cancel single-pointer pan so 2-finger pinch takes over cleanly
       if (dragRef.current) dragRef.current.active = false;
       const t0 = e.touches[0];
@@ -2718,7 +2737,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
       const midClientX = (t0.clientX + t1.clientX) / 2;
       const midClientY = (t0.clientY + t1.clientY) / 2;
-      const midSvg = clientPointToSvgCoords(svgRef.current, midClientX, midClientY, W, H);
+      const midSvg = clientPointToSvgCoords(svgEl, midClientX, midClientY, W, H);
       pinchRef.current = {
         active: true,
         startDist: Math.max(10, dist),
@@ -2736,17 +2755,18 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   };
 
   const handleTouchMove = (e: React.TouchEvent<SVGSVGElement>) => {
-    if (!pinchRef.current?.active || e.touches.length < 2 || !svgRef.current) return;
+    const svgEl = e.currentTarget || svgRef.current;
+    if (!pinchRef.current?.active || e.touches.length < 2 || !svgEl) return;
     const t0 = e.touches[0];
     const t1 = e.touches[1];
     const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
     const midClientX = (t0.clientX + t1.clientX) / 2;
     const midClientY = (t0.clientY + t1.clientY) / 2;
-    const midSvg = clientPointToSvgCoords(svgRef.current, midClientX, midClientY, W, H);
+    const midSvg = clientPointToSvgCoords(svgEl, midClientX, midClientY, W, H);
     const rawScale = dist / pinchRef.current.startDist;
     const clampedZoom = Math.max(
-      0.45,
-      Math.min(12, Number((pinchRef.current.startZoom * rawScale).toFixed(2))),
+      0.2,
+      Math.min(15, Number((pinchRef.current.startZoom * rawScale).toFixed(2))),
     );
     const effectiveScale = clampedZoom / pinchRef.current.startZoom;
     const dxSvg = midSvg.x - pinchRef.current.startMidSvgX;
@@ -2792,13 +2812,14 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     const factor = e.deltaY < 0 ? 1.15 : 0.87;
     const prevZoom = cameraRef.current.zoom;
     const nextZoom = Math.max(
-      0.45,
-      Math.min(12, Number((prevZoom * factor).toFixed(2))),
+      0.2,
+      Math.min(15, Number((prevZoom * factor).toFixed(2))),
     );
     let pivotX = DRAW_W / 2;
     let pivotY = H / 2;
-    if (svgRef.current) {
-      const pt = clientPointToSvgCoords(svgRef.current, e.clientX, e.clientY, W, H);
+    const svgEl = e.currentTarget || svgRef.current;
+    if (svgEl) {
+      const pt = clientPointToSvgCoords(svgEl, e.clientX, e.clientY, W, H);
       if (pt.x >= 0 && pt.x <= DRAW_W && pt.y >= 0 && pt.y <= H) {
         pivotX = pt.x;
         pivotY = pt.y;
@@ -3214,9 +3235,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.max(0.45, Number((z * 0.82).toFixed(2))))}
+            onClick={() => setZoom((z) => Math.max(0.2, Number((z * 0.82).toFixed(2))))}
             className="p-1.5 rounded-lg border border-slate-700"
-            title="Diminuir zoom"
+            title="Diminuir zoom (até 20%)"
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
@@ -3225,9 +3246,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
           </span>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.min(12, Number((z * 1.22).toFixed(2))))}
+            onClick={() => setZoom((z) => Math.min(15, Number((z * 1.22).toFixed(2))))}
             className="p-1.5 rounded-lg border border-slate-700"
-            title="Aumentar zoom (Overzoom até 1200%)"
+            title="Aumentar zoom (Overzoom até 1500%)"
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
@@ -5801,7 +5822,18 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     )}
                   </g>
 
-                  {/* Offset Callout Label (Draggable; clean CAD leader-line halo text without giant dark box) */}
+                  {/* Offset Compact Callout Label (-45% box/font + leader line to pole center) */}
+                  <line
+                    x1={0}
+                    y1={0}
+                    x2={lx + 8 * visualZoomScale}
+                    y2={ly + 6 * visualZoomScale}
+                    stroke={color}
+                    strokeWidth={0.75}
+                    strokeDasharray="2 2"
+                    opacity={hasCustomOffset ? 0.85 : 0.45}
+                    pointerEvents="none"
+                  />
                   <g
                     transform={
                       visualZoomScale !== 1
@@ -5820,39 +5852,31 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                         : undefined
                     }
                   >
-                    {isSatView && (
-                      <rect
-                        x={0}
-                        y={0}
-                        width={pt.status === 'IMPLANTAR' || pt.status === 'RETIRAR' ? 104 : 84}
-                        height={pt.status === 'IMPLANTAR' || pt.status === 'RETIRAR' ? 32 : 23}
-                        rx={4}
-                        fill="rgba(15, 23, 42, 0.58)"
-                        stroke={color}
-                        strokeWidth={0.75}
-                      />
-                    )}
+                    <rect
+                      x={0}
+                      y={0}
+                      width={pt.status === 'IMPLANTAR' || pt.status === 'RETIRAR' ? 58 : 48}
+                      height={pt.status === 'IMPLANTAR' || pt.status === 'RETIRAR' ? 18 : 13}
+                      rx={2.5}
+                      fill={isSatView ? 'rgba(15, 23, 42, 0.72)' : 'rgba(255, 255, 255, 0.88)'}
+                      stroke={color}
+                      strokeWidth={1}
+                    />
                     <text
-                      x={3}
-                      y={10.5}
-                      fontSize={9.4}
+                      x={2}
+                      y={6}
+                      fontSize={5.2}
                       fontWeight="800"
                       fill={color}
-                      stroke={!isSatView ? '#FFFFFF' : undefined}
-                      strokeWidth={!isSatView ? 2.6 : undefined}
-                      paintOrder={!isSatView ? 'stroke' : undefined}
                     >
                       {pt.code} • {formatRemoPoleSpec(pt)}
                     </text>
                     <text
-                      x={3}
-                      y={20}
-                      fontSize={7.6}
-                      fontWeight={!isSatView ? '600' : undefined}
+                      x={2}
+                      y={11.2}
+                      fontSize={4.2}
+                      fontWeight="600"
                       fill={isSatView ? '#E2E8F0' : textMain}
-                      stroke={!isSatView ? '#FFFFFF' : undefined}
-                      strokeWidth={!isSatView ? 2.2 : undefined}
-                      paintOrder={!isSatView ? 'stroke' : undefined}
                     >
                       {pt.status === 'IMPLANTAR'
                         ? `X=${pt.easting.toFixed(1)} Y=${pt.northing.toFixed(1)}`
@@ -5860,28 +5884,22 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     </text>
                     {pt.status === 'IMPLANTAR' && (
                       <text
-                        x={3}
-                        y={29.5}
-                        fontSize={7.4}
+                        x={2}
+                        y={16.2}
+                        fontSize={4.1}
                         fontWeight="700"
                         fill={color}
-                        stroke={!isSatView ? '#FFFFFF' : undefined}
-                        strokeWidth={!isSatView ? 2.2 : undefined}
-                        paintOrder={!isSatView ? 'stroke' : undefined}
                       >
                         {pt.structureMt ?? 'N1'} {pt.structureBt ?? ''}
                       </text>
                     )}
                     {pt.status === 'RETIRAR' && (
                       <text
-                        x={3}
-                        y={29.5}
-                        fontSize={7.2}
+                        x={2}
+                        y={16.2}
+                        fontSize={4.0}
                         fontWeight="700"
                         fill={CAD_COLORS.GREEN}
-                        stroke={!isSatView ? '#FFFFFF' : undefined}
-                        strokeWidth={!isSatView ? 2.2 : undefined}
-                        paintOrder={!isSatView ? 'stroke' : undefined}
                       >
                         {resolveRemovalAnnotation(pt).slice(0, 22)}
                       </text>
@@ -5971,18 +5989,18 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     );
                     const ix = lumLbl.dx;
                     const iy = lumLbl.dy;
-                    const pillW = Math.max(40, Math.min(92, lumTag.length * 5.2 + 12));
+                    const pillW = Math.max(24, Math.min(54, lumTag.length * 3.1 + 6));
                     return (
                       <g>
                         <line
                           x1={0}
                           y1={0}
-                          x2={ix + pillW / 2}
-                          y2={iy + 7}
+                          x2={ix + (pillW * visualZoomScale) / 2}
+                          y2={iy + 4.5 * visualZoomScale}
                           stroke={lumColor}
-                          strokeWidth={0.85}
+                          strokeWidth={0.75}
                           strokeDasharray="2 2"
-                          opacity={0.8}
+                          opacity={0.75}
                           pointerEvents="none"
                         />
                         <g
@@ -6007,17 +6025,17 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                             x={0}
                             y={0}
                             width={pillW}
-                            height={14}
-                            rx={3.5}
+                            height={8.5}
+                            rx={2}
                             fill={isSatView ? 'rgba(15, 23, 42, 0.78)' : '#FFFFFF'}
                             stroke={lumColor}
-                            strokeWidth={0.95}
+                            strokeWidth={1}
                           />
                           <text
                             x={pillW / 2}
-                            y={10}
+                            y={6.2}
                             textAnchor="middle"
-                            fontSize={7.8}
+                            fontSize={4.5}
                             fontWeight="900"
                             fill={lumColor}
                           >
@@ -6868,7 +6886,19 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
             </div>
             <svg
               viewBox={`0 0 ${W} ${H}`}
-              className="w-full h-full max-w-[1160px] rounded-xl border border-slate-500 shadow-2xl select-none"
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              onPointerLeave={() => {
+                setHoverSvgPos(null);
+                handlePointerUp();
+              }}
+              onTouchStart={handleTouchStart}
+              onTouchMove={handleTouchMove}
+              onTouchEnd={handleTouchEnd}
+              onWheel={handleWheel}
+              className="havoc-gpu-layer havoc-croqui-canvas w-full h-full max-w-[1160px] rounded-xl border border-slate-500 select-none touch-none"
               style={{ background: '#FFFFFF' }}
             >
               <defs>
@@ -7099,8 +7129,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                           btSectionSpanAngleDeg={poleSpanAnglesMap.get(pt.id)?.btAngle}
                         />
                       </g>
-                      <text x={lx} y={ly + 10} fontSize={9} fontWeight="bold" fill={col}>
-                        {pt.code}
+                      <text x={lx} y={ly + 6} fontSize={5.2} fontWeight="bold" fill={col}>
+                        {pt.code} • {formatRemoPoleSpec(pt)}
                       </text>
                       {lumTag && lumLbl && (
                         <>
@@ -7222,18 +7252,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       {editingSpan &&
         createPortal(
           <div
-            style={{
-              position: 'fixed',
-              inset: 0,
-              zIndex: 99999,
-              pointerEvents: 'auto',
-              backgroundColor: 'rgba(15, 23, 42, 0.88)',
-            }}
-            className="flex items-end sm:items-center justify-center p-2 sm:p-4"
+            data-havoc-modal="true"
+            className="havoc-modal-backdrop"
           >
             <form
               onSubmit={handleSaveSpanEdit}
-              className={`w-full max-w-lg max-h-[92vh] overflow-y-auto havoc-scroll rounded-2xl border p-4 space-y-3 text-xs ${
+              className={`w-full max-w-lg rounded-2xl border p-4 space-y-3 text-xs ${
                 sunlightMode
                   ? 'bg-white border-slate-300 text-slate-900'
                   : 'bg-slate-900 border-slate-700 text-slate-100'
@@ -7508,16 +7532,43 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   }
                   return null;
                 })()}
-                <label className="flex items-center gap-2 cursor-pointer text-[11px] font-semibold">
-                  <input
-                    type="checkbox"
-                    checked={editSpanVegInterference}
-                    onChange={(e) => setEditSpanVegInterference(e.target.checked)}
-                    className="accent-emerald-500"
-                  />
-                  Interferência de Vegetação / Poda Necessária no vão
-                </label>
+                <div>
+                  <div className="text-[10px] font-bold uppercase text-emerald-300 mb-1">
+                    Interferência Arbórea / Poda no Vão
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        ['SEM_INTERFERENCIA', 'Sem Poda'],
+                        ['PODA_LEVE', 'Poda Leve'],
+                        ['PODA_PESADA_SUPRESSAO', 'Pesada / Supressão'],
+                      ] as const
+                    ).map(([veg, lbl]) => (
+                      <button
+                        key={veg}
+                        type="button"
+                        onClick={() => setEditSpanVegInterference(veg)}
+                        className={`px-1.5 py-1.5 rounded-lg border text-[10px] font-bold ${
+                          editSpanVegInterference === veg
+                            ? veg === 'SEM_INTERFERENCIA'
+                              ? 'bg-slate-600 text-white border-slate-400'
+                              : veg === 'PODA_LEVE'
+                                ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                                : 'bg-orange-500 text-slate-950 border-orange-300'
+                            : 'border-slate-700 bg-slate-950/60 opacity-80'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
+
+              <BuildingClearanceFormSection
+                value={editSpanBuildingClearance}
+                onChange={setEditSpanBuildingClearance}
+              />
 
               <div className="flex items-center justify-between pt-2 border-t border-slate-700/60">
                 <button
@@ -7547,14 +7598,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       {showQuantitativeModal &&
         createPortal(
           <div
-            style={{
-              position: 'fixed',
-              inset: 0,
-              zIndex: 99999,
-              pointerEvents: 'auto',
-              backgroundColor: 'rgba(15, 23, 42, 0.88)',
-            }}
-            className="flex items-center justify-center p-4"
+            data-havoc-modal="true"
+            className="havoc-modal-backdrop"
             onClick={() => setShowQuantitativeModal(false)}
           >
             <div
@@ -7645,13 +7690,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       {/* Quick Fence Editor Modal */}
       {editingFence && (
         <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 99999,
-            backgroundColor: 'rgba(15, 23, 42, 0.88)',
-          }}
-          className="flex items-end sm:items-center justify-center p-2 sm:p-4"
+          data-havoc-modal="true"
+          className="havoc-modal-backdrop"
         >
           <div
             className={`w-full max-w-sm rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${
@@ -7771,13 +7811,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       {/* Dedicated High-Res A4 (300 DPI) Croqui Export Modal */}
       {a4ModalOpen && (
         <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 99999,
-            backgroundColor: 'rgba(15, 23, 42, 0.88)',
-          }}
-          className="flex items-center justify-center p-4"
+          data-havoc-modal="true"
+          className="havoc-modal-backdrop"
         >
           <div
             className={`w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${
@@ -8212,13 +8247,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       {/* Technical Cross-Section / Elevation Profile Modal */}
       {selectedSection && (
         <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 99999,
-            backgroundColor: 'rgba(15, 23, 42, 0.88)',
-          }}
-          className="flex items-center justify-center p-4"
+          data-havoc-modal="true"
+          className="havoc-modal-backdrop"
         >
           <div
             className={`w-full max-w-lg rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${
@@ -8355,13 +8385,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       {/* Hand-Drawn Manual Sketch Import & Overlay Calibration Modal */}
       {sketchModalOpen && (
         <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 99999,
-            backgroundColor: 'rgba(15, 23, 42, 0.88)',
-          }}
-          className="flex items-center justify-center p-4"
+          data-havoc-modal="true"
+          className="havoc-modal-backdrop"
         >
           <div
             className={`w-full max-w-lg max-h-[88vh] overflow-y-auto havoc-scroll rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${
@@ -8572,13 +8597,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       {/* Quick Text / Annotation Editor Modal (Desktop Mouse Fine Edit) */}
       {editingAnnotation && onUpdateAnnotation && (
         <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 99999,
-            backgroundColor: 'rgba(15, 23, 42, 0.88)',
-          }}
-          className="flex items-center justify-center p-4"
+          data-havoc-modal="true"
+          className="havoc-modal-backdrop"
         >
           <div
             className={`w-full max-w-sm rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${

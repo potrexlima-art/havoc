@@ -11,23 +11,26 @@
 - [[01 - Visao Geral e Arquitetura do Havoc]]
 - [[02 - Aprendizados e Boas Praticas Havoc]]
 - [[03 - Registro de Bugs e Correcoes]]
+- [[04 - Guia de Continuidade e Novo PC (Handoff IA)]]
 
 ---
 
 ## Comandos Essenciais (PowerShell / Windows)
 - **TypeScript:** `npx.cmd tsc --noEmit`
-- **Testes Unitários (Vitest):** `npm.cmd run test` (27 arquivos, 109 testes passando)
+- **Testes Unitários (Vitest):** `npm.cmd test` (27 arquivos, 109 testes passando)
 - **Build de Produção:** `npm.cmd run build` (`tsc -b && vite build`)
 - **Sincronizar Android (Capacitor):** `npx.cmd cap sync android`
 - **Gerar APK Debug:**
   ```powershell
-  $env:JAVA_HOME='C:\Users\braya\.jdks\jbr-21.0.11'
-  $env:ANDROID_HOME='C:\Users\braya\AppData\Local\Android\Sdk'
+  $env:JAVA_HOME='C:\Program Files\Android\Android Studio\jbr' # ou JDK 21 local (ex.: C:\Users\<usuario>\.jdks\jbr-21.0.11)
+  $env:ANDROID_HOME="$env:LOCALAPPDATA\Android\Sdk"
   Set-Location 'C:\Users\braya\.gemini\antigravity\scratch\havoc\android'
   .\gradlew.bat assembleDebug --no-daemon
   ```
 
 ## Último Estado Conhecido
 - **Atualizado em:** `2026-12-07`
-- **APK gerado em:** `C:\Users\braya\.gemini\antigravity\scratch\havoc\android\app\build\outputs\apk\debug\app-debug.apk` (`8.886.914 bytes` / `~8,48 MB`, bundle CSS único `style-DR1q6Rst.css`)
+- **APK gerado em:**
+  - `android\app\build\outputs\apk\debug\app-debug.apk` (`8.893.133 bytes` / `~8,48 MiB`, bundle CSS único `style-BxrTjKNz.css`)
+  - `Havoc-debug.apk` e `releases\Havoc.apk` sincronizados na raiz/repositório.
 - **Chave IA:** configurada em `.env.local` (ignorada pelo `.gitignore`, nunca enviada ao GitHub).

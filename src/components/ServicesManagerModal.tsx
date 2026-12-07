@@ -159,17 +159,11 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
 
   const modalNode = (
     <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 99999,
-        pointerEvents: 'auto',
-        backgroundColor: 'rgba(15, 23, 42, 0.88)',
-      }}
-      className="flex items-end sm:items-center justify-center p-0 sm:p-4"
+      data-havoc-modal="true"
+      className="havoc-modal-backdrop"
     >
       <div
-        className={`w-full sm:max-w-2xl max-h-[92vh] rounded-t-2xl sm:rounded-2xl border flex flex-col shadow-2xl ${cardBg}`}
+        className={`w-full sm:max-w-2xl rounded-2xl border flex flex-col shadow-2xl ${cardBg}`}
       >
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-700/60">
           <div>
@@ -554,8 +548,8 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
       {/* Pop-Up Modal Obrigatório de Confirmação para Exclusão Manual de Serviço */}
       {confirmDeleteProj && (
         <div
-          style={{ position: 'fixed', inset: 0, zIndex: 99999, pointerEvents: 'auto' }}
-          className="bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+          data-havoc-modal="true"
+          className="havoc-modal-backdrop"
         >
           <div
             className={`w-full max-w-md rounded-2xl border border-red-500/60 p-5 shadow-2xl space-y-4 text-xs ${cardBg}`}

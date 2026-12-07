@@ -284,8 +284,8 @@ export interface SurveyPoint {
   azimuthDeg?: number;
   status: PoleStatus;
   poleType: PoleType;
-  poleHeightM?: number; // e.g. 9, 10, 11, 12, 13, 14, 15
-  poleLoadDaN?: number; // e.g. 150, 300, 400, 600, 1000
+  poleHeightM?: number; // e.g. 4..15
+  poleLoadDaN?: number | null; // e.g. 150, 300, 400, 600, 1000, 1500, 2000 (opcional / null para Aço, Ornamental, QM, CP)
   heightLoadLegible?: boolean; // Bloco 1: Legível [Sim/Não]
   structureMt?: string; // e.g. N1, N2, N3, N4, B1..B4, M1..M4, CE1..CE4
   structureBt?: string; // e.g. SI-1, SI-2, SI-3, SI-4
@@ -341,10 +341,44 @@ export interface SurveyPoint {
   counterPoleTargetId?: string;
   counterPoleTieType?: CounterPoleTieType;
   serviceDrop?: ServiceDropSpec;
+  buildingClearance?: BuildingClearanceAssessment;
   photos?: PointPhotoRef[];
   notes: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export type BuildingClearanceObstacleType =
+  | 'RESIDENCIAL'
+  | 'COMERCIAL_MARQUISE'
+  | 'GALPAO_COBERTURA'
+  | 'MURO_ESTRUTURA';
+
+export type BuildingClearanceVoltageLevel =
+  | 'BT'
+  | 'MT_CONVENCIONAL'
+  | 'MT_COMPACTA';
+
+export type BuildingClearanceNormativeStatus =
+  | 'CONFORME'
+  | 'IRREGULAR_RISCO'
+  | 'CRITICO_EMERGENCIAL';
+
+export type BuildingClearanceSolution =
+  | 'ESTRUTURA_BECO'
+  | 'REDE_COMPACTA'
+  | 'DESLOCAMENTO_POSTE'
+  | 'ISOLAMENTO_PROVISORIO';
+
+export interface BuildingClearanceAssessment {
+  enabled: boolean;
+  buildingType: BuildingClearanceObstacleType;
+  horizontalDistM?: number;
+  verticalDistM?: number;
+  voltageLevel: BuildingClearanceVoltageLevel;
+  normativeStatus: BuildingClearanceNormativeStatus;
+  recommendedSolution: BuildingClearanceSolution;
+  notes?: string;
 }
 
 export type SpanTracePreset =
@@ -376,6 +410,7 @@ export interface NetworkSpan {
   crossingType?: string;
   lowestCableHeightM?: number;
   vegetationInterference?: 'SEM_INTERFERENCIA' | 'PODA_LEVE' | 'PODA_PESADA_SUPRESSAO';
+  buildingClearance?: BuildingClearanceAssessment;
   notes?: string;
   createdAt: string;
 }
