@@ -1,13 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Capacitor } from '@capacitor/core';
 import {
   Camera,
   Check,
+  Compass,
   Maximize2,
   Mic,
   MicOff,
   Sparkles,
+  Tag,
   Trash2,
   Upload,
   Video,
@@ -27,6 +29,7 @@ import {
   type GnssFixQuality,
   type GuyingAnchor,
   type GuyWireType,
+  type IpSupportType,
   type LiveTelemetry,
   type NetworkSpan,
   type PointPhotoRef,
@@ -46,6 +49,8 @@ import {
   type WatermarkMeta,
 } from '../types/models';
 import {
+  INSPECTION_QUICK_TAGS,
+  IP_SUPPORT_OPTIONS,
   SERVICE_DROP_PRESETS,
   formatServiceDropTag,
   searchCemigStructures,
@@ -55,7 +60,9 @@ import {
   resolveLuminaireArmCode,
   resolvePointGuyingAnchors,
 } from '../lib/remoCemigFormatting';
-import { latLngToUtm, utmDistanceM } from '../lib/coords';
+import { latLngToUtm, utmDistanceM, utmToLatLng } from '../lib/coords';
+import { computeVertexDeflections } from '../lib/deflectionAndSummary';
+import { HybridComboInput } from './HybridComboInput';
 import { formatFixQualityLabel } from '../lib/manualCapture';
 import {
   formatPhotoSequenceLabel,
@@ -416,6 +423,55 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     existingPoint?.hasDeadEndArrows ?? false,
   );
   const [elevation, setElevation] = useState<number>(initElev);
+  const [coordLat, setCoordLat] = useState<number>(initLat);
+  const [coordLng, setCoordLng] = useState<number>(initLng);
+  const [coordEasting, setCoordEasting] = useState<number>(initUtm.easting);
+  const [coordNorthing, setCoordNorthing] = useState<number>(initUtm.northing);
+  const [showManualCoordPanel, setShowManualCoordPanel] = useState<boolean>(
+    resolvedFixQuality === 'MANUAL_SATELITE' && resolvedElevSource === 'MANUAL',
+  );
+  const [steelPoleBase, setSteelPoleBase] = useState<'ENGASTADA' | 'FLANGEADA'>(
+    existingPoint?.steelPoleBase ?? 'ENGASTADA',
+  );
+  const [ornamentalModel, setOrnamentalModel] = useState<string>(
+    existingPoint?.ornamentalModel ?? '',
+  );
+  const [ipSupportType, setIpSupportType] = useState<IpSupportType | ''>(
+    existingPoint?.ipSupportType ?? '',
+  );
+  const [ipLuminaireQty, setIpLuminaireQty] = useState<number>(
+    existingPoint?.ipLuminaireQty ?? 1,
+  );
+  const [inspectionTags, setInspectionTags] = useState<string[]>(
+    existingPoint?.inspectionTags ?? [],
+  );
+
+  const deflectionInfo = useMemo(() => {
+    if (!existingPoint || allPoints.length === 0 || allSpans.length === 0) {
+      return undefined;
+    }
+    return computeVertexDeflections(allPoints, allSpans).get(pointId);
+  }, [existingPoint, allPoints, allSpans, pointId]);
+
+  const handleEditLatLng = (nextLat: number, nextLng: number) => {
+    setCoordLat(nextLat);
+    setCoordLng(nextLng);
+    if (Number.isFinite(nextLat) && Number.isFinite(nextLng)) {
+      const utm = latLngToUtm(nextLat, nextLng, initUtm.zone);
+      setCoordEasting(Number(utm.easting.toFixed(3)));
+      setCoordNorthing(Number(utm.northing.toFixed(3)));
+    }
+  };
+
+  const handleEditUtm = (nextE: number, nextN: number) => {
+    setCoordEasting(nextE);
+    setCoordNorthing(nextN);
+    if (Number.isFinite(nextE) && Number.isFinite(nextN) && nextE > 100000 && nextN > 1000000) {
+      const ll = utmToLatLng(nextE, nextN, initUtm.zone, initUtm.hemisphere);
+      setCoordLat(Number(ll.lat.toFixed(7)));
+      setCoordLng(Number(ll.lng.toFixed(7)));
+    }
+  };
   const [notes, setNotes] = useState(
     existingPoint?.notes ?? initialVoiceDraft?.notes ?? '',
   );
@@ -498,14 +554,14 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     projectName: project.name,
     pointCode: code,
     status,
-    easting: initUtm.easting,
-    northing: initUtm.northing,
+    easting: coordEasting,
+    northing: coordNorthing,
     utmZone: initUtm.zone,
     utmHemisphere: initUtm.hemisphere,
     elevation,
     elevationSource: resolvedElevSource,
-    lat: initLat,
-    lng: initLng,
+    lat: coordLat,
+    lng: coordLng,
     accuracyM: resolvedAccuracyM,
     azimuthDeg: existingPoint?.azimuthDeg ?? telemetry.headingDeg,
     capturedAt: new Date().toISOString(),
@@ -650,10 +706,10 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       projectId: project.id,
       code: code.trim() || defaultCode,
       sequenceNumber: seq,
-      lat: initLat,
-      lng: initLng,
-      easting: initUtm.easting,
-      northing: initUtm.northing,
+      lat: Number(coordLat),
+      lng: Number(coordLng),
+      easting: Number(coordEasting),
+      northing: Number(coordNorthing),
       utmZone: initUtm.zone,
       utmHemisphere: initUtm.hemisphere,
       elevation: Number(elevation),
@@ -665,6 +721,17 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       poleType,
       poleHeightM,
       poleLoadDaN,
+      steelPoleBase:
+        poleType === 'ACO' || poleType === 'ORNAMENTAL'
+          ? steelPoleBase
+          : undefined,
+      ornamentalModel:
+        poleType === 'ORNAMENTAL' && ornamentalModel.trim()
+          ? ornamentalModel.trim()
+          : undefined,
+      ipSupportType: ipSupportType || undefined,
+      ipLuminaireQty: luminaireType.trim() ? ipLuminaireQty : undefined,
+      inspectionTags: inspectionTags.length > 0 ? inspectionTags : undefined,
       heightLoadLegible,
       structureMt: structureMt.trim() || undefined,
       structureBt: structureBt.trim() || undefined,
@@ -1007,11 +1074,17 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
 
   const modalNode = (
     <div
-      style={{ position: 'fixed', inset: 0, zIndex: 99999, pointerEvents: 'auto' }}
-      className="bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 99999,
+        pointerEvents: 'auto',
+        backgroundColor: 'rgba(15, 23, 42, 0.88)',
+      }}
+      className="flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
       <div
-        className={`w-full sm:max-w-2xl max-h-[94vh] rounded-t-2xl sm:rounded-2xl border flex flex-col shadow-2xl ${cardBg}`}
+        className={`w-full sm:max-w-2xl max-h-[94vh] rounded-t-2xl sm:rounded-2xl border flex flex-col ${cardBg}`}
       >
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-slate-700/60">
@@ -1032,11 +1105,31 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
               >
                 {formatFixQualityLabel(resolvedFixQuality)}
               </span>
+              {deflectionInfo && (
+                <span
+                  className="px-2 py-0.5 rounded-full text-[10px] font-black bg-cyan-500/20 text-cyan-300 border border-cyan-400/50"
+                  title={`${deflectionInfo.classification} • Sugestão: ${deflectionInfo.suggestedStructureMt}`}
+                >
+                  Defl. {deflectionInfo.deflectionDeg.toFixed(1)}° • {deflectionInfo.suggestedStructureMt}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowManualCoordPanel((v) => !v)}
+                className={`px-2 py-0.5 rounded-full text-[10px] font-black border flex items-center gap-1 ${
+                  showManualCoordPanel
+                    ? 'bg-sky-500 text-slate-950 border-sky-300'
+                    : 'bg-slate-800 text-sky-300 border-sky-500/40'
+                }`}
+              >
+                <Compass className="w-3 h-3" />
+                Coord. Manual
+              </button>
             </div>
             <p className="text-[11px] font-mono opacity-75">
               SIRGAS 2000 {initUtm.zone}
-              {initUtm.hemisphere}: E {initUtm.easting.toFixed(2)}m | N{' '}
-              {initUtm.northing.toFixed(2)}m | ±{resolvedAccuracyM.toFixed(2)}m
+              {initUtm.hemisphere}: E {coordEasting.toFixed(2)}m | N{' '}
+              {coordNorthing.toFixed(2)}m | Z {elevation.toFixed(2)}m | ±{resolvedAccuracyM.toFixed(2)}m
             </p>
           </div>
           <button
@@ -1267,6 +1360,10 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 >
                   <option value="CIRCULAR">Circular</option>
                   <option value="DUPLO_T">Duplo T (DT)</option>
+                  <option value="ACO">Aço IP (4–12m)</option>
+                  <option value="ORNAMENTAL">Ornamental IP</option>
+                  <option value="PADRAO_ENTRADA">Padrão Entrada (QM/CM)</option>
+                  <option value="CAIXA_PASSAGEM">Caixa Passagem (CP)</option>
                   <option value="MADEIRA">Madeira</option>
                   <option value="METALICO">Metálico</option>
                   <option value="FIBRA">Fibra</option>
@@ -1274,13 +1371,13 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 </select>
               </div>
               <div>
-                <label className="text-[11px] font-semibold opacity-75">Altura (9–15m)</label>
+                <label className="text-[11px] font-semibold opacity-75">Altura (4–15m)</label>
                 <select
                   value={poleHeightM}
                   onChange={(e) => setPoleHeightM(Number(e.target.value))}
                   className={`mt-1 w-full rounded-lg border px-2 py-2 text-xs font-mono ${inputBg}`}
                 >
-                  {[9, 10, 11, 12, 13, 14, 15].map((h) => (
+                  {[4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((h) => (
                     <option key={h} value={h}>
                       {h} m
                     </option>
@@ -1294,7 +1391,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                   onChange={(e) => setPoleLoadDaN(Number(e.target.value))}
                   className={`mt-1 w-full rounded-lg border px-2 py-2 text-xs font-mono ${inputBg}`}
                 >
-                  {[150, 200, 300, 400, 600, 800, 1000].map((l) => (
+                  {[100, 150, 200, 300, 400, 600, 800, 1000].map((l) => (
                     <option key={l} value={l}>
                       {l} daN
                     </option>
@@ -1302,6 +1399,107 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 </select>
               </div>
             </div>
+
+            {(poleType === 'ACO' || poleType === 'ORNAMENTAL') && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                <div>
+                  <label className="text-[10px] font-semibold opacity-75">
+                    Fixação do Poste de Aço / Ornamental
+                  </label>
+                  <div className="mt-1 flex gap-1.5">
+                    {(['ENGASTADA', 'FLANGEADA'] as const).map((b) => (
+                      <button
+                        key={b}
+                        type="button"
+                        onClick={() => setSteelPoleBase(b)}
+                        className={`flex-1 py-1.5 rounded-lg border text-[11px] font-bold ${
+                          steelPoleBase === b
+                            ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                            : 'border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        {b === 'ENGASTADA' ? 'Engastada' : 'Flangeada'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {poleType === 'ORNAMENTAL' && (
+                  <div>
+                    <label className="text-[10px] font-semibold opacity-75">
+                      Modelo Ornamental / Cônico
+                    </label>
+                    <input
+                      type="text"
+                      value={ornamentalModel}
+                      onChange={(e) => setOrnamentalModel(e.target.value)}
+                      placeholder="Ex: Telecônico Curvo, Republicano..."
+                      className={`mt-1 w-full rounded-lg border px-2.5 py-1.5 text-xs ${inputBg}`}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {showManualCoordPanel && (
+              <div className="rounded-xl border border-sky-500/50 bg-sky-500/10 p-2.5 space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-black text-sky-300">
+                  <span className="flex items-center gap-1">
+                    <Compass className="w-3.5 h-3.5" />
+                    Coordenada Manual Bidirecional (SIRGAS 2000 UTM {initUtm.zone}{initUtm.hemisphere} ↔ Lat/Lon)
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  <div>
+                    <label className="text-[10px] opacity-75">UTM Este (X / m)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={coordEasting}
+                      onChange={(e) =>
+                        handleEditUtm(Number(e.target.value), coordNorthing)
+                      }
+                      className={`mt-0.5 w-full rounded-lg border px-2 py-1.5 font-mono text-xs ${inputBg}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] opacity-75">UTM Norte (Y / m)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={coordNorthing}
+                      onChange={(e) =>
+                        handleEditUtm(coordEasting, Number(e.target.value))
+                      }
+                      className={`mt-0.5 w-full rounded-lg border px-2 py-1.5 font-mono text-xs ${inputBg}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] opacity-75">Latitude (°)</label>
+                    <input
+                      type="number"
+                      step="0.000001"
+                      value={coordLat}
+                      onChange={(e) =>
+                        handleEditLatLng(Number(e.target.value), coordLng)
+                      }
+                      className={`mt-0.5 w-full rounded-lg border px-2 py-1.5 font-mono text-xs ${inputBg}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] opacity-75">Longitude (°)</label>
+                    <input
+                      type="number"
+                      step="0.000001"
+                      value={coordLng}
+                      onChange={(e) =>
+                        handleEditLatLng(coordLat, Number(e.target.value))
+                      }
+                      className={`mt-0.5 w-full rounded-lg border px-2 py-1.5 font-mono text-xs ${inputBg}`}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
             <div className="flex flex-wrap gap-1">
               {HEIGHT_LOAD_PRESETS.map((p) => {
                 const active = `${poleHeightM}/${poleLoadDaN}` === p;
@@ -1373,36 +1571,42 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 <label className="text-[11px] font-semibold opacity-75">
                   Estrutura MT (ND 2.1 / 2.2 / 2.7 / 2.9 / 3.2)
                 </label>
-                <input
-                  type="text"
+                <HybridComboInput
                   value={structureMt}
-                  onChange={(e) => setStructureMt(e.target.value)}
+                  onChange={setStructureMt}
                   placeholder="CE1, CEN3, CEN4, BJ, BECO, U1..U4..."
-                  className={`mt-1 w-full rounded-lg border px-2.5 py-1.5 text-xs ${inputBg}`}
+                  options={searchCemigStructures(structureSearch, structureCategoryFilter)
+                    .filter((item) => item.category !== 'BT')
+                    .map((item) => ({
+                      value: item.code,
+                      label: `${item.code} (${item.norm})`,
+                      description: item.description,
+                    }))}
+                  className="mt-1"
                 />
-                <div className="flex items-center gap-1 mt-1">
-                  <input
-                    type="text"
-                    value={structureSearch}
-                    onChange={(e) => setStructureSearch(e.target.value)}
-                    placeholder="Buscar sigla (CEN3, BJ, BECO, U1...)"
-                    className={`flex-1 min-w-0 rounded border px-2 py-0.5 text-[10px] ${inputBg}`}
-                  />
-                  <select
-                    value={structureCategoryFilter}
-                    onChange={(e) =>
-                      setStructureCategoryFilter(
-                        e.target.value as 'ALL' | 'COMPACTA' | 'BECO' | 'RURAL' | 'URBANA',
-                      )
-                    }
-                    className={`rounded border px-1 py-0.5 text-[10px] ${inputBg}`}
-                  >
-                    <option value="ALL">Todas</option>
-                    <option value="COMPACTA">Compacta ND-2.7</option>
-                    <option value="BECO">Beco</option>
-                    <option value="RURAL">Rural U1-U4</option>
-                    <option value="URBANA">Urbana N/M</option>
-                  </select>
+                <div className="flex items-center gap-1 mt-1 flex-wrap">
+                  {(
+                    [
+                      ['ALL', 'Todas'],
+                      ['COMPACTA', 'Compacta'],
+                      ['BECO', 'Beco'],
+                      ['RURAL', 'Rural'],
+                      ['URBANA', 'Urbana'],
+                    ] as const
+                  ).map(([cat, lbl]) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setStructureCategoryFilter(cat)}
+                      className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${
+                        structureCategoryFilter === cat
+                          ? 'border-sky-400 bg-sky-500/20 text-sky-300'
+                          : 'border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
                 </div>
                 <div className="flex flex-wrap gap-1 mt-1 max-h-20 overflow-y-auto havoc-scroll">
                   {searchCemigStructures(structureSearch, structureCategoryFilter)
@@ -1565,7 +1769,79 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                     </select>
                   </div>
                 </div>
+                <div className="grid grid-cols-2 gap-1.5 mt-1.5">
+                  <div>
+                    <label className="text-[10px] opacity-75">
+                      Suporte / Chicote IP (S1–S4)
+                    </label>
+                    <HybridComboInput
+                      value={ipSupportType}
+                      onChange={(v) => setIpSupportType(v as IpSupportType | '')}
+                      placeholder="S1, S2, S3, S4, Chicote..."
+                      options={IP_SUPPORT_OPTIONS.map((o) => ({
+                        value: o.value,
+                        label: o.label,
+                      }))}
+                      inputClassName="py-1 text-[11px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] opacity-75">
+                      Qtd. Luminárias no Suporte
+                    </label>
+                    <div className="flex gap-1 mt-1">
+                      {[1, 2, 3, 4].map((q) => (
+                        <button
+                          key={q}
+                          type="button"
+                          onClick={() => setIpLuminaireQty(q)}
+                          className={`flex-1 py-1 rounded-lg border text-[11px] font-black ${
+                            ipLuminaireQty === q
+                              ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                              : 'border-slate-700 text-slate-300'
+                          }`}
+                        >
+                          {q}x
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
               </div>
+            </div>
+          </div>
+
+          {/* BLOCO 2B — TAGS RÁPIDAS DE INSPEÇÃO DE CAMPO */}
+          <div className="rounded-xl border border-cyan-500/30 p-3 space-y-2 bg-cyan-500/5">
+            <div className="text-[11px] font-black uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+              <Tag className="w-3.5 h-3.5" />
+              Tags Rápidas de Inspeção / Campo
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {INSPECTION_QUICK_TAGS.map((tag) => {
+                const active = inspectionTags.includes(tag);
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() =>
+                      setInspectionTags((prev) =>
+                        prev.includes(tag)
+                          ? prev.filter((x) => x !== tag)
+                          : [...prev, tag],
+                      )
+                    }
+                    className={`px-2 py-1 rounded-lg border text-[10px] font-bold transition ${
+                      active
+                        ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                        : 'bg-slate-950/60 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {active ? '✓ ' : ''}
+                    {tag}
+                  </button>
+                );
+              })}
             </div>
           </div>
 

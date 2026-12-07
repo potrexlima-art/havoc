@@ -14,6 +14,7 @@ import type {
   Project,
   PruningRecord,
   ServiceDropRecord,
+  ServiceModality,
   SurveyPoint,
   SurveyorProfile,
   TechnicalSectionRecord,
@@ -105,6 +106,7 @@ export function removeIsolatedServiceSnapshot(serviceId: string): void {
 export interface CreateServiceProjectInput {
   name: string;
   serviceOrder?: string;
+  serviceModality?: ServiceModality;
   municipality: string;
   concessionaire?: string;
   utmZone?: number;
@@ -125,6 +127,7 @@ export async function createNewProject(
     name: input.name.trim(),
     serviceOrder: input.serviceOrder?.trim() || undefined,
     serviceStatus: 'em_andamento',
+    serviceModality: input.serviceModality ?? 'DISTRIBUICAO_CEMIG',
     municipality: input.municipality.trim() || 'Minas Gerais',
     concessionaire: input.concessionaire?.trim() || 'CEMIG-D',
     utmZone: input.utmZone ?? 23,

@@ -4,8 +4,10 @@ import {
   Bluetooth,
   Camera,
   CheckCircle,
+  ClipboardList,
   CloudLightning,
   Download,
+  FileArchive,
   FileSpreadsheet,
   FileText,
   Globe,
@@ -65,6 +67,15 @@ import {
   type CroquiSheetFormat,
   generateCroquiA4PdfBlob,
 } from '../lib/exporters/croquiA4Exporter';
+import {
+  generateCompleteProjectZipBlob,
+  generatePhotosOnlyZipBlob,
+} from '../lib/exporters/completePackageExporter';
+import {
+  PAVEMENT_CUT_LABELS,
+  POLE_TYPE_LABELS,
+  buildQuantitativeSummary,
+} from '../lib/deflectionAndSummary';
 import { generateDocxBlob } from '../lib/exporters/docxExporter';
 import {
   buildServiceExportFilename,
@@ -243,6 +254,9 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
 
   // Export busy state
   const [exportMsg, setExportMsg] = useState('');
+  const [includePhotoWatermark, setIncludePhotoWatermark] = useState(true);
+  const [includeKmlInPdf, setIncludeKmlInPdf] = useState(true);
+  const [zipBusy, setZipBusy] = useState(false);
 
   const refreshWeather = async () => {
     setWeatherLoading(true);
@@ -438,9 +452,22 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
   };
 
   const runExport = async (
-    kind: 'DXF' | 'KML' | 'KMZ' | 'CSV' | 'XLSX' | 'PDF' | 'CROQUI_A4' | 'DOCX',
+    kind:
+      | 'DXF'
+      | 'KML'
+      | 'KMZ'
+      | 'CSV'
+      | 'XLSX'
+      | 'PDF'
+      | 'CROQUI_A4'
+      | 'DOCX'
+      | 'FULL_ZIP'
+      | 'PHOTOS_ZIP',
   ) => {
     setExportMsg(`Gerando ${kind} do serviço "${project.name}"...`);
+    if (kind === 'FULL_ZIP' || kind === 'PHOTOS_ZIP') {
+      setZipBusy(true);
+    }
     try {
       let filename = '';
       let savedPathHint = '';
@@ -538,12 +565,61 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
             'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
           dialogTitle: `Exportar Word (${filename})`,
         });
+      } else if (kind === 'FULL_ZIP') {
+        filename = buildServiceExportFilename(
+          project.name,
+          'PACOTE_COMPLETO_HAVOC',
+          'zip',
+        );
+        const satPdf = croquiSnapshot
+          ? generateCroquiA4PdfBlob(croquiSnapshot, {
+              project,
+              sheetFormat: croquiFormat,
+              drawingScalePct: croquiScalePct,
+              orientation: croquiOrientation,
+              marginMm: 10,
+              includeCemigStamp: true,
+              dpi: 300,
+              pointsCount: points.length,
+              spansCount: spans.length,
+              totalSpanM: spans.reduce(
+                (acc, s) => acc + (s.manualLengthM ?? s.lengthM),
+                0,
+              ),
+              fencesCount: fences.length,
+              pruningsCount: prunings.length,
+            })
+          : undefined;
+        const zipBlob = await generateCompleteProjectZipBlob(bundle, {
+          includeWatermark: includePhotoWatermark,
+          includeKmlInPdf,
+          satCroquiPdfBlob: satPdf,
+        });
+        await exportFileNativeOrWeb({
+          filename,
+          blob: zipBlob,
+          mimeType: 'application/zip',
+          dialogTitle: `Exportar Pacote Completo (${filename})`,
+        });
+      } else if (kind === 'PHOTOS_ZIP') {
+        filename = buildServiceExportFilename(project.name, 'APENAS_FOTOS', 'zip');
+        const photosZip = await generatePhotosOnlyZipBlob(bundle, {
+          includeWatermark: includePhotoWatermark,
+        });
+        await exportFileNativeOrWeb({
+          filename,
+          blob: photosZip,
+          mimeType: 'application/zip',
+          dialogTitle: `Exportar Fotos (.ZIP) (${filename})`,
+        });
       }
       setExportMsg(`${kind} (${filename}) exportado com sucesso!${savedPathHint}`);
     } catch (err) {
       setExportMsg(
         `Erro ao exportar ${kind}: ${err instanceof Error ? err.message : 'desconhecido'}`,
       );
+    } finally {
+      setZipBusy(false);
     }
   };
 
@@ -1156,6 +1232,95 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                   {exportMsg}
                 </div>
               )}
+            </div>
+
+            {/* Pacote Completo (.ZIP) + Resumo Quantitativo */}
+            <div className="rounded-2xl border border-amber-500/50 bg-amber-500/10 p-4 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="font-black text-sm text-amber-300 flex items-center gap-1.5">
+                    <FileArchive className="w-4 h-4" />
+                    Pacote Completo de Engenharia (.ZIP Unificado)
+                  </h4>
+                  <p className="opacity-80 mt-0.5">
+                    Gera e compartilha um único .ZIP com Croqui Satélite A4, Croqui Fundo Branco A4, Relatório Quantitativo, Cadernos Fotográficos, .DXF, .KML, .CSV e pastas /fotos/postes/ e /fotos/podas/.
+                  </p>
+                </div>
+              </div>
+
+              {(() => {
+                const q = buildQuantitativeSummary(bundle);
+                return (
+                  <div className="rounded-xl border border-slate-700/70 bg-slate-950/60 p-3 space-y-1.5">
+                    <div className="font-bold text-cyan-300 flex items-center gap-1.5 text-[11px]">
+                      <ClipboardList className="w-3.5 h-3.5" />
+                      Resumo Quantitativo ({q.totalPoles} postes • {q.totalAerialM.toFixed(1)}m aéreo • {q.totalSubterraneanM.toFixed(1)}m subt.)
+                    </div>
+                    <div className="flex flex-wrap gap-2 text-[10px] text-slate-300">
+                      {q.polesByTypeAndHeight.map((item) => (
+                        <span
+                          key={`${item.label}-${item.status}`}
+                          className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700"
+                        >
+                          {item.label} ({item.status}): <b>{item.count}</b>
+                        </span>
+                      ))}
+                      {Object.entries(q.subterraneanByCutM)
+                        .filter(([, m]) => m > 0)
+                        .map(([cut, m]) => (
+                          <span
+                            key={cut}
+                            className="px-2 py-0.5 rounded bg-orange-500/15 border border-orange-500/40 text-orange-200"
+                          >
+                            Subt. {PAVEMENT_CUT_LABELS[cut as keyof typeof PAVEMENT_CUT_LABELS] ?? cut}: <b>{m.toFixed(1)}m</b>
+                          </span>
+                        ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-2 cursor-pointer font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={includePhotoWatermark}
+                    onChange={(e) => setIncludePhotoWatermark(e.target.checked)}
+                    className="accent-amber-500"
+                  />
+                  Incluir carimbo georreferenciado nas fotos exportadas
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={includeKmlInPdf}
+                    onChange={(e) => setIncludeKmlInPdf(e.target.checked)}
+                    className="accent-amber-500"
+                  />
+                  Incluir camada KML de referência nos PDFs exportados
+                </label>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={zipBusy}
+                  onClick={() => void runExport('FULL_ZIP')}
+                  className="px-4 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-black flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <FileArchive className="w-4 h-4" />
+                  {zipBusy ? 'Compactando Pacote .ZIP...' : 'Exportar Pacote Completo (.ZIP)'}
+                </button>
+                <button
+                  type="button"
+                  disabled={zipBusy}
+                  onClick={() => void runExport('PHOTOS_ZIP')}
+                  className="px-3.5 py-2.5 rounded-xl border border-amber-400/60 bg-slate-950 text-amber-200 font-bold flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Camera className="w-4 h-4" />
+                  Exportar Apenas Fotos (.ZIP)
+                </button>
+              </div>
             </div>
 
             {/* Portable Mobile <-> PC Package (.havoc) */}

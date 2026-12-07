@@ -6,7 +6,28 @@ export type PoleType =
   | 'MADEIRA'
   | 'METALICO'
   | 'FIBRA'
+  | 'ACO'
+  | 'ORNAMENTAL'
+  | 'PADRAO_ENTRADA'
+  | 'CAIXA_PASSAGEM'
   | 'PONTO_TOPOGRAFICO';
+
+export type ServiceModality = 'DISTRIBUICAO_CEMIG' | 'ILUMINACAO_PUBLICA';
+
+export type IpSupportType =
+  | 'S1'
+  | 'S2'
+  | 'S3'
+  | 'S4'
+  | 'CHICOTE_SIMPLES'
+  | 'CHICOTE_DUPLO'
+  | 'CHICOTE_TRIPLO';
+
+export type PavementCutType =
+  | 'ASFALTO'
+  | 'TERRA'
+  | 'CONCRETO'
+  | 'PEDRA_BLOQUETE';
 
 export type NetworkType = 'MT' | 'BT' | 'MT_BT' | 'IP';
 
@@ -124,6 +145,8 @@ export interface LabelOffsetEntry {
   worldOffsetY?: number;
   customOffsetUtmX?: number;
   customOffsetUtmY?: number;
+  /** Travado contra reposicionamento automático após arraste manual */
+  isManuallyPositioned?: boolean;
   /** @deprecated Legacy pixel/UTM aliases kept for backwards compatibility */
   dx?: number;
   dy?: number;
@@ -158,11 +181,36 @@ export interface ProjectCroquiSettings {
 
 export type SatelliteProvider = 'GOOGLE_HYBRID' | 'GOOGLE_SAT' | 'ESRI';
 
+export interface KmlPointFeature {
+  name: string;
+  description?: string;
+  lat: number;
+  lng: number;
+  altitude?: number;
+}
+
+export interface KmlGeometryFeature {
+  name: string;
+  description?: string;
+  coords: Array<[number, number, number?]>; // [lat, lng, alt?]
+}
+
+export interface KmlOverlayData {
+  fileName: string;
+  visible: boolean;
+  importedAt: string;
+  points: KmlPointFeature[];
+  lines: KmlGeometryFeature[];
+  polygons: KmlGeometryFeature[];
+}
+
 export interface Project {
   id: string;
   name: string;
   serviceOrder?: string;
   serviceStatus?: 'em_andamento' | 'concluido';
+  serviceModality?: ServiceModality;
+  kmlOverlay?: KmlOverlayData;
   municipality: string;
   concessionaire: string;
   feeder?: string;
@@ -184,9 +232,12 @@ export interface PointPhotoRef {
   id: string;
   fileName: string;
   relativePath: string;
+  uri?: string;
+  displayUrl?: string;
   timestamp: string;
   lat: number;
   lng: number;
+  altitude?: number;
 }
 
 export interface GuyingAnchor {
@@ -269,6 +320,12 @@ export interface SurveyPoint {
   luminaireStatus?: PoleStatus;
   luminaireArm?: string; // e.g. "Braço Curto (C)", "Braço Médio (M)", "Braço Longo (L)"
   luminaireArmSize?: 'C' | 'M' | 'L';
+  steelPoleBase?: 'ENGASTADA' | 'FLANGEADA';
+  ornamentalModel?: string;
+  ipSupportType?: IpSupportType;
+  ipLuminaireQty?: number;
+  inspectionTags?: string[];
+  isManuallyPositioned?: boolean;
   transformerCode?: string; // ex.: "419305-75", "(419305-75)", "75kVA"
   switchRating?: string; // ex.: "100A-10kA-3H"
   resultantEffortDaN?: number; // ex.: 130, 171.5, 292.6
@@ -313,6 +370,12 @@ export interface NetworkSpan {
   cableMt?: string;
   cableBt?: string;
   lengthM: number;
+  manualLengthM?: number;
+  installationType?: 'AEREO' | 'SUBTERRANEO';
+  pavementCutType?: PavementCutType;
+  crossingType?: string;
+  lowestCableHeightM?: number;
+  vegetationInterference?: 'SEM_INTERFERENCIA' | 'PODA_LEVE' | 'PODA_PESADA_SUPRESSAO';
   notes?: string;
   createdAt: string;
 }
@@ -323,11 +386,15 @@ export interface CroquiAnnotation {
   type: 'TEXT' | 'DIMENSION' | 'NORTH_ARROW';
   lat: number;
   lng: number;
+  utmE?: number;
+  utmN?: number;
   lat2?: number;
   lng2?: number;
   text: string;
   colorHex: string;
   fontSize?: number;
+  sizeTag?: 'P' | 'M' | 'G';
+  isManuallyPositioned?: boolean;
   createdAt: string;
 }
 
@@ -447,6 +514,7 @@ export interface VectorDrawingStroke {
   strokeWidth: number;
   dashStyle?: 'SOLID' | 'DASHED';
   closed?: boolean;
+  label?: string;
   points: VectorDrawingPoint[];
   createdAt: string;
 }

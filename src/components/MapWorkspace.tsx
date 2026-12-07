@@ -1,11 +1,19 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import L from 'leaflet';
 import { beginAppInteraction, endAppInteraction } from '../lib/interactionGuard';
 import { computeCrosshairRulerTelemetry } from '../lib/croquiCadTools';
 import {
+  computeKmlBounds,
+  parseKmlOrKmzFile,
+} from '../lib/kmlImporter';
+import {
   Building2,
   Compass,
   Crosshair,
+  Eye,
+  EyeOff,
+  FileUp,
   Layers,
   MapPinPlus,
   Mic,
@@ -16,18 +24,23 @@ import {
   Ruler,
   Satellite,
   Square,
+  Trash2,
   Trees,
+  Type,
   Undo2,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   CEMIG_COLORS,
   type AppSettings,
   type ClearanceRecord,
+  type CroquiAnnotation,
   type ElevationSource,
   type FieldPhoto,
   type GnssFixQuality,
   type GnssTrack,
+  type KmlOverlayData,
   type LiveTelemetry,
   type NetworkSpan,
   type PruningRecord,
@@ -53,8 +66,11 @@ import {
 import type { MbTilesArchive } from '../lib/mbtiles';
 
 interface MapWorkspaceProps {
+  projectId?: string;
   points: SurveyPoint[];
   spans: NetworkSpan[];
+  annotations?: CroquiAnnotation[];
+  kmlOverlay?: KmlOverlayData;
   photos?: FieldPhoto[];
   prunings: PruningRecord[];
   clearances?: ClearanceRecord[];
@@ -70,6 +86,14 @@ interface MapWorkspaceProps {
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onUploadDemFile: (file: File) => Promise<void>;
   onUploadMbTilesFile: (file: File) => Promise<void>;
+  onImportKmlOverlay?: (
+    kml: KmlOverlayData,
+    mode: 'REFERENCE' | 'CONVERT',
+  ) => Promise<void>;
+  onToggleKmlVisibility?: (visible?: boolean) => Promise<void>;
+  onAddAnnotation?: (ann: CroquiAnnotation) => Promise<void>;
+  onUpdateAnnotation?: (ann: CroquiAnnotation) => Promise<void>;
+  onDeleteAnnotation?: (id: string) => Promise<void>;
   onCapturePointAt: (
     lat: number,
     lng: number,
@@ -103,8 +127,11 @@ interface MapWorkspaceProps {
 }
 
 export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
+  projectId = '',
   points,
   spans,
+  annotations = [],
+  kmlOverlay,
   photos = [],
   prunings,
   clearances = [],
@@ -120,6 +147,11 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
   onUpdateSettings,
   onUploadDemFile,
   onUploadMbTilesFile,
+  onImportKmlOverlay,
+  onToggleKmlVisibility,
+  onAddAnnotation,
+  onUpdateAnnotation,
+  onDeleteAnnotation,
   onCapturePointAt,
   onMovePoint,
   onMovePruning,
@@ -137,17 +169,30 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
   const baseLayerRef = useRef<L.Layer | null>(null);
   const hypsometryLayerRef = useRef<L.ImageOverlay | null>(null);
   const contourGroupRef = useRef<L.LayerGroup | null>(null);
+  const kmlGroupRef = useRef<L.LayerGroup | null>(null);
   const featuresGroupRef = useRef<L.LayerGroup | null>(null);
   const gpsMarkerRef = useRef<L.CircleMarker | null>(null);
   const guideLineRef = useRef<L.Polyline | null>(null);
   const guideCircleRef = useRef<L.Circle | null>(null);
   const rulerDistRef = useRef<HTMLDivElement | null>(null);
   const rulerUtmRef = useRef<HTMLDivElement | null>(null);
+  const kmlInputRef = useRef<HTMLInputElement | null>(null);
 
   const [mapReady, setMapReady] = useState(false);
+  const [boundsVersion, setBoundsVersion] = useState(0);
   const [showLayerMenu, setShowLayerMenu] = useState(false);
   const [captureMode, setCaptureMode] = useState<CaptureMode>('GPS_RTK');
   const [manualTarget, setManualTarget] = useState<ManualTargetKind>('POLE');
+  const [textToolActive, setTextToolActive] = useState(false);
+  const [pendingTextPopup, setPendingTextPopup] = useState<{
+    existing?: CroquiAnnotation;
+    lat: number;
+    lng: number;
+    text: string;
+    colorHex: string;
+    sizeTag: 'P' | 'M' | 'G';
+  } | null>(null);
+  const [pendingKmlChoice, setPendingKmlChoice] = useState<KmlOverlayData | null>(null);
   const [directTapCapture, setDirectTapCapture] = useState(true);
   const [dragPolesEnabled, setDragPolesEnabled] = useState(false);
   const [refPointId, setRefPointId] = useState<string>('LAST');
@@ -191,6 +236,8 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
   onSelectPointRef.current = onSelectPoint;
   const captureModeRef = useRef(captureMode);
   captureModeRef.current = captureMode;
+  const textToolActiveRef = useRef(textToolActive);
+  textToolActiveRef.current = textToolActive;
   const directTapCaptureRef = useRef(directTapCapture);
   directTapCaptureRef.current = directTapCapture;
 
@@ -207,7 +254,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
     return renderHypsometryDataUrl(dem);
   }, [dem, settings.showHypsometry]);
 
-  // Initialize Leaflet map once (StrictMode-safe cleanup & ResizeObserver)
+  // Initialize Leaflet map once with tablet 60FPS Canvas + GPU flags + keyboard focus guard
   useEffect(() => {
     const container = mapContainerRef.current;
     if (!container || mapRef.current) return;
@@ -217,16 +264,39 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
       zoom: 18,
       zoomControl: false,
       maxZoom: 23,
+      preferCanvas: true,
+      zoomAnimation: true,
+      fadeAnimation: false,
+      markerZoomAnimation: false,
+      inertiaDeceleration: 3000,
     });
 
     L.control.zoom({ position: 'bottomleft' }).addTo(map);
     L.control.scale({ metric: true, imperial: false, position: 'bottomleft' }).addTo(map);
 
     contourGroupRef.current = L.layerGroup().addTo(map);
+    kmlGroupRef.current = L.layerGroup().addTo(map);
     featuresGroupRef.current = L.layerGroup().addTo(map);
 
     mapRef.current = map;
     setMapReady(true);
+
+    const onFocusIn = (ev: FocusEvent) => {
+      const t = ev.target as HTMLElement | null;
+      if (t && t.matches('input, textarea, [contenteditable="true"]')) {
+        map.dragging.disable();
+        map.keyboard?.disable();
+      }
+    };
+    const onFocusOut = (ev: FocusEvent) => {
+      const t = ev.target as HTMLElement | null;
+      if (t && t.matches('input, textarea, [contenteditable="true"]')) {
+        map.dragging.enable();
+        map.keyboard?.enable();
+      }
+    };
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('focusout', onFocusOut);
 
     const resizeTimer = setTimeout(() => {
       map.invalidateSize();
@@ -241,11 +311,14 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
     }
 
     return () => {
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusout', onFocusOut);
       clearTimeout(resizeTimer);
       observer?.disconnect();
       baseLayerRef.current = null;
       hypsometryLayerRef.current = null;
       contourGroupRef.current = null;
+      kmlGroupRef.current = null;
       featuresGroupRef.current = null;
       gpsMarkerRef.current = null;
       map.remove();
@@ -441,6 +514,17 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
     const onTap = (ev: L.LeafletMouseEvent) => {
       const z = sampleElevation(dem, ev.latlng.lat, ev.latlng.lng);
       setCursorInfo({ lat: ev.latlng.lat, lng: ev.latlng.lng, elev: z });
+      if (textToolActiveRef.current) {
+        setPendingTextPopup({
+          lat: ev.latlng.lat,
+          lng: ev.latlng.lng,
+          text: '',
+          colorHex: '#FFFFFF',
+          sizeTag: 'M',
+        });
+        setTextToolActive(false);
+        return;
+      }
       if (captureModeRef.current === 'MANUAL_CROSSHAIR') {
         if (directTapCaptureRef.current) {
           captureAtRef.current(ev.latlng.lat, ev.latlng.lng);
@@ -458,11 +542,13 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
     const onMoveEnd = () => {
       endAppInteraction();
       syncCenter();
+      setBoundsVersion((v) => v + 1);
     };
     const onZoomStart = () => beginAppInteraction();
     const onZoomEnd = () => {
       endAppInteraction();
       syncCenter();
+      setBoundsVersion((v) => v + 1);
     };
 
     syncCenter();
@@ -545,12 +631,81 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
       attribution,
       maxZoom: 23,
       maxNativeZoom,
-      detectRetina: true,
+      updateWhenIdle: true,
+      updateWhenZooming: false,
+      keepBuffer: 2,
+      detectRetina: false,
       crossOrigin: true,
     });
     tileLayer.addTo(map);
     baseLayerRef.current = tileLayer;
   }, [settings.baseLayer, settings.satelliteProvider, mbtiles, mapReady]);
+
+  // Camada KML/KMZ Offline com Viewport Culling e rAF
+  useEffect(() => {
+    const map = mapRef.current;
+    const group = kmlGroupRef.current;
+    if (!map || !group || !mapReady) return;
+
+    let rafId = requestAnimationFrame(() => {
+      group.clearLayers();
+      if (!kmlOverlay || !kmlOverlay.visible) return;
+      const padded = map.getBounds().pad(0.25);
+
+      for (const pl of kmlOverlay.polygons) {
+        if (pl.coords.length < 3) continue;
+        const polyBounds = L.latLngBounds(pl.coords.map((c) => [c[0], c[1]] as [number, number]));
+        if (!padded.intersects(polyBounds)) continue;
+        const poly = L.polygon(
+          pl.coords.map((c) => [c[0], c[1]] as [number, number]),
+          {
+            color: '#F59E0B',
+            weight: 2,
+            dashArray: '6 4',
+            fillColor: '#F59E0B',
+            fillOpacity: 0.12,
+          },
+        );
+        if (pl.name) poly.bindTooltip(pl.name, { direction: 'center' });
+        poly.addTo(group);
+      }
+
+      for (const ln of kmlOverlay.lines) {
+        if (ln.coords.length < 2) continue;
+        const lineBounds = L.latLngBounds(ln.coords.map((c) => [c[0], c[1]] as [number, number]));
+        if (!padded.intersects(lineBounds)) continue;
+        const line = L.polyline(
+          ln.coords.map((c) => [c[0], c[1]] as [number, number]),
+          {
+            color: '#22D3EE',
+            weight: 3,
+            dashArray: '8 4',
+            opacity: 0.92,
+          },
+        );
+        if (ln.name) line.bindTooltip(ln.name, { sticky: true });
+        line.addTo(group);
+      }
+
+      for (const kp of kmlOverlay.points) {
+        if (!padded.contains([kp.lat, kp.lng])) continue;
+        const m = L.circleMarker([kp.lat, kp.lng], {
+          radius: 5.5,
+          color: '#0F172A',
+          fillColor: '#22D3EE',
+          fillOpacity: 0.95,
+          weight: 1.5,
+        });
+        m.bindTooltip(
+          `${kp.name}${kp.description ? ` — ${kp.description}` : ''}`,
+          { permanent: true, direction: 'top', opacity: 0.9 },
+        );
+        m.addTo(group);
+      }
+    });
+
+    return () => cancelAnimationFrame(rafId);
+  }, [kmlOverlay, mapReady, boundsVersion]);
 
   // Hypsometry overlay
   useEffect(() => {
@@ -592,191 +747,271 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
     }
   }, [contours, settings.showContours, mapReady]);
 
-  // Points, Spans, Prunings, Tracks
+  // Points, Spans, Prunings, Tracks, Text Annotations (60FPS rAF + Viewport Culling)
   useEffect(() => {
+    const map = mapRef.current;
     const group = featuresGroupRef.current;
-    if (!group || !mapReady) return;
-    group.clearLayers();
+    if (!map || !group || !mapReady) return;
 
-    const ptMap = new Map(points.map((p) => [p.id, p]));
+    const rafId = requestAnimationFrame(() => {
+      group.clearLayers();
+      const paddedBounds = map.getBounds().pad(0.25);
+      const ptMap = new Map(points.map((p) => [p.id, p]));
 
-    // Spans
-    for (const sp of spans) {
-      const a = ptMap.get(sp.fromPointId);
-      const b = ptMap.get(sp.toPointId);
-      if (!a || !b) continue;
-      const color = CEMIG_COLORS[sp.status].hex;
-      L.polyline(
-        [
-          [a.lat, a.lng],
-          [b.lat, b.lng],
-        ],
-        {
-          color,
-          weight: 4,
-          dashArray: sp.status === 'RETIRAR' ? '8 6' : undefined,
-        },
-      )
-        .bindTooltip(`${sp.networkType} • ${sp.lengthM.toFixed(1)}m (${sp.status})`)
-        .addTo(group);
-    }
+      // Spans
+      for (const sp of spans) {
+        const a = ptMap.get(sp.fromPointId);
+        const b = ptMap.get(sp.toPointId);
+        if (!a || !b) continue;
+        if (
+          !paddedBounds.contains([a.lat, a.lng]) &&
+          !paddedBounds.contains([b.lat, b.lng])
+        ) {
+          continue;
+        }
+        const color =
+          sp.installationType === 'SUBTERRANEO'
+            ? '#f59e0b'
+            : CEMIG_COLORS[sp.status].hex;
+        const effLen = sp.manualLengthM ?? sp.lengthM;
+        L.polyline(
+          [
+            [a.lat, a.lng],
+            [b.lat, b.lng],
+          ],
+          {
+            color,
+            weight: 4,
+            dashArray:
+              sp.installationType === 'SUBTERRANEO'
+                ? '10 6'
+                : sp.status === 'RETIRAR'
+                  ? '8 6'
+                  : undefined,
+          },
+        )
+          .bindTooltip(
+            `${sp.networkType} • ${effLen.toFixed(1)}m${sp.installationType === 'SUBTERRANEO' ? ' SUBT.' : ''} (${sp.status})`,
+          )
+          .addTo(group);
+      }
 
-    // Saved GNSS Tracks
-    for (const tr of tracks) {
-      if (tr.points.length < 2) continue;
-      L.polyline(
-        tr.points.map((p) => [p.lat, p.lng] as [number, number]),
-        { color: '#38bdf8', weight: 3, dashArray: '4 4' },
-      ).addTo(group);
-    }
+      // Saved GNSS Tracks
+      for (const tr of tracks) {
+        if (tr.points.length < 2) continue;
+        L.polyline(
+          tr.points.map((p) => [p.lat, p.lng] as [number, number]),
+          { color: '#38bdf8', weight: 3, dashArray: '4 4' },
+        ).addTo(group);
+      }
 
-    // Active recording track
-    if (activeTrackPoints.length >= 2) {
-      L.polyline(
-        activeTrackPoints.map((p) => [p.lat, p.lng] as [number, number]),
-        { color: '#f43f5e', weight: 3.5 },
-      ).addTo(group);
-    }
+      // Active recording track
+      if (activeTrackPoints.length >= 2) {
+        L.polyline(
+          activeTrackPoints.map((p) => [p.lat, p.lng] as [number, number]),
+          { color: '#f43f5e', weight: 3.5 },
+        ).addTo(group);
+      }
 
-    // Prunings (draggable with mouse when fine-edit/crosshair mode is active)
-    const polesDraggable = dragPolesEnabled || captureMode === 'MANUAL_CROSSHAIR';
-    for (const pd of prunings) {
-      const pdPhotosCount = (pd.photos?.length ?? 0) || (pd.photoDataUrl ? 1 : 0);
-      if (polesDraggable && onMovePruning) {
-        const treeIcon = L.divIcon({
-          className: 'havoc-pruning-icon',
-          html: `<div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);cursor:grab;">
+      // Prunings (draggable with mouse when fine-edit/crosshair mode is active)
+      const polesDraggable = dragPolesEnabled || captureMode === 'MANUAL_CROSSHAIR';
+      for (const pd of prunings) {
+        if (!paddedBounds.contains([pd.lat, pd.lng])) continue;
+        const pdPhotosCount = (pd.photos?.length ?? 0) || (pd.photoDataUrl ? 1 : 0);
+        if (polesDraggable && onMovePruning) {
+          const treeIcon = L.divIcon({
+            className: 'havoc-pruning-icon',
+            html: `<div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);cursor:grab;">
             <div style="width:16px;height:16px;border-radius:9999px;background:#15803d;border:2px solid #4ade80;outline:2px dashed #facc15;outline-offset:1px;"></div>
-            <span style="margin-top:1px;background:rgba(15,23,42,.88);color:#4ade80;padding:0 4px;border-radius:4px;font-size:9px;font-weight:800;white-space:nowrap;">${pd.code}${pdPhotosCount > 0 ? ` 📷${pdPhotosCount}` : ''}</span>
+            <span style="margin-top:1px;background:rgba(15,23,42,.92);color:#4ade80;padding:0 4px;border-radius:4px;font-size:9px;font-weight:800;white-space:nowrap;">${pd.code}${pdPhotosCount > 0 ? ` 📷${pdPhotosCount}` : ''}</span>
           </div>`,
+            iconSize: [0, 0],
+          });
+          const treeMarker = L.marker([pd.lat, pd.lng], {
+            icon: treeIcon,
+            draggable: true,
+          });
+          treeMarker.on('dragend', () => {
+            const ll = treeMarker.getLatLng();
+            const z = sampleElevation(dem, ll.lat, ll.lng);
+            void onMovePruning(pd.id, ll.lat, ll.lng, z ?? undefined);
+          });
+          treeMarker
+            .bindTooltip(
+              `${pd.code}: Poda ${pd.pruningType} (${pd.species})${pdPhotosCount > 0 ? ` • 📷 ${pdPhotosCount} foto(s)` : ''} • Arraste p/ ajustar`,
+            )
+            .addTo(group);
+        } else {
+          L.circleMarker([pd.lat, pd.lng], {
+            radius: 7,
+            color: '#22c55e',
+            fillColor: '#15803d',
+            fillOpacity: 0.85,
+            weight: 2,
+          })
+            .bindTooltip(
+              `${pd.code}: Poda ${pd.pruningType} (${pd.species})${pdPhotosCount > 0 ? ` • 📷 ${pdPhotosCount} foto(s)` : ''}`,
+            )
+            .addTo(group);
+        }
+      }
+
+      // Saved Building Clearance footprints
+      for (const cl of clearances) {
+        const fp = computeClearanceFootprintUtm(cl, points);
+        const latLngs = fp.buildingPoly.map((c) => {
+          const ll = utmToLatLng(c.easting, c.northing, utmZone, 'S');
+          return [ll.lat, ll.lng] as [number, number];
+        });
+        L.polygon(latLngs, {
+          color: fp.unsafe ? '#EF4444' : '#F59E0B',
+          weight: 2,
+          dashArray: '5 4',
+          fillOpacity: 0.18,
+        })
+          .bindTooltip(fp.summaryText)
+          .addTo(group);
+      }
+
+      // Active Clearance Vertices being traced with Crosshair
+      if (clearanceVertices.length > 0) {
+        const latLngs = clearanceVertices.map(
+          (v) => [v.lat, v.lng] as [number, number],
+        );
+        if (latLngs.length >= 2) {
+          L.polygon(latLngs, {
+            color: '#F97316',
+            weight: 2.5,
+            dashArray: '4 4',
+            fillOpacity: 0.22,
+          }).addTo(group);
+        }
+        clearanceVertices.forEach((v, idx) => {
+          L.circleMarker([v.lat, v.lng], {
+            radius: 6,
+            color: '#ffffff',
+            fillColor: '#F97316',
+            fillOpacity: 1,
+            weight: 2,
+          })
+            .bindTooltip(`Vértice V${idx + 1}`)
+            .addTo(group);
+        });
+      }
+
+      // Free Text Annotations (draggable, editable, deletable)
+      for (const ann of annotations) {
+        if (ann.type !== 'TEXT' || !ann.text) continue;
+        if (!paddedBounds.contains([ann.lat, ann.lng])) continue;
+        const sizePx =
+          ann.sizeTag === 'G' ? 14 : ann.sizeTag === 'P' ? 10 : 12;
+        const textIcon = L.divIcon({
+          className: 'havoc-free-text-icon',
+          html: `<div style="transform:translate(-50%,-50%);background:rgba(15,23,42,0.88);border:1px solid ${ann.colorHex || '#fff'};color:${ann.colorHex || '#fff'};padding:2px 6px;border-radius:6px;font-size:${sizePx}px;font-weight:800;white-space:nowrap;cursor:pointer;">${ann.text}</div>`,
           iconSize: [0, 0],
         });
-        const treeMarker = L.marker([pd.lat, pd.lng], {
-          icon: treeIcon,
-          draggable: true,
+        const tMarker = L.marker([ann.lat, ann.lng], {
+          icon: textIcon,
+          draggable: Boolean(onUpdateAnnotation),
         });
-        treeMarker.on('dragend', () => {
-          const ll = treeMarker.getLatLng();
-          const z = sampleElevation(dem, ll.lat, ll.lng);
-          void onMovePruning(pd.id, ll.lat, ll.lng, z ?? undefined);
+        tMarker.on('click', () => {
+          setPendingTextPopup({
+            existing: ann,
+            lat: ann.lat,
+            lng: ann.lng,
+            text: ann.text ?? '',
+            colorHex: ann.colorHex || '#FFFFFF',
+            sizeTag: ann.sizeTag ?? 'M',
+          });
         });
-        treeMarker
-          .bindTooltip(
-            `${pd.code}: Poda ${pd.pruningType} (${pd.species})${pdPhotosCount > 0 ? ` • 📷 ${pdPhotosCount} foto(s)` : ''} • Arraste p/ ajustar`,
-          )
-          .addTo(group);
-      } else {
-        L.circleMarker([pd.lat, pd.lng], {
-          radius: 7,
-          color: '#22c55e',
-          fillColor: '#15803d',
-          fillOpacity: 0.85,
-          weight: 2,
-        })
-          .bindTooltip(
-            `${pd.code}: Poda ${pd.pruningType} (${pd.species})${pdPhotosCount > 0 ? ` • 📷 ${pdPhotosCount} foto(s)` : ''}`,
-          )
-          .addTo(group);
+        tMarker.on('dragend', () => {
+          if (!onUpdateAnnotation) return;
+          const ll = tMarker.getLatLng();
+          const u = latLngToUtm(ll.lat, ll.lng, utmZone);
+          void onUpdateAnnotation({
+            ...ann,
+            lat: ll.lat,
+            lng: ll.lng,
+            utmE: u.easting,
+            utmN: u.northing,
+            isManuallyPositioned: true,
+          });
+        });
+        tMarker.addTo(group);
       }
-    }
 
-    // Saved Building Clearance footprints
-    for (const cl of clearances) {
-      const fp = computeClearanceFootprintUtm(cl, points);
-      const latLngs = fp.buildingPoly.map((c) => {
-        const ll = utmToLatLng(c.easting, c.northing, utmZone, 'S');
-        return [ll.lat, ll.lng] as [number, number];
-      });
-      L.polygon(latLngs, {
-        color: fp.unsafe ? '#EF4444' : '#F59E0B',
-        weight: 2,
-        dashArray: '5 4',
-        fillOpacity: 0.18,
-      })
-        .bindTooltip(fp.summaryText)
-        .addTo(group);
-    }
-
-    // Active Clearance Vertices being traced with Crosshair
-    if (clearanceVertices.length > 0) {
-      const latLngs = clearanceVertices.map(
-        (v) => [v.lat, v.lng] as [number, number],
-      );
-      if (latLngs.length >= 2) {
-        L.polygon(latLngs, {
-          color: '#F97316',
-          weight: 2.5,
-          dashArray: '4 4',
-          fillOpacity: 0.22,
-        }).addTo(group);
+      // Poles / Survey Points (viewport culled, no box-shadow for 60FPS)
+      const photoCountByPoint = new Map<string, number>();
+      for (const ph of photos) {
+        photoCountByPoint.set(
+          ph.pointId,
+          (photoCountByPoint.get(ph.pointId) ?? 0) + 1,
+        );
       }
-      clearanceVertices.forEach((v, idx) => {
-        L.circleMarker([v.lat, v.lng], {
-          radius: 6,
-          color: '#ffffff',
-          fillColor: '#F97316',
-          fillOpacity: 1,
-          weight: 2,
-        })
-          .bindTooltip(`Vértice V${idx + 1}`)
-          .addTo(group);
-      });
-    }
+      for (const pt of points) {
+        if (!paddedBounds.contains([pt.lat, pt.lng])) continue;
+        const spec = CEMIG_COLORS[pt.status];
+        const ptPhotoCount =
+          (pt.photos?.length ?? 0) || (photoCountByPoint.get(pt.id) ?? 0);
+        const isDt = pt.poleType === 'DUPLO_T';
+        const isIpSteelOrOrnamental =
+          pt.poleType === 'ACO' || pt.poleType === 'ORNAMENTAL';
+        const isQmOrCp =
+          pt.poleType === 'PADRAO_ENTRADA' || pt.poleType === 'CAIXA_PASSAGEM';
+        const dragBorder = polesDraggable ? 'outline:2px dashed #facc15;outline-offset:2px;' : '';
+        const badgeGlyph = pt.transformerKva
+          ? 'T'
+          : isIpSteelOrOrnamental
+            ? 'IP'
+            : pt.poleType === 'PADRAO_ENTRADA'
+              ? 'QM'
+              : pt.poleType === 'CAIXA_PASSAGEM'
+                ? 'CP'
+                : '';
+        const radiusCss = isDt || isQmOrCp ? 'border-radius:3px;' : 'border-radius:9999px;';
+        const iconHtml = `<div style="width:18px;height:18px;${radiusCss}background:${spec.hex};border:2px solid #fff;${dragBorder}display:flex;align-items:center;justify-content:center;font-size:8px;color:#fff;font-weight:900;">${badgeGlyph}</div>`;
 
-    // Poles / Survey Points
-    const photoCountByPoint = new Map<string, number>();
-    for (const ph of photos) {
-      photoCountByPoint.set(
-        ph.pointId,
-        (photoCountByPoint.get(ph.pointId) ?? 0) + 1,
-      );
-    }
-    for (const pt of points) {
-      const spec = CEMIG_COLORS[pt.status];
-      const ptPhotoCount = photoCountByPoint.get(pt.id) ?? 0;
-      const isDt = pt.poleType === 'DUPLO_T';
-      const dragBorder = polesDraggable ? 'outline:2px dashed #facc15;outline-offset:2px;' : '';
-      const iconHtml = isDt
-        ? `<div style="width:18px;height:18px;background:${spec.hex};border:2.5px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.6);${dragBorder}display:flex;align-items:center;justify-content:center;font-size:8px;color:#fff;font-weight:900;">${pt.transformerKva ? 'T' : ''}</div>`
-        : `<div style="width:18px;height:18px;border-radius:9999px;background:${spec.hex};border:2.5px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.6);${dragBorder}display:flex;align-items:center;justify-content:center;font-size:8px;color:#fff;font-weight:900;">${pt.transformerKva ? 'T' : ''}</div>`;
+        const photoBadge =
+          ptPhotoCount > 0
+            ? `<span style="margin-left:3px;color:#fbbf24;">📷${ptPhotoCount}</span>`
+            : '';
 
-      const photoBadge =
-        ptPhotoCount > 0
-          ? `<span style="margin-left:3px;color:#fbbf24;">📷${ptPhotoCount}</span>`
-          : '';
-
-      const icon = L.divIcon({
-        className: 'havoc-pole-icon',
-        html: `<div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);cursor:${polesDraggable ? 'grab' : 'pointer'};">
+        const icon = L.divIcon({
+          className: 'havoc-pole-icon',
+          html: `<div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);cursor:${polesDraggable ? 'grab' : 'pointer'};">
           ${iconHtml}
-          <span style="margin-top:2px;background:rgba(15,23,42,.88);color:#f8fafc;padding:1px 4px;border-radius:4px;font-size:10px;font-weight:800;white-space:nowrap;border:1px solid ${spec.hex};">${pt.code}${photoBadge}</span>
+          <span style="margin-top:2px;background:rgba(15,23,42,.9);color:#f8fafc;padding:1px 4px;border-radius:4px;font-size:10px;font-weight:800;white-space:nowrap;border:1px solid ${spec.hex};">${pt.code}${photoBadge}</span>
         </div>`,
-        iconSize: [0, 0],
-      });
+          iconSize: [0, 0],
+        });
 
-      const marker = L.marker([pt.lat, pt.lng], {
-        icon,
-        draggable: polesDraggable,
-      });
-      marker.on('click', () => onSelectPointRef.current(pt));
-      marker.on('drag', () => {
-        const ll = marker.getLatLng();
-        const z = sampleElevation(dem, ll.lat, ll.lng);
-        setCursorInfo({ lat: ll.lat, lng: ll.lng, elev: z });
-      });
-      marker.on('dragend', () => {
-        const ll = marker.getLatLng();
-        const z = sampleElevation(dem, ll.lat, ll.lng);
-        void onMovePointRef.current(pt.id, ll.lat, ll.lng, z ?? undefined);
-      });
-      marker.bindTooltip(
-        `${pt.code} (${pt.status}) • ${pt.poleType} ${pt.poleHeightM ?? '-'}/${pt.poleLoadDaN ?? '-'} • Z=${pt.elevation.toFixed(2)}m${ptPhotoCount > 0 ? ` • 📷 ${ptPhotoCount} foto(s)` : ''}${polesDraggable ? ' • Arraste p/ ajustar' : ''}`,
-      );
-      marker.addTo(group);
-    }
+        const marker = L.marker([pt.lat, pt.lng], {
+          icon,
+          draggable: polesDraggable,
+        });
+        marker.on('click', () => onSelectPointRef.current(pt));
+        marker.on('drag', () => {
+          const ll = marker.getLatLng();
+          const z = sampleElevation(dem, ll.lat, ll.lng);
+          setCursorInfo({ lat: ll.lat, lng: ll.lng, elev: z });
+        });
+        marker.on('dragend', () => {
+          const ll = marker.getLatLng();
+          const z = sampleElevation(dem, ll.lat, ll.lng);
+          void onMovePointRef.current(pt.id, ll.lat, ll.lng, z ?? undefined);
+        });
+        marker.bindTooltip(
+          `${pt.code} (${pt.status}) • ${pt.poleType} ${pt.poleHeightM ?? '-'}/${pt.poleLoadDaN ?? '-'} • Z=${pt.elevation.toFixed(2)}m${ptPhotoCount > 0 ? ` • 📷 ${ptPhotoCount} foto(s)` : ''}${polesDraggable ? ' • Arraste p/ ajustar' : ''}`,
+        );
+        marker.addTo(group);
+      }
+    });
+
+    return () => cancelAnimationFrame(rafId);
   }, [
     points,
     spans,
+    annotations,
     photos,
     prunings,
     clearances,
@@ -784,11 +1019,13 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
     tracks,
     activeTrackPoints,
     mapReady,
+    boundsVersion,
     dragPolesEnabled,
     captureMode,
     utmZone,
     dem,
     onMovePruning,
+    onUpdateAnnotation,
   ]);
 
   // Live GPS cursor
@@ -843,7 +1080,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
 
   return (
     <div className="relative w-full h-full overflow-hidden">
-      <div ref={mapContainerRef} className="w-full h-full" />
+      <div ref={mapContainerRef} id="map" className="w-full h-full" />
 
       {/* Center Precision Crosshair Reticle + OruxMaps Dynamic Ruler Balloon */}
       {captureMode === 'MANUAL_CROSSHAIR' && (
@@ -853,7 +1090,6 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
               width={88}
               height={88}
               viewBox="-44 -44 88 88"
-              className="drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]"
             >
               <circle
                 r={26}
@@ -880,7 +1116,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
               <line x1={0} y1={10} x2={0} y2={40} stroke="#FACC15" strokeWidth={1.5} />
               <circle r={2.2} fill="#EF4444" stroke="#FFFFFF" strokeWidth={0.8} />
             </svg>
-            <div className="absolute left-16 -top-7 bg-slate-950/92 border border-sky-400/70 rounded-xl px-2.5 py-1.5 shadow-2xl whitespace-nowrap backdrop-blur">
+            <div className="absolute left-16 -top-7 bg-slate-950/95 border border-sky-400/70 rounded-xl px-2.5 py-1.5 whitespace-nowrap">
               <div
                 ref={rulerDistRef}
                 className="font-mono font-black text-[11px] text-amber-300"
@@ -898,10 +1134,10 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
         </div>
       )}
 
-      {/* Responsive Top Overlay Row: Mode Switcher (Left) + Compass & Layers (Right) */}
+      {/* Responsive Top Overlay Row: Mode Switcher (Left) + Compass, KML Toggle & Layers (Right) */}
       <div className="absolute top-2 inset-x-2 z-[450] flex items-start justify-between gap-1.5 pointer-events-none">
-        <div className="pointer-events-auto flex items-center gap-1 min-w-0">
-          <div className="bg-slate-950/92 border border-slate-700 rounded-xl p-0.5 flex items-center gap-0.5 shadow-xl backdrop-blur">
+        <div className="pointer-events-auto flex items-center gap-1 min-w-0 flex-wrap">
+          <div className="bg-slate-950/95 border border-slate-700 rounded-xl p-0.5 flex items-center gap-0.5">
             <button
               type="button"
               onClick={() => setCaptureMode('GPS_RTK')}
@@ -931,21 +1167,55 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
           <button
             type="button"
             onClick={() => setDragPolesEnabled((v) => !v)}
-            className={`px-2 py-1.5 rounded-xl border text-[10px] sm:text-[11px] font-bold flex items-center gap-1 shadow-xl backdrop-blur transition ${
+            className={`px-2 py-1.5 rounded-xl border text-[10px] sm:text-[11px] font-bold flex items-center gap-1 transition ${
               dragPolesEnabled || captureMode === 'MANUAL_CROSSHAIR'
                 ? 'bg-amber-500/20 border-amber-400 text-amber-300'
-                : 'bg-slate-950/90 border-slate-700 text-slate-300'
+                : 'bg-slate-950/95 border-slate-700 text-slate-300'
             }`}
             title="Habilita arrastar postes sobre a imagem de satélite recalculando os vãos"
           >
             <Move className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Arrastar</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setTextToolActive((v) => !v)}
+            className={`px-2 py-1.5 rounded-xl border text-[10px] sm:text-[11px] font-bold flex items-center gap-1 transition ${
+              textToolActive
+                ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                : 'bg-slate-950/95 border-slate-700 text-slate-200'
+            }`}
+            title="Adicionar texto livre georreferenciado no mapa e croqui (T)"
+          >
+            <Type className="w-3.5 h-3.5" />
+            <span>Texto (T)</span>
+          </button>
+
+          {kmlOverlay && (
+            <button
+              type="button"
+              onClick={() => void onToggleKmlVisibility?.()}
+              className={`px-2 py-1.5 rounded-xl border text-[10px] sm:text-[11px] font-black flex items-center gap-1 transition ${
+                kmlOverlay.visible
+                  ? 'bg-amber-500/25 border-amber-400 text-amber-300'
+                  : 'bg-slate-950/95 border-slate-700 text-slate-400'
+              }`}
+              title={`Alternar visibilidade KML (${kmlOverlay.fileName})`}
+            >
+              {kmlOverlay.visible ? (
+                <Eye className="w-3.5 h-3.5 text-amber-300" />
+              ) : (
+                <EyeOff className="w-3.5 h-3.5 text-slate-400" />
+              )}
+              <span>KML: {kmlOverlay.visible ? 'ON' : 'OFF'}</span>
+            </button>
+          )}
         </div>
 
         <div className="pointer-events-auto flex flex-col items-end gap-1.5 shrink-0">
           <div className="flex items-center gap-1">
-            <div className="bg-slate-950/92 border border-slate-700 text-slate-100 rounded-xl px-2 py-1 shadow-xl flex items-center gap-1 backdrop-blur">
+            <div className="bg-slate-950/95 border border-slate-700 text-slate-100 rounded-xl px-2 py-1 flex items-center gap-1">
               <Navigation
                 className="w-3.5 h-3.5 text-red-500 transition-transform duration-200"
                 style={{ transform: `rotate(${telemetry.headingDeg}deg)` }}
@@ -958,7 +1228,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
             <button
               type="button"
               onClick={() => setShowLayerMenu((v) => !v)}
-              className="px-2 sm:px-3 py-1.5 rounded-xl bg-slate-950/92 border border-slate-700 text-slate-100 text-[11px] font-bold flex items-center gap-1 shadow-xl hover:border-amber-500"
+              className="px-2 sm:px-3 py-1.5 rounded-xl bg-slate-950/95 border border-slate-700 text-slate-100 text-[11px] font-bold flex items-center gap-1 hover:border-amber-500"
               title="Camadas & MDE"
             >
               <Layers className="w-3.5 h-3.5 text-amber-400" />
@@ -967,7 +1237,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
           </div>
 
           {showLayerMenu && (
-            <div className="w-[min(18rem,calc(100vw-1rem))] max-h-[55vh] overflow-y-auto havoc-scroll bg-slate-950/95 border border-slate-700 text-slate-100 rounded-2xl p-3 shadow-2xl space-y-3 text-xs backdrop-blur">
+            <div className="w-[min(19rem,calc(100vw-1rem))] max-h-[60vh] overflow-y-auto havoc-scroll bg-slate-950/98 border border-slate-700 text-slate-100 rounded-2xl p-3 space-y-3 text-xs">
               <div>
                 <div className="font-bold text-amber-400 uppercase text-[10px] tracking-wider mb-1.5">
                   Mapa Base (Online / Offline)
@@ -1051,6 +1321,64 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
 
               <div className="border-t border-slate-800 pt-2.5 space-y-2">
                 <div className="flex items-center justify-between">
+                  <span className="font-bold text-amber-400 uppercase text-[10px] tracking-wider flex items-center gap-1">
+                    <FileUp className="w-3.5 h-3.5" />
+                    Camada KML / KMZ Offline
+                  </span>
+                  {kmlOverlay && (
+                    <span className="text-[10px] text-slate-300 truncate max-w-[110px]">
+                      {kmlOverlay.fileName}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => kmlInputRef.current?.click()}
+                  className="w-full py-1.5 px-2 rounded-lg border border-dashed border-amber-500/60 text-amber-300 text-[11px] font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <FileUp className="w-3.5 h-3.5" />
+                  Importar .KML / .KMZ
+                </button>
+                <input
+                  ref={kmlInputRef}
+                  type="file"
+                  accept=".kml,.kmz"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!f) return;
+                    try {
+                      const parsed = await parseKmlOrKmzFile(f);
+                      setPendingKmlChoice(parsed);
+                      setShowLayerMenu(false);
+                    } catch (err) {
+                      alert(
+                        `Falha ao ler KML/KMZ: ${err instanceof Error ? err.message : String(err)}`,
+                      );
+                    }
+                  }}
+                  className="hidden"
+                />
+                {kmlOverlay && (
+                  <label className="flex items-center justify-between gap-2 cursor-pointer pt-1">
+                    <span>
+                      Mostrar KML ({kmlOverlay.points.length} pts /{' '}
+                      {kmlOverlay.lines.length + kmlOverlay.polygons.length} traçados)
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={kmlOverlay.visible}
+                      onChange={(e) =>
+                        void onToggleKmlVisibility?.(e.target.checked)
+                      }
+                      className="accent-amber-500"
+                    />
+                  </label>
+                )}
+              </div>
+
+              <div className="border-t border-slate-800 pt-2.5 space-y-2">
+                <div className="flex items-center justify-between">
                   <span className="font-bold text-emerald-400 uppercase text-[10px] tracking-wider flex items-center gap-1">
                     <Mountain className="w-3.5 h-3.5" />
                     MDE / DEM ({dem ? dem.format : 'Nenhum'})
@@ -1086,17 +1414,24 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
                     />
                     Curvas de Nível
                   </label>
-                  <select
-                    value={settings.contourIntervalM}
-                    onChange={(e) =>
-                      onUpdateSettings({ contourIntervalM: Number(e.target.value) })
-                    }
-                    className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-[11px]"
-                  >
-                    <option value={2}>2 m</option>
-                    <option value={5}>5 m</option>
-                    <option value={10}>10 m</option>
-                  </select>
+                  <div className="flex items-center gap-1">
+                    {[2, 5, 10].map((iv) => (
+                      <button
+                        key={iv}
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({ contourIntervalM: iv })
+                        }
+                        className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${
+                          settings.contourIntervalM === iv
+                            ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                            : 'bg-slate-900 border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        {iv}m
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <button
@@ -1124,10 +1459,19 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
         </div>
       </div>
 
+      {/* Text Tool Hint */}
+      {textToolActive && (
+        <div className="pointer-events-none absolute top-14 inset-x-2 z-[455] flex justify-center">
+          <div className="bg-emerald-500 text-slate-950 px-3 py-1.5 rounded-xl font-black text-xs border border-emerald-200">
+            Toque em qualquer ponto do mapa para inserir Texto Livre (ou toque em Texto (T) p/ cancelar)
+          </div>
+        </div>
+      )}
+
       {/* Live Crosshair Coordinate Strip or Desktop Cursor Hint */}
       {captureMode === 'MANUAL_CROSSHAIR' ? (
         <div className="pointer-events-none absolute top-12 inset-x-2 z-[445] flex justify-center sm:justify-start">
-          <div className="bg-slate-950/90 border border-amber-500/60 text-slate-100 rounded-xl px-2 py-1 text-[10px] font-mono backdrop-blur shadow-xl max-w-full overflow-x-auto whitespace-nowrap">
+          <div className="bg-slate-950/95 border border-amber-500/60 text-slate-100 rounded-xl px-2 py-1 text-[10px] font-mono max-w-full overflow-x-auto whitespace-nowrap">
             <div className="flex items-center gap-2">
               <span className="font-black text-amber-400">
                 {crosshairInfo.zone}
@@ -1152,7 +1496,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
         </div>
       ) : (
         cursorInfo && (
-          <div className="pointer-events-none absolute top-12 left-2 z-[445] bg-slate-950/85 border border-slate-700 text-slate-200 rounded-xl px-2.5 py-1 text-[10px] font-mono backdrop-blur hidden sm:flex items-center gap-2">
+          <div className="pointer-events-none absolute top-12 left-2 z-[445] bg-slate-950/92 border border-slate-700 text-slate-200 rounded-xl px-2.5 py-1 text-[10px] font-mono hidden sm:flex items-center gap-2">
             <Compass className="w-3.5 h-3.5 text-emerald-400" />
             <span>
               Cursor: {cursorInfo.lat.toFixed(5)}, {cursorInfo.lng.toFixed(5)} |{' '}
@@ -1167,13 +1511,13 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
         )
       )}
 
-      {/* Right Slim Icon Rail (compact for Samsung A16) */}
+      {/* Right Slim Icon Rail (compact for Tablet/Mobile) */}
       <div className="absolute bottom-24 right-2 z-[450] flex flex-col items-end gap-1.5">
         {onOpenClearance && (
           <button
             type="button"
             onClick={onOpenClearance}
-            className="h-10 px-2.5 rounded-xl bg-slate-900/95 text-amber-400 border border-amber-500/40 shadow-xl font-bold text-[11px] flex items-center gap-1 hover:border-amber-400"
+            className="h-10 px-2.5 rounded-xl bg-slate-900/95 text-amber-400 border border-amber-500/40 font-bold text-[11px] flex items-center gap-1 hover:border-amber-400"
             title="Abrir Levantamento de Afastamento Predial (Situações 01–10 CEMIG)"
           >
             <Ruler className="w-4 h-4" />
@@ -1184,7 +1528,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
         <button
           type="button"
           onClick={onQuickVoiceCapture ?? onOpenVoiceAssistant}
-          className="w-10 h-10 rounded-xl bg-purple-600 text-white shadow-xl border border-purple-400/50 flex items-center justify-center hover:scale-105 transition"
+          className="w-10 h-10 rounded-xl bg-purple-600 text-white border border-purple-400/50 flex items-center justify-center transition"
           title="Captura Rápida por Voz (Poste / Vão / Cerca)"
         >
           <Mic className="w-4 h-4" />
@@ -1193,9 +1537,9 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
         <button
           type="button"
           onClick={onToggleTrackRecording}
-          className={`h-10 px-2.5 rounded-xl shadow-xl border font-bold text-[11px] flex items-center gap-1 transition ${
+          className={`h-10 px-2.5 rounded-xl border font-bold text-[11px] flex items-center gap-1 transition ${
             isRecordingTrack
-              ? 'bg-rose-600 text-white border-rose-400 animate-pulse'
+              ? 'bg-rose-600 text-white border-rose-400'
               : 'bg-slate-900/95 text-slate-100 border-slate-700'
           }`}
           title="Gravar trajeto GNSS/RTK"
@@ -1222,7 +1566,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
               centerOnGps();
             }
           }}
-          className="w-10 h-10 rounded-xl bg-slate-900/95 text-sky-400 border border-slate-700 shadow-xl flex items-center justify-center"
+          className="w-10 h-10 rounded-xl bg-slate-900/95 text-sky-400 border border-slate-700 flex items-center justify-center"
           title="Centralizar no meu GPS atual"
         >
           <Crosshair className="w-4 h-4" />
@@ -1232,7 +1576,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
       {/* Bottom Primary Action Dock */}
       <div className="pointer-events-none absolute bottom-2 inset-x-2 z-[450] flex flex-col items-end gap-1.5">
         {captureMode === 'MANUAL_CROSSHAIR' && (
-          <div className="pointer-events-auto bg-slate-950/92 border border-amber-500/40 rounded-xl p-1 shadow-2xl flex items-center gap-1 max-w-full overflow-x-auto backdrop-blur">
+          <div className="pointer-events-auto bg-slate-950/95 border border-amber-500/40 rounded-xl p-1 flex items-center gap-1 max-w-full overflow-x-auto">
             {(
               [
                 ['POLE', MapPinPlus, 'Poste'],
@@ -1267,52 +1611,68 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
               Toque
             </button>
             {points.length > 0 && (
-              <>
-                <select
-                  value={refPointId}
-                  onChange={(e) => setRefPointId(e.target.value)}
-                  className="bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-1 text-[10px] text-sky-300 font-bold"
-                  title="Ponto de Referência para a Régua da Mira"
+              <div className="flex items-center gap-1 border-l border-slate-700 pl-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ids = ['LAST', ...points.map((p) => p.id)];
+                    const idx = ids.indexOf(refPointId);
+                    setRefPointId(ids[(idx + 1) % ids.length]);
+                  }}
+                  className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[10px] text-sky-300 font-bold whitespace-nowrap"
+                  title="Alternar Ponto de Referência para a Régua da Mira"
                 >
-                  <option value="LAST">
-                    Ref: Último ({referencePoint?.code ?? '-'})
-                  </option>
-                  {points.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      Ref: {p.code}
-                    </option>
-                  ))}
-                </select>
-                <div className="flex items-center gap-1 border-l border-slate-700 pl-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setRadiusLockActive((v) => !v)}
-                    className={`px-2 py-1 rounded-lg text-[10px] font-bold border whitespace-nowrap ${
-                      radiusLockActive
-                        ? 'bg-cyan-500 text-slate-950 border-cyan-300'
-                        : 'border-slate-700 text-cyan-300'
-                    }`}
-                    title="Desenha um círculo guia com a metragem exata ao redor do ponto de referência"
-                  >
-                    Travar Raio
-                  </button>
-                  <input
-                    type="number"
-                    min={1}
-                    max={500}
-                    value={lockedRadiusM}
-                    onChange={(e) => setLockedRadiusM(e.target.value)}
-                    className="w-12 bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-[10px] font-mono text-cyan-200"
-                    title="Raio em metros"
-                  />
-                  <span className="text-[10px] text-slate-400">m</span>
-                </div>
-              </>
+                  Ref: {referencePoint?.code ?? 'Último'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRadiusLockActive((v) => !v)}
+                  className={`px-2 py-1 rounded-lg text-[10px] font-bold border whitespace-nowrap ${
+                    radiusLockActive
+                      ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                      : 'border-slate-700 text-cyan-300'
+                  }`}
+                  title="Desenha um círculo guia com a metragem exata ao redor do ponto de referência"
+                >
+                  Travar Raio
+                </button>
+                <input
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={lockedRadiusM}
+                  onChange={(e) => setLockedRadiusM(e.target.value)}
+                  className="w-12 bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-[10px] font-mono text-cyan-200"
+                  title="Raio em metros"
+                />
+                <span className="text-[10px] text-slate-400">m</span>
+              </div>
             )}
           </div>
         )}
 
         <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              onCapturePointAt(
+                crosshairInfo.lat || telemetry.lat,
+                crosshairInfo.lng || telemetry.lng,
+                crosshairInfo.elev ?? telemetry.elevation,
+                {
+                  fixQuality: 'MANUAL_SATELITE',
+                  accuracyM: 0.05,
+                  elevationSource: 'MANUAL',
+                },
+              )
+            }
+            className="px-3 py-2.5 rounded-2xl bg-slate-900/95 text-sky-300 border border-sky-500/60 font-black text-xs flex items-center gap-1.5"
+            title="Coletar poste informando Coordenada Manual (UTM 23S / LatLon / Z)"
+          >
+            <Compass className="w-4 h-4" />
+            <span>Coord. Manual</span>
+          </button>
+
           {captureMode === 'MANUAL_CROSSHAIR' &&
             manualTarget === 'CLEARANCE' &&
             clearanceVertices.length > 0 && (
@@ -1322,7 +1682,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
                   onClick={() =>
                     setClearanceVertices((prev) => prev.slice(0, -1))
                   }
-                  className="px-2.5 py-2 rounded-xl bg-slate-900/95 text-slate-200 border border-slate-700 shadow-xl text-[11px] font-bold flex items-center gap-1"
+                  className="px-2.5 py-2 rounded-xl bg-slate-900/95 text-slate-200 border border-slate-700 text-[11px] font-bold flex items-center gap-1"
                 >
                   <Undo2 className="w-3.5 h-3.5" />
                   Desfazer
@@ -1330,7 +1690,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
                 <button
                   type="button"
                   onClick={sendClearanceVertices}
-                  className="px-2.5 py-2 rounded-xl bg-orange-500 text-slate-950 font-black text-[11px] shadow-xl border border-orange-300 flex items-center gap-1"
+                  className="px-2.5 py-2 rounded-xl bg-orange-500 text-slate-950 font-black text-[11px] border border-orange-300 flex items-center gap-1"
                 >
                   <Building2 className="w-3.5 h-3.5" />
                   Enviar ({clearanceVertices.length})
@@ -1342,7 +1702,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
             <button
               type="button"
               onClick={() => captureAt(crosshairInfo.lat, crosshairInfo.lng)}
-              className={`px-3.5 py-2.5 rounded-2xl font-black text-xs shadow-2xl border flex items-center gap-1.5 hover:scale-105 transition ${
+              className={`px-3.5 py-2.5 rounded-2xl font-black text-xs border flex items-center gap-1.5 transition ${
                 manualTarget === 'PRUNING'
                   ? 'bg-emerald-500 text-slate-950 border-emerald-300'
                   : manualTarget === 'CLEARANCE'
@@ -1363,7 +1723,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
               onClick={() =>
                 onCapturePointAt(telemetry.lat, telemetry.lng, telemetry.elevation)
               }
-              className="px-3.5 py-2.5 rounded-2xl bg-amber-500 text-slate-950 font-black text-xs shadow-2xl border border-amber-300 flex items-center gap-1.5 hover:scale-105 transition"
+              className="px-3.5 py-2.5 rounded-2xl bg-amber-500 text-slate-950 font-black text-xs border border-amber-300 flex items-center gap-1.5 transition"
             >
               <MapPinPlus className="w-4 h-4" />
               Coletar Ponto + Foto
@@ -1371,6 +1731,270 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
           )}
         </div>
       </div>
+
+      {/* Portal Modal: KML/KMZ Import Choice (Reference vs Editable) */}
+      {pendingKmlChoice &&
+        createPortal(
+          <div
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 99999,
+              pointerEvents: 'auto',
+              backgroundColor: 'rgba(15, 23, 42, 0.88)',
+            }}
+            className="flex items-center justify-center p-4"
+            onClick={() => setPendingKmlChoice(null)}
+          >
+            <div
+              className="w-full max-w-md bg-slate-900 border border-amber-500/60 rounded-2xl p-4 space-y-3 text-slate-100"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="font-black text-sm text-amber-400 flex items-center gap-1.5">
+                  <FileUp className="w-4 h-4" />
+                  Importar KML / KMZ ({pendingKmlChoice.fileName})
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setPendingKmlChoice(null)}
+                  className="text-slate-400 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-xs text-slate-300">
+                Detectados <b>{pendingKmlChoice.points.length}</b> marcadores (Point) e{' '}
+                <b>{pendingKmlChoice.lines.length + pendingKmlChoice.polygons.length}</b> linhas/polígonos. Escolha como importar:
+              </p>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const kml = pendingKmlChoice;
+                    setPendingKmlChoice(null);
+                    await onImportKmlOverlay?.(kml, 'REFERENCE');
+                    const b = computeKmlBounds(kml);
+                    if (b && mapRef.current) {
+                      mapRef.current.fitBounds(b, { padding: [40, 40] });
+                    }
+                  }}
+                  className="w-full p-3 rounded-xl border border-amber-500/60 bg-amber-500/15 hover:bg-amber-500/25 text-left"
+                >
+                  <div className="font-black text-xs text-amber-300">
+                    Modo 1: Camada de Referência (Fundo Offline)
+                  </div>
+                  <div className="text-[11px] text-slate-300 mt-0.5">
+                    Exibe o traçado KML no mapa com toggle rápido KML ON/OFF sem alterar seus pontos coletados.
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const kml = pendingKmlChoice;
+                    setPendingKmlChoice(null);
+                    await onImportKmlOverlay?.(kml, 'CONVERT');
+                    const b = computeKmlBounds(kml);
+                    if (b && mapRef.current) {
+                      mapRef.current.fitBounds(b, { padding: [40, 40] });
+                    }
+                  }}
+                  className="w-full p-3 rounded-xl border border-sky-500/60 bg-sky-500/15 hover:bg-sky-500/25 text-left"
+                >
+                  <div className="font-black text-xs text-sky-300">
+                    Modo 2: Converter em Entidades Editáveis
+                  </div>
+                  <div className="text-[11px] text-slate-300 mt-0.5">
+                    Converte vértices/marcadores em Postes e linhas em Vãos editáveis (mantendo a camada KML de referência).
+                  </div>
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {/* Portal Modal: Free Text Annotation */}
+      {pendingTextPopup &&
+        createPortal(
+          <div
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 99999,
+              pointerEvents: 'auto',
+              backgroundColor: 'rgba(15, 23, 42, 0.88)',
+            }}
+            className="flex items-center justify-center p-4"
+            onClick={() => setPendingTextPopup(null)}
+          >
+            <div
+              className="w-full max-w-md bg-slate-900 border border-emerald-500/60 rounded-2xl p-4 space-y-3 text-slate-100"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="font-black text-sm text-emerald-400 flex items-center gap-1.5">
+                  <Type className="w-4 h-4" />
+                  {pendingTextPopup.existing ? 'Editar Texto Livre' : 'Inserir Texto Livre'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setPendingTextPopup(null)}
+                  className="text-slate-400 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <input
+                type="text"
+                autoFocus
+                placeholder="Ex: RUA SÃO JOSÉ / FAIXA DE DOMÍNIO / PORTÃO..."
+                value={pendingTextPopup.text}
+                onChange={(e) =>
+                  setPendingTextPopup((prev) =>
+                    prev ? { ...prev, text: e.target.value } : prev,
+                  )
+                }
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
+              />
+
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <div>
+                  <div className="text-[10px] font-bold text-slate-400 uppercase mb-1">
+                    Cor do Texto
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {[
+                      ['#FFFFFF', 'Branco'],
+                      ['#FACC15', 'Amarelo'],
+                      ['#38BDF8', 'Ciano'],
+                      ['#EF4444', 'Vermelho'],
+                    ].map(([hex, lbl]) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() =>
+                          setPendingTextPopup((prev) =>
+                            prev ? { ...prev, colorHex: hex } : prev,
+                          )
+                        }
+                        className={`px-2 py-1 rounded border text-[10px] font-bold ${
+                          pendingTextPopup.colorHex === hex
+                            ? 'border-white scale-105'
+                            : 'border-slate-700 opacity-75'
+                        }`}
+                        style={{ color: hex, backgroundColor: '#0f172a' }}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-[10px] font-bold text-slate-400 uppercase mb-1">
+                    Tamanho
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {(['P', 'M', 'G'] as const).map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() =>
+                          setPendingTextPopup((prev) =>
+                            prev ? { ...prev, sizeTag: sz } : prev,
+                          )
+                        }
+                        className={`px-2.5 py-1 rounded border text-[10px] font-black ${
+                          pendingTextPopup.sizeTag === sz
+                            ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                            : 'bg-slate-950 border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        {sz}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-slate-800">
+                {pendingTextPopup.existing && onDeleteAnnotation ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const id = pendingTextPopup.existing!.id;
+                      setPendingTextPopup(null);
+                      await onDeleteAnnotation(id);
+                    }}
+                    className="px-3 py-2 rounded-xl bg-rose-600/20 border border-rose-500/60 text-rose-300 text-xs font-bold flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Excluir
+                  </button>
+                ) : (
+                  <div />
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPendingTextPopup(null)}
+                    className="px-3 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-bold"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const clean = pendingTextPopup.text.trim();
+                      if (!clean) return;
+                      const utm = latLngToUtm(
+                        pendingTextPopup.lat,
+                        pendingTextPopup.lng,
+                        utmZone,
+                      );
+                      if (pendingTextPopup.existing && onUpdateAnnotation) {
+                        await onUpdateAnnotation({
+                          ...pendingTextPopup.existing,
+                          text: clean,
+                          colorHex: pendingTextPopup.colorHex,
+                          sizeTag: pendingTextPopup.sizeTag,
+                          lat: pendingTextPopup.lat,
+                          lng: pendingTextPopup.lng,
+                          utmE: utm.easting,
+                          utmN: utm.northing,
+                        });
+                      } else if (onAddAnnotation) {
+                        const ann: CroquiAnnotation = {
+                          id: `txt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                          projectId,
+                          type: 'TEXT',
+                          lat: pendingTextPopup.lat,
+                          lng: pendingTextPopup.lng,
+                          utmE: utm.easting,
+                          utmN: utm.northing,
+                          colorHex: pendingTextPopup.colorHex,
+                          text: clean,
+                          sizeTag: pendingTextPopup.sizeTag,
+                          createdAt: new Date().toISOString(),
+                        };
+                        await onAddAnnotation(ann);
+                      }
+                      setPendingTextPopup(null);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-black text-xs"
+                  >
+                    Salvar Texto
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 });

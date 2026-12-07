@@ -10,7 +10,20 @@ export const CEMIG_BT_CABLE_PRESETS = [
   '3x35+54,6 mm² Al Mux',
   '3x120+70 mm² Al Mux',
   'Nu 2 AWG Al',
+  '2x10mm² XLPE/EPR (Subt./IP)',
+  '3x10mm² XLPE/EPR (Subt./IP)',
+  '4x16mm² XLPE/EPR (Subt./IP)',
+  '4x25mm² XLPE/EPR (Subt./IP)',
+  '4x35mm² XLPE/EPR (Subt./IP)',
   'Sem BT',
+] as const;
+
+export const CEMIG_SUBTERRANEAN_CABLES = [
+  '2x10mm² XLPE/EPR',
+  '3x10mm² XLPE/EPR',
+  '4x16mm² XLPE/EPR',
+  '4x25mm² XLPE/EPR',
+  '4x35mm² XLPE/EPR',
 ] as const;
 
 export const CEMIG_MT_CABLE_PRESETS = [
@@ -103,14 +116,31 @@ function formatSpanLengthM(lengthM: number): string {
 }
 
 export function formatSpanCroquiLabel(span: NetworkSpan): string {
+  const effectiveLen =
+    typeof span.manualLengthM === 'number' &&
+    Number.isFinite(span.manualLengthM) &&
+    span.manualLengthM > 0
+      ? span.manualLengthM
+      : span.lengthM;
+
+  const subtSuffix =
+    span.installationType === 'SUBTERRANEO'
+      ? ` SUBT. (${(
+          span.pavementCutType === 'PEDRA_BLOQUETE'
+            ? 'PEDRA/BLOQ.'
+            : span.pavementCutType || 'TERRA'
+        ).toUpperCase()})`
+      : '';
+
   if (span.labelMode === 'LENGTH_ONLY') {
-    return formatSpanLengthM(span.lengthM);
+    return `${formatSpanLengthM(effectiveLen)}${subtSuffix}`;
   }
   if (span.labelMode === 'VR') {
-    return `VR = ${formatSpanLengthM(span.lengthM)}`;
+    return `VR = ${formatSpanLengthM(effectiveLen)}${subtSuffix}`;
   }
   const { mt, bt } = resolveSpanCables(span);
-  const parts = [`${span.lengthM.toFixed(1)}m`];
+  const lenText = `${effectiveLen.toFixed(1)}m${subtSuffix}`;
+  const parts = [lenText];
   if (mt) parts.push(`MT: ${shortenCableForCroqui(mt)}`);
   if (bt) parts.push(`BT: ${shortenCableForCroqui(bt)}`);
   if (!mt && !bt) {

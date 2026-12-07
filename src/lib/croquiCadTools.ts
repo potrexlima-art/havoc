@@ -329,8 +329,22 @@ export function computeAutoOrganizedLabelOffsets(
   spans: NetworkSpan[],
   vectorDrawings: VectorDrawingStroke[],
   baseRadiusM = 6.5,
+  existingOffsets?: Record<string, import('../types/models').LabelOffsetEntry>,
 ): Record<string, LabelOffsetEntry> {
   const offsets: Record<string, LabelOffsetEntry> = {};
+  const lockedKeys = new Set<string>();
+  const lockedPointIds = new Set(
+    points.filter((p) => p.isManuallyPositioned).map((p) => p.id),
+  );
+  if (existingOffsets) {
+    for (const [key, entry] of Object.entries(existingOffsets)) {
+      const targetPtId = key.includes(':') ? key.split(':')[1] : '';
+      if (entry.isManuallyPositioned || lockedPointIds.has(targetPtId)) {
+        offsets[key] = entry;
+        lockedKeys.add(key);
+      }
+    }
+  }
   const placedBoxes: Array<{ e: number; n: number; r: number }> = [];
   const pointMap = new Map(points.map((p) => [p.id, p]));
 
@@ -373,6 +387,13 @@ export function computeAutoOrganizedLabelOffsets(
   ];
 
   for (const pt of points) {
+    if (lockedKeys.has(`pole:${pt.id}`)) {
+      const locked = offsets[`pole:${pt.id}`];
+      const lwx = locked?.worldOffsetX ?? locked?.dE ?? 0;
+      const lwy = locked?.worldOffsetY ?? locked?.dN ?? 0;
+      placedBoxes.push({ e: pt.easting + lwx, n: pt.northing + lwy, r: 4.5 });
+      continue;
+    }
     let bestScore = -Infinity;
     let bestOffset = { wx: baseRadiusM, wy: baseRadiusM };
 

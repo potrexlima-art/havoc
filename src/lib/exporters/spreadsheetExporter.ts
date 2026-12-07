@@ -1,4 +1,8 @@
 import * as XLSX from 'xlsx';
+import {
+  POLE_TYPE_LABELS,
+  computeVertexDeflections,
+} from '../deflectionAndSummary';
 import { formatFixQualityLabel } from '../manualCapture';
 import { resolveSpanCables } from '../spanCables';
 import { buildMaterialSummary, type ExportBundle } from './types';
@@ -9,49 +13,68 @@ function csvCell(value: unknown): string {
 }
 
 export function generateCsvString(bundle: ExportBundle): string {
+  const deflections = computeVertexDeflections(bundle.points, bundle.spans);
   const headers = [
-    'ID_Ponto',
-    'Situacao_CEMIG',
-    'Tipo_Poste',
-    'Altura_m',
-    'Esforco_daN',
-    'Estrutura_MT',
-    'Estrutura_BT',
-    'Trafo_kVA',
-    'Luminaria_IP',
-    'Zona_UTM',
-    'Este_E_m',
-    'Norte_N_m',
-    'Cota_Z_m',
-    'Fonte_Z',
+    'ID',
+    'Tipo',
+    'Altura_Esforco',
+    'Estrutura',
+    'Status',
+    'Coordenada_X_UTM_E',
+    'Coordenada_Y_UTM_N',
+    'Cota_Z',
     'Latitude',
     'Longitude',
-    'Precisao_m',
-    'Qualidade_Fix',
+    'Equipamentos',
+    'Iluminacao_Publica',
+    'Angulo_Deflexao',
     'Observacoes',
   ];
 
-  const rows = bundle.points.map((pt) => [
-    pt.code,
-    pt.status,
-    pt.poleType,
-    pt.poleHeightM ?? '',
-    pt.poleLoadDaN ?? '',
-    pt.structureMt ?? '',
-    pt.structureBt ?? '',
-    pt.transformerKva ?? '',
-    pt.luminaireType ?? '',
-    `${pt.utmZone}${pt.utmHemisphere}`,
-    pt.easting.toFixed(3),
-    pt.northing.toFixed(3),
-    pt.elevation.toFixed(2),
-    pt.elevationSource,
-    pt.lat.toFixed(7),
-    pt.lng.toFixed(7),
-    pt.accuracyM.toFixed(2),
-    pt.fixQuality,
-    pt.notes,
-  ]);
+  const rows = bundle.points.map((pt) => {
+    const defl = deflections.get(pt.id);
+    const equipList = [
+      pt.transformerKva ? `Trafo ${pt.transformerKva}kVA` : '',
+      pt.switchType ? `Chave ${pt.switchType}` : '',
+      pt.hasSurgeArrester ? 'Para-raios MT' : '',
+      pt.hasSurgeArresterBt ? 'Para-raios BT' : '',
+      ...(pt.specialEquipment ?? []),
+    ]
+      .filter(Boolean)
+      .join(', ');
+    const ipSummary = [
+      pt.luminaireType ?? '',
+      pt.ipSupportType ?? '',
+      pt.ipLuminaireQty && pt.ipLuminaireQty > 1 ? `${pt.ipLuminaireQty}x` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const obs = [
+      pt.inspectionTags && pt.inspectionTags.length > 0
+        ? `[${pt.inspectionTags.join(', ')}]`
+        : '',
+      pt.notes,
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    return [
+      pt.code,
+      POLE_TYPE_LABELS[pt.poleType] ?? pt.poleType,
+      `${pt.poleHeightM ?? '-'}/${pt.poleLoadDaN ?? '-'}`,
+      [pt.structureMt, pt.structureBt].filter(Boolean).join(' / ') || '-',
+      pt.status,
+      pt.easting.toFixed(3),
+      pt.northing.toFixed(3),
+      pt.elevation.toFixed(2),
+      pt.lat.toFixed(7),
+      pt.lng.toFixed(7),
+      equipList || '-',
+      ipSummary || '-',
+      defl ? `${defl.deflectionDeg.toFixed(1)}° (${defl.suggestedStructureMt})` : '-',
+      obs,
+    ];
+  });
 
   const lines = [headers, ...rows].map((row) => row.map(csvCell).join(';'));
   return '\uFEFF' + lines.join('\r\n');

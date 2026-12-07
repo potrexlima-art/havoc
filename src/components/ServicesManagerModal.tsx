@@ -12,7 +12,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { Project, SurveyorProfile } from '../types/models';
+import type { Project, ServiceModality, SurveyorProfile } from '../types/models';
 import {
   getAllProjectSummaries,
   type ProjectSummary,
@@ -33,6 +33,7 @@ interface ServicesManagerModalProps {
     concessionaire: string;
     utmZone: number;
     responsibleName: string;
+    serviceModality: ServiceModality;
   }) => Promise<void>;
   onUpdateServiceHeader: (
     project: Project,
@@ -43,6 +44,7 @@ interface ServicesManagerModalProps {
       concessionaire: string;
       utmZone: number;
       responsibleName: string;
+      serviceModality: ServiceModality;
     },
   ) => Promise<void>;
   onDuplicateService: (projectId: string) => Promise<void>;
@@ -82,6 +84,8 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
   const [responsibleName, setResponsibleName] = useState(
     defaultSurveyor?.fullName ?? '',
   );
+  const [serviceModality, setServiceModality] =
+    useState<ServiceModality>('DISTRIBUICAO_CEMIG');
 
   const reloadSummaries = async () => {
     const list = await getAllProjectSummaries();
@@ -104,6 +108,7 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
     setConcessionaire('CEMIG-D');
     setUtmZone(23);
     setResponsibleName(defaultSurveyor?.fullName ?? '');
+    setServiceModality('DISTRIBUICAO_CEMIG');
     setShowCreateForm(true);
   };
 
@@ -118,6 +123,7 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
     setResponsibleName(
       proj.surveyor?.fullName ?? proj.responsibleEngineer ?? '',
     );
+    setServiceModality(proj.serviceModality ?? 'DISTRIBUICAO_CEMIG');
   };
 
   const handleSubmitForm = async (e: React.FormEvent) => {
@@ -130,6 +136,7 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
       concessionaire: concessionaire.trim() || 'CEMIG-D',
       utmZone,
       responsibleName: responsibleName.trim(),
+      serviceModality,
     };
 
     if (editingProj) {
@@ -152,8 +159,14 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
 
   const modalNode = (
     <div
-      style={{ position: 'fixed', inset: 0, zIndex: 99999, pointerEvents: 'auto' }}
-      className="bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 99999,
+        pointerEvents: 'auto',
+        backgroundColor: 'rgba(15, 23, 42, 0.88)',
+      }}
+      className="flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
       <div
         className={`w-full sm:max-w-2xl max-h-[92vh] rounded-t-2xl sm:rounded-2xl border flex flex-col shadow-2xl ${cardBg}`}
@@ -303,17 +316,22 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                   <label className="text-[11px] font-semibold opacity-75">
                     Fuso UTM (SIRGAS 2000)
                   </label>
-                  <select
-                    value={utmZone}
-                    onChange={(e) => setUtmZone(Number(e.target.value))}
-                    className={`mt-1 w-full rounded-lg border px-2.5 py-2 ${inputBg}`}
-                  >
+                  <div className="mt-1 flex items-center gap-1">
                     {[21, 22, 23, 24, 25].map((z) => (
-                      <option key={z} value={z}>
-                        {z}S (SIRGAS 2000)
-                      </option>
+                      <button
+                        key={z}
+                        type="button"
+                        onClick={() => setUtmZone(z)}
+                        className={`flex-1 py-2 rounded-lg border text-[11px] font-black ${
+                          utmZone === z
+                            ? 'bg-amber-500 text-slate-950 border-amber-300'
+                            : 'bg-slate-950 border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        {z}S
+                      </button>
                     ))}
-                  </select>
+                  </div>
                 </div>
                 <div>
                   <label className="text-[11px] font-semibold opacity-75">
@@ -326,6 +344,45 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                     placeholder="Nome do responsável técnico"
                     className={`mt-1 w-full rounded-lg border px-2.5 py-2 ${inputBg}`}
                   />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="text-[11px] font-semibold opacity-75">
+                    Modalidade do Serviço / Rede
+                  </label>
+                  <div className="mt-1 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setServiceModality('DISTRIBUICAO_CEMIG')}
+                      className={`p-2 rounded-xl border text-left ${
+                        serviceModality === 'DISTRIBUICAO_CEMIG'
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-slate-700 bg-slate-950/70 text-slate-300'
+                      }`}
+                    >
+                      <div className="font-black text-xs">
+                        Rede de Distribuição (CEMIG)
+                      </div>
+                      <div className="text-[10px] opacity-80">
+                        Postes DT/CIRC, MT/BT, Trafo, Chaves, ND-3.1 / ND-5.1
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setServiceModality('ILUMINACAO_PUBLICA')}
+                      className={`p-2 rounded-xl border text-left ${
+                        serviceModality === 'ILUMINACAO_PUBLICA'
+                          ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                          : 'border-slate-700 bg-slate-950/70 text-slate-300'
+                      }`}
+                    >
+                      <div className="font-black text-xs">
+                        Iluminação Pública (Aço / Ornamental / QM)
+                      </div>
+                      <div className="text-[10px] opacity-80">
+                        Poste Aço 4m–12m, Ornamental, Suportes S1–S4, Subterrâneo
+                      </div>
+                    </button>
+                  </div>
                 </div>
               </div>
 

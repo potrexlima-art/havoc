@@ -108,6 +108,7 @@ export async function copyCapturedUriToMediaDir(
   pointId: string,
   lat: number,
   lng: number,
+  altitude?: number,
 ): Promise<CopiedNativeMediaResult> {
   const timestampMs = Date.now();
   const safePointId = pointId.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -155,9 +156,12 @@ export async function copyCapturedUriToMediaDir(
       id: photoId,
       fileName,
       relativePath,
+      uri: localFileUri,
+      displayUrl: previewSrc,
       timestamp: new Date(timestampMs).toISOString(),
       lat,
       lng,
+      altitude,
     },
     localFileUri,
     previewSrc,
@@ -165,26 +169,29 @@ export async function copyCapturedUriToMediaDir(
 }
 
 /**
- * Captura foto na câmera nativa do Android via `@capacitor/camera` com resolução controlada (`width: 1024`, `quality: 65`, `CameraResultType.Uri`),
- * copia imediatamente via `Filesystem.copy` para `Directory.Data/havoc_media/${serviceId}/` e retorna a referência enxuta para persistência.
+ * Captura foto na câmera nativa do Android via `@capacitor/camera` calibrado (`width: 1600`, `height: 1600`, `quality: 75`, `CameraResultType.Uri`),
+ * copia imediatamente via `Filesystem.copy` para `Directory.Data/havoc_media/${serviceId}/` sem carregar bytes em RAM.
  */
 export async function captureNativePhotoToMediaDir(
   serviceId: string,
   pointId: string,
   lat: number,
   lng: number,
+  altitude?: number,
 ): Promise<CopiedNativeMediaResult | null> {
   if (!Capacitor.isNativePlatform()) {
     return null;
   }
 
   const photo = await Camera.getPhoto({
-    quality: 65,
-    width: 1024,
+    quality: 75,
+    width: 1600,
+    height: 1600,
     allowEditing: false,
     resultType: CameraResultType.Uri,
     source: CameraSource.Camera,
     correctOrientation: true,
+    saveToGallery: false,
   });
 
   const sourceUri = photo.path || photo.webPath;
@@ -192,13 +199,12 @@ export async function captureNativePhotoToMediaDir(
     throw new Error('A câmera nativa não retornou o caminho da imagem capturada.');
   }
 
-  return copyCapturedUriToMediaDir(sourceUri, serviceId, pointId, lat, lng);
+  return copyCapturedUriToMediaDir(sourceUri, serviceId, pointId, lat, lng, altitude);
 }
 
 /**
  * Captura foto via @capacitor/camera usando estritamente CameraResultType.Uri
- * (quality: 65, width: 1024, correctOrientation: true).
- * Retorna URL segura via Capacitor.convertFileSrc(photo.path) ou null no Desktop.
+ * (quality: 75, width: 1600, height: 1600, correctOrientation: true, saveToGallery: false).
  */
 export async function captureNativeHighResPhoto(): Promise<string | null> {
   if (!Capacitor.isNativePlatform()) {
@@ -206,12 +212,14 @@ export async function captureNativeHighResPhoto(): Promise<string | null> {
   }
 
   const photo = await Camera.getPhoto({
-    quality: 65,
-    width: 1024,
+    quality: 75,
+    width: 1600,
+    height: 1600,
     allowEditing: false,
     resultType: CameraResultType.Uri,
     source: CameraSource.Camera,
     correctOrientation: true,
+    saveToGallery: false,
   });
 
   if (photo.path) {

@@ -105,6 +105,7 @@ function rotateOffset(dx: number, dy: number, deg: number): [number, number] {
 }
 
 function resolveSpanDxfLayer(span: NetworkSpan): string {
+  if (span.installationType === 'SUBTERRANEO') return 'REDE_SUBTERRANEA';
   if (span.spanStyle === 'MT_PROJ') return 'REDE_MT_PROJ';
   if (span.spanStyle === 'MT_EXIST') return 'REDE_MT_EXIST';
   if (span.spanStyle === 'BT_MUX') return 'REDE_BT_EXIST';
@@ -888,7 +889,18 @@ export function generateDxfString(bundle: ExportBundle): string {
     '2',
     'LAYER',
     '70',
-    '35',
+    '50',
+    dxfLayerDef('POSTES', 7), // Todos os postes e pontos
+    dxfLayerDef('POSTES_ACO_ORNAMENTAL', 4), // Postes Aço IP, Ornamentais, QM e CP
+    dxfLayerDef('VAOS_MT', 1), // Vãos MT
+    dxfLayerDef('VAOS_BT', 5), // Vãos BT
+    dxfLayerDef('REDE_SUBTERRANEA', 30), // Rede Subterrânea / Dutos
+    dxfLayerDef('EQUIPAMENTOS', 5), // Trafo / Chaves / Para-raios
+    dxfLayerDef('IP_BALOES', 2), // Balões IP
+    dxfLayerDef('PODAS', 3), // Podas e arborização
+    dxfLayerDef('EIXO_VIA', 7), // Eixo da via / Meio-fio
+    dxfLayerDef('TEXTOS', 7), // Textos gerais
+    dxfLayerDef('TEXTOS_LIVRES', 7), // Anotações de texto livre em UTM SIRGAS 2000
     dxfLayerDef('CEMIG_IMPLANTAR', 1), // Vermelho
     dxfLayerDef('CEMIG_EXISTENTE', 5), // Azul
     dxfLayerDef('CEMIG_RETIRAR', 3), // Verde
@@ -1053,6 +1065,30 @@ export function generateDxfString(bundle: ExportBundle): string {
       '66',
       '1',
     );
+
+    if (
+      pt.poleType === 'ACO' ||
+      pt.poleType === 'ORNAMENTAL' ||
+      pt.poleType === 'PADRAO_ENTRADA' ||
+      pt.poleType === 'CAIXA_PASSAGEM'
+    ) {
+      out.push(
+        '0',
+        'CIRCLE',
+        '8',
+        'POSTES_ACO_ORNAMENTAL',
+        '62',
+        '4',
+        '10',
+        e,
+        '20',
+        n,
+        '30',
+        z,
+        '40',
+        '1.2',
+      );
+    }
 
     const attrs: Array<[string, string, number]> = [
       ['ID', pt.code || `PT-${pt.sequenceNumber}`, 1.4],
@@ -1704,7 +1740,7 @@ export function generateDxfString(bundle: ExportBundle): string {
     const { mt, bt } = resolveSpanCables(sp);
     const fullCableSummary = formatSpanFullCableSummary(sp);
     const lenM = safeNum(
-      sp.lengthM,
+      sp.manualLengthM ?? sp.lengthM,
       Math.hypot(b.easting - a.easting, b.northing - a.northing),
     );
 
@@ -1762,7 +1798,7 @@ export function generateDxfString(bundle: ExportBundle): string {
     const spanDxfLabel =
       sp.labelMode === 'LENGTH_ONLY' || sp.labelMode === 'VR'
         ? formatSpanCroquiLabel({ ...sp, lengthM: lenM })
-        : `${lenM.toFixed(1)}m | ${fullCableSummary}`;
+        : `${lenM.toFixed(1)}m${sp.installationType === 'SUBTERRANEO' ? ' SUBT.' : ''} | ${fullCableSummary}`;
     out.push(
       '0',
       'TEXT',
@@ -2389,24 +2425,47 @@ export function generateDxfString(bundle: ExportBundle): string {
         cleanDxfText(ann.text),
       );
     } else if (ann.type === 'TEXT') {
-      const textHeight = Math.max(1.2, (ann.fontSize ?? 12) * 0.16);
+      const txtVal = ann.text ?? '';
+      if (!txtVal) continue;
+      const textHeight = Math.max(
+        1.2,
+        ann.sizeTag === 'G'
+          ? 2.2
+          : ann.sizeTag === 'P'
+            ? 1.2
+            : (ann.fontSize ?? 12) * 0.16,
+      );
+      let txtE = ann.utmE;
+      let txtN = ann.utmN;
+      const isFreeGeoText = typeof txtE === 'number' && typeof txtN === 'number';
+      if (typeof txtE !== 'number' || typeof txtN !== 'number') {
+        if (Math.abs(ann.lat) > 90 || Math.abs(ann.lng) > 180) {
+          txtE = ann.lat;
+          txtN = ann.lng;
+        } else {
+          const u = latLngToUtm(ann.lat, ann.lng, bundle.project.utmZone);
+          txtE = u.easting;
+          txtN = u.northing;
+        }
+      }
+      const dxfTxtLayer = isFreeGeoText ? 'TEXTOS_LIVRES' : 'TEXTOS_NOTAS';
       out.push(
         '0',
         'TEXT',
         '8',
-        'TEXTOS_NOTAS',
+        dxfTxtLayer,
         '62',
         '7',
         '10',
-        ann.lat.toFixed(3),
+        txtE.toFixed(3),
         '20',
-        ann.lng.toFixed(3),
+        txtN.toFixed(3),
         '30',
         '0.0',
         '40',
         textHeight.toFixed(2),
         '1',
-        cleanDxfText(ann.text),
+        cleanDxfText(txtVal),
       );
     }
   }

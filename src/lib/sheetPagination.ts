@@ -98,10 +98,10 @@ export function computeUsableSheetMm(
   const sheetW = orientation === 'LANDSCAPE' ? base.w : base.h;
   const sheetH = orientation === 'LANDSCAPE' ? base.h : base.w;
   const m = Math.max(4, marginMm);
-  const stampH = includeCemigStamp ? 30 : 0;
+  const stampH = includeCemigStamp ? 22 : 0;
   return {
-    usableW_mm: Math.max(40, sheetW - m * 2 - 8),
-    usableH_mm: Math.max(40, sheetH - m * 2 - 8 - stampH),
+    usableW_mm: Math.max(40, sheetW - m * 2),
+    usableH_mm: Math.max(40, sheetH - m * 2 - stampH),
   };
 }
 

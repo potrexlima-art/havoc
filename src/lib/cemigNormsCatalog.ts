@@ -1,4 +1,42 @@
-import type { ServiceDropSpec } from '../types/models';
+import type { IpSupportType, ServiceDropSpec } from '../types/models';
+
+export const INSPECTION_QUICK_TAGS = [
+  'Poste Abalroado / Danificado',
+  'Poda Necessária (Árvore na Rede)',
+  'Acesso Difícil (Caminhão Munck)',
+  'Aterramento Existente',
+  'Cruzeta Podre / Comprometida',
+  'Travessia de Rodovia / Ferrovia',
+] as const;
+
+export interface CrossingTypeSpec {
+  id: string;
+  label: string;
+  minHeightM: number;
+}
+
+export const CROSSING_TYPES: CrossingTypeSpec[] = [
+  { id: 'VIA_URBANA', label: 'Via Urbana / Rua', minHeightM: 5.5 },
+  { id: 'RODOVIA', label: 'Rodovia Federal / Estadual', minHeightM: 7.0 },
+  { id: 'FERROVIA', label: 'Ferrovia', minHeightM: 9.0 },
+  { id: 'ENTRADA_VEICULOS', label: 'Entrada de Veículos / Garagem', minHeightM: 4.5 },
+  { id: 'PEDESTRES', label: 'Passeio / Área de Pedestres', minHeightM: 3.5 },
+  { id: 'CURSO_DAGUA', label: 'Córrego / Rio / Vale', minHeightM: 6.0 },
+];
+
+export const IP_SUPPORT_OPTIONS: Array<{
+  value: IpSupportType;
+  label: string;
+  defaultQty: number;
+}> = [
+  { value: 'S1', label: 'Suporte S1 (1 Luminária)', defaultQty: 1 },
+  { value: 'S2', label: 'Suporte S2 (2 Luminárias)', defaultQty: 2 },
+  { value: 'S3', label: 'Suporte S3 (3 Luminárias)', defaultQty: 3 },
+  { value: 'S4', label: 'Suporte S4 (4 Luminárias)', defaultQty: 4 },
+  { value: 'CHICOTE_SIMPLES', label: 'Chicote Simples (1x)', defaultQty: 1 },
+  { value: 'CHICOTE_DUPLO', label: 'Chicote Duplo (2x)', defaultQty: 2 },
+  { value: 'CHICOTE_TRIPLO', label: 'Chicote Triplo (3x)', defaultQty: 3 },
+];
 
 export interface CemigStructureSpec {
   code: string;

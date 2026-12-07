@@ -60,6 +60,10 @@ export type CroquiSymbolKind =
   | 'MADEIRA'
   | 'DT_EXISTENTE'
   | 'CIRCULAR_EXISTENTE'
+  | 'ACO_IP'
+  | 'ORNAMENTAL_IP'
+  | 'PADRAO_QM'
+  | 'CAIXA_CP'
   | 'REMOVER_EXISTENTE'
   | 'POSTE_NOVO'
   | 'POSTE_DESLOCAR'
@@ -69,7 +73,11 @@ export function resolvePoleSymbolKind(
   status: PoleStatus,
   poleType: PoleType,
 ): CroquiSymbolKind {
+  if (poleType === 'PADRAO_ENTRADA') return 'PADRAO_QM';
+  if (poleType === 'CAIXA_PASSAGEM') return 'CAIXA_CP';
   if (status === 'RETIRAR') return 'REMOVER_EXISTENTE';
+  if (poleType === 'ACO') return 'ACO_IP';
+  if (poleType === 'ORNAMENTAL') return 'ORNAMENTAL_IP';
   if (status === 'IMPLANTAR') return 'POSTE_NOVO';
   if (status === 'DESLOCAR') return 'POSTE_DESLOCAR';
   if (poleType === 'MADEIRA') return 'MADEIRA';
@@ -86,6 +94,13 @@ export function resolvePoleSymbolColor(kind: CroquiSymbolKind): string {
     case 'REMOVER_EXISTENTE':
     case 'ARVORE':
       return CAD_COLORS.GREEN;
+    case 'ACO_IP':
+    case 'ORNAMENTAL_IP':
+      return '#06B6D4';
+    case 'PADRAO_QM':
+      return '#F59E0B';
+    case 'CAIXA_CP':
+      return '#A855F7';
     case 'MADEIRA':
     case 'DT_EXISTENTE':
     case 'CIRCULAR_EXISTENTE':
@@ -221,6 +236,45 @@ export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({ kind, scale = 1 }) =
           />
           <line x1={-11} y1={0} x2={11} y2={0} stroke={CAD_COLORS.ORANGE} strokeWidth={1.5} />
           <polyline points="7,-3.5 11.5,0 7,3.5" fill="none" stroke={CAD_COLORS.ORANGE} strokeWidth={1.5} />
+        </g>
+      );
+
+    case 'ACO_IP':
+      return (
+        <g transform={transform}>
+          <circle r={8} fill="rgba(6,182,212,0.18)" stroke="#06B6D4" strokeWidth={2} />
+          <line x1={-5.5} y1={0} x2={5.5} y2={0} stroke="#06B6D4" strokeWidth={1.6} />
+          <line x1={0} y1={-5.5} x2={0} y2={5.5} stroke="#06B6D4" strokeWidth={1.6} />
+        </g>
+      );
+
+    case 'ORNAMENTAL_IP':
+      return (
+        <g transform={transform}>
+          <polygon
+            points="0,-9 8,-4 8,4 0,9 -8,4 -8,-4"
+            fill="rgba(6,182,212,0.22)"
+            stroke="#06B6D4"
+            strokeWidth={1.8}
+          />
+          <circle r={3} fill="#FACC15" />
+        </g>
+      );
+
+    case 'PADRAO_QM':
+      return (
+        <g transform={transform}>
+          <rect x={-8} y={-8} width={16} height={16} fill="rgba(245,158,11,0.2)" stroke="#F59E0B" strokeWidth={1.8} />
+          <text x={0} y={3} textAnchor="middle" fontSize={7.5} fontWeight="900" fill="#F59E0B">QM</text>
+        </g>
+      );
+
+    case 'CAIXA_CP':
+      return (
+        <g transform={transform}>
+          <rect x={-8} y={-6} width={16} height={12} fill="rgba(168,85,247,0.2)" stroke="#A855F7" strokeWidth={1.8} />
+          <line x1={-8} y1={-6} x2={8} y2={6} stroke="#A855F7" strokeWidth={1.2} />
+          <line x1={8} y1={-6} x2={-8} y2={6} stroke="#A855F7" strokeWidth={1.2} />
         </g>
       );
 

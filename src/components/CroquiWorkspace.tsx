@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
   Building2,
   Camera,
+  ClipboardList,
   Columns,
   Compass,
   Copy,
@@ -53,6 +56,7 @@ import {
   type ManualSketchRecord,
   type NetworkSpan,
   type NetworkType,
+  type PavementCutType,
   type PlacedCemigBlock,
   type PoleStatus,
   type Project,
@@ -166,11 +170,19 @@ import {
 import {
   CEMIG_BT_CABLE_PRESETS,
   CEMIG_MT_CABLE_PRESETS,
+  CEMIG_SUBTERRANEAN_CABLES,
   buildCombinedCableType,
   computeDeduplicatedSpanLabelModes,
   formatSpanCroquiLabel,
   resolveSpanCables,
 } from '../lib/spanCables';
+import { CROSSING_TYPES } from '../lib/cemigNormsCatalog';
+import {
+  buildQuantitativeSummary,
+  PAVEMENT_CUT_LABELS,
+  POLE_TYPE_LABELS,
+} from '../lib/deflectionAndSummary';
+import { HybridComboInput } from './HybridComboInput';
 import {
   computePoleLabelLayouts,
   computePruningLabelLayouts,
@@ -566,6 +578,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   const [a4Orientation, setA4Orientation] = useState<'LANDSCAPE' | 'PORTRAIT'>('LANDSCAPE');
   const [a4MarginMm, setA4MarginMm] = useState<number>(10);
   const [a4IncludeStamp, setA4IncludeStamp] = useState<boolean>(true);
+  const [includeKmlInPdf, setIncludeKmlInPdf] = useState<boolean>(true);
+  const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
+  const [showQuantitativeModal, setShowQuantitativeModal] = useState<boolean>(false);
   const [a4Busy, setA4Busy] = useState(false);
   const [editingSpan, setEditingSpan] = useState<NetworkSpan | null>(null);
   const [editSpanStatus, setEditSpanStatus] = useState<PoleStatus>('EXISTENTE');
@@ -574,6 +589,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   const [editSpanLabelMode, setEditSpanLabelMode] = useState<SpanLabelMode>('FULL');
   const [editSpanMt, setEditSpanMt] = useState('');
   const [editSpanBt, setEditSpanBt] = useState('');
+  const [editSpanManualLen, setEditSpanManualLen] = useState('');
+  const [editSpanInstallType, setEditSpanInstallType] =
+    useState<'AEREO' | 'SUBTERRANEO'>('AEREO');
+  const [editSpanPavementCut, setEditSpanPavementCut] = useState<PavementCutType | ''>(
+    '',
+  );
+  const [editSpanCrossing, setEditSpanCrossing] = useState('');
+  const [editSpanLowestHeight, setEditSpanLowestHeight] = useState('');
+  const [editSpanVegInterference, setEditSpanVegInterference] = useState(false);
   const [firstPoint, setFirstPoint] = useState<SurveyPoint | null>(null);
   const [textInput, setTextInput] = useState('');
   const [showGrid, setShowGrid] = useState(
@@ -1171,11 +1195,25 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     setEditSpanLabelMode(sp.labelMode ?? 'FULL');
     setEditSpanMt(resolved.mt || (sp.networkType === 'BT' ? 'Sem MT' : CEMIG_MT_CABLE_PRESETS[0]));
     setEditSpanBt(resolved.bt || (sp.networkType === 'MT' ? 'Sem BT' : CEMIG_BT_CABLE_PRESETS[0]));
+    setEditSpanManualLen(
+      sp.manualLengthM !== undefined && sp.manualLengthM > 0
+        ? String(sp.manualLengthM)
+        : '',
+    );
+    setEditSpanInstallType(sp.installationType ?? 'AEREO');
+    setEditSpanPavementCut(sp.pavementCutType ?? '');
+    setEditSpanCrossing(sp.crossingType ?? '');
+    setEditSpanLowestHeight(
+      sp.lowestCableHeightM !== undefined ? String(sp.lowestCableHeightM) : '',
+    );
+    setEditSpanVegInterference(Boolean(sp.vegetationInterference));
   };
 
   const handleSaveSpanEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingSpan) return;
+    const parsedManual = Number(editSpanManualLen);
+    const parsedLowest = Number(editSpanLowestHeight);
     const updated: NetworkSpan = {
       ...editingSpan,
       status: editSpanStatus,
@@ -1185,6 +1223,21 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       cableMt: editSpanNet === 'BT' || editSpanNet === 'IP' ? 'Sem MT' : editSpanMt.trim(),
       cableBt: editSpanNet === 'MT' ? 'Sem BT' : editSpanBt.trim(),
       cableType: buildCombinedCableType(editSpanNet, editSpanMt, editSpanBt),
+      manualLengthM:
+        editSpanManualLen.trim() && Number.isFinite(parsedManual) && parsedManual > 0
+          ? Number(parsedManual.toFixed(2))
+          : undefined,
+      installationType: editSpanInstallType,
+      pavementCutType:
+        editSpanInstallType === 'SUBTERRANEO' && editSpanPavementCut
+          ? editSpanPavementCut
+          : undefined,
+      crossingType: editSpanCrossing.trim() || undefined,
+      lowestCableHeightM:
+        editSpanLowestHeight.trim() && Number.isFinite(parsedLowest) && parsedLowest > 0
+          ? Number(parsedLowest.toFixed(2))
+          : undefined,
+      vegetationInterference: editSpanVegInterference ? 'PODA_LEVE' : undefined,
     };
     await onUpdateSpan(updated);
     setEditingSpan(null);
@@ -1544,6 +1597,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       points,
       spans,
       vectorDrawings,
+      6.5,
+      prevOffsets,
     );
     historyRef.current.push({
       type: 'UPDATE_LABELS',
@@ -1775,7 +1830,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   const handleExportDedicatedA4 = async (format: 'PDF' | 'PNG' | 'DXF') => {
     if (!svgRef.current) return;
     setA4Busy(true);
+    setIsExportingPdf(true);
     setExportProgressText('');
+    await waitFrames();
     try {
       if (format === 'DXF') {
         const dxfText = generateDxfString({
@@ -1997,6 +2054,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       );
     } finally {
       setExportProgressText('');
+      setIsExportingPdf(false);
       setA4Busy(false);
     }
   };
@@ -2580,6 +2638,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               worldOffsetY: finalOffset.worldOffsetY,
               dE: finalOffset.worldOffsetX,
               dN: finalOffset.worldOffsetY,
+              isManuallyPositioned: true,
             },
           },
         });
@@ -3079,6 +3138,16 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               Resetar Rótulos
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setShowQuantitativeModal(true)}
+            className="px-2 py-1.5 rounded-lg text-[11px] font-bold border border-cyan-500/40 text-cyan-300 flex items-center gap-1 shrink-0"
+            title="Abrir Resumo Quantitativo Completo do Serviço (Postes, Vãos Aéreos/Subterrâneos, IP)"
+          >
+            <ClipboardList className="w-3.5 h-3.5" />
+            Quantitativo
+          </button>
 
           <button
             type="button"
@@ -4445,7 +4514,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
             onTouchMove={handleTouchMove}
             onTouchEnd={handleTouchEnd}
             onWheel={handleWheel}
-            className={`havoc-croqui-canvas w-full h-full max-w-[1160px] rounded-xl border border-slate-700 ${isInteracting ? '' : 'shadow-2xl'} select-none touch-none ${
+            className={`havoc-gpu-layer havoc-croqui-canvas w-full h-full max-w-[1160px] rounded-xl border border-slate-700 select-none touch-none ${
               tool === 'SELECT' ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'
             }`}
             style={{ background: boardBg }}
@@ -4597,6 +4666,64 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     >
                       {road.name.toUpperCase().slice(0, 32)}
                     </text>
+                  );
+                })}
+              </g>
+            )}
+
+            {/* Georeferenced KML / KMZ Reference Layer (if visible and included) */}
+            {project.kmlOverlay?.visible && (!isExportingPdf || includeKmlInPdf) && (
+              <g data-havoc-kml-layer="true" opacity={0.82}>
+                {project.kmlOverlay.polygons.map((pl, pIdx) => {
+                  const ptsStr = pl.coords
+                    .map(([lat, lng]) => {
+                      const u = latLngToUtm(lat, lng, project.utmZone);
+                      const s = proj.toSvg(u.easting, u.northing);
+                      return `${s.x.toFixed(1)},${s.y.toFixed(1)}`;
+                    })
+                    .join(' ');
+                  if (!ptsStr) return null;
+                  return (
+                    <polygon
+                      key={`kml-pl-${pIdx}`}
+                      points={ptsStr}
+                      fill="rgba(245, 158, 11, 0.14)"
+                      stroke="#F59E0B"
+                      strokeWidth={1.6}
+                      strokeDasharray="6 3"
+                    />
+                  );
+                })}
+                {project.kmlOverlay.lines.map((ln, lIdx) => {
+                  const ptsStr = ln.coords
+                    .map(([lat, lng]) => {
+                      const u = latLngToUtm(lat, lng, project.utmZone);
+                      const s = proj.toSvg(u.easting, u.northing);
+                      return `${s.x.toFixed(1)},${s.y.toFixed(1)}`;
+                    })
+                    .join(' ');
+                  if (!ptsStr) return null;
+                  return (
+                    <polyline
+                      key={`kml-ln-${lIdx}`}
+                      points={ptsStr}
+                      fill="none"
+                      stroke="#F59E0B"
+                      strokeWidth={1.8}
+                      strokeDasharray="7 3"
+                    />
+                  );
+                })}
+                {project.kmlOverlay.points.map((kp, idx) => {
+                  const u = latLngToUtm(kp.lat, kp.lng, project.utmZone);
+                  const s = proj.toSvg(u.easting, u.northing);
+                  return (
+                    <g key={`kml-p-${idx}`} transform={`translate(${s.x},${s.y})`}>
+                      <polygon points="0,-5 4.5,0 0,5 -4.5,0" fill="#F59E0B" stroke="#0F172A" strokeWidth={0.9} />
+                      <text x={6} y={3} fontSize={7.5} fontWeight="700" fill="#FBBF24">
+                        {kp.name}
+                      </text>
+                    </g>
                   );
                 })}
               </g>
@@ -5032,8 +5159,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     strokeWidth={14}
                   />
                   {(() => {
-                    const dashPattern =
-                      sp.spanStyle === 'MT_PROJ'
+                    const isSubterranean = sp.installationType === 'SUBTERRANEO';
+                    const dashPattern = isSubterranean
+                      ? '9 4 3 4'
+                      : sp.spanStyle === 'MT_PROJ'
                         ? '10 4 2 4'
                         : sp.spanStyle === 'MT_RETIRAR' || sp.status === 'RETIRAR'
                           ? '7 5'
@@ -5048,6 +5177,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                         : sp.spanStyle === 'ESTAI'
                           ? 2.2
                           : 3.5;
+                    const strokeColor = isSubterranean ? '#F59E0B' : color;
                     const showRemoveX =
                       sp.spanStyle === 'MT_RETIRAR' || sp.status === 'RETIRAR';
                     const segLenPx = Math.hypot(p2.x - p1.x, p2.y - p1.y);
@@ -5065,7 +5195,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                           y1={p1.y}
                           x2={p2.x}
                           y2={p2.y}
-                          stroke={color}
+                          stroke={strokeColor}
                           strokeWidth={strokeW}
                           strokeDasharray={dashPattern}
                         />
@@ -7088,211 +7218,441 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         )}
       </div>
 
-      {/* Quick Span Cable Editor Panel (MT / BT) */}
-      {editingSpan && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-2 sm:p-4">
-          <form
-            onSubmit={handleSaveSpanEdit}
-            className={`w-full max-w-md rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${
-              sunlightMode
-                ? 'bg-white border-slate-300 text-slate-900'
-                : 'bg-slate-900 border-slate-700 text-slate-100'
-            }`}
+      {/* Quick Span Cable Editor Panel (MT / BT / Subterrâneo / Travessia) */}
+      {editingSpan &&
+        createPortal(
+          <div
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 99999,
+              pointerEvents: 'auto',
+              backgroundColor: 'rgba(15, 23, 42, 0.88)',
+            }}
+            className="flex items-end sm:items-center justify-center p-2 sm:p-4"
           >
-            <div className="flex items-center justify-between border-b border-slate-700/60 pb-2">
-              <div>
-                <h3 className="font-black text-sm text-amber-400">
-                  Editar Trecho / Vão:{' '}
-                  {pointMap.get(editingSpan.fromPointId)?.code} →{' '}
-                  {pointMap.get(editingSpan.toPointId)?.code}
-                </h3>
-                <p className="text-[11px] opacity-75">
-                  Extensão do vão: {editingSpan.lengthM.toFixed(2)} m
-                </p>
+            <form
+              onSubmit={handleSaveSpanEdit}
+              className={`w-full max-w-lg max-h-[92vh] overflow-y-auto havoc-scroll rounded-2xl border p-4 space-y-3 text-xs ${
+                sunlightMode
+                  ? 'bg-white border-slate-300 text-slate-900'
+                  : 'bg-slate-900 border-slate-700 text-slate-100'
+              }`}
+            >
+              <div className="flex items-center justify-between border-b border-slate-700/60 pb-2">
+                <div>
+                  <h3 className="font-black text-sm text-amber-400">
+                    Editar Trecho / Vão:{' '}
+                    {pointMap.get(editingSpan.fromPointId)?.code} →{' '}
+                    {pointMap.get(editingSpan.toPointId)?.code}
+                  </h3>
+                  <p className="text-[11px] opacity-75">
+                    Cálculo UTM: {editingSpan.lengthM.toFixed(2)} m
+                    {editingSpan.manualLengthM
+                      ? ` • Campo: ${editingSpan.manualLengthM.toFixed(2)} m`
+                      : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingSpan(null)}
+                  className="px-2 py-1 rounded-lg border border-slate-700 text-xs"
+                >
+                  Fechar
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setEditingSpan(null)}
-                className="px-2 py-1 rounded-lg border border-slate-700 text-xs"
-              >
-                Fechar
-              </button>
-            </div>
 
-            <div>
-              <label className="text-[11px] font-bold opacity-75">
-                Padrão Rápido de Rede / Traçado CEMIG
-              </label>
-              <div className="mt-1 grid grid-cols-3 gap-1">
-                {(Object.keys(SPAN_PRESETS) as SpanTracePreset[]).map((presetKey) => (
+              {/* Distância Medida em Campo + Usar Auto */}
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-bold text-amber-300">
+                    Distância Medida em Campo / Trena (m)
+                  </label>
                   <button
-                    key={presetKey}
                     type="button"
-                    onClick={() => applyEditSpanPreset(presetKey)}
-                    className={`px-2 py-1 rounded-lg border text-[10px] font-bold ${
-                      editSpanStyle === presetKey
-                        ? 'bg-amber-500 text-slate-950 border-amber-400'
-                        : 'border-slate-700 bg-slate-950/60 opacity-85'
-                    }`}
+                    onClick={() => setEditSpanManualLen('')}
+                    className="px-2 py-0.5 rounded bg-slate-800 border border-slate-600 text-[10px] font-bold text-sky-300"
                   >
-                    {SPAN_PRESETS[presetKey].label}
+                    Usar Auto ({editingSpan.lengthM.toFixed(1)}m)
                   </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <label className="text-[11px] font-bold opacity-75">
-                Exibição do Rótulo do Vão
-              </label>
-              <div className="mt-1 grid grid-cols-3 gap-1">
-                {(
-                  [
-                    ['FULL', 'Metragem + Cabo'],
-                    ['LENGTH_ONLY', 'Somente Metragem (30m)'],
-                    ['VR', 'VR = XXm'],
-                  ] as const
-                ).map(([mode, lbl]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => setEditSpanLabelMode(mode)}
-                    className={`px-2 py-1 rounded-lg border text-[10px] font-bold ${
-                      editSpanLabelMode === mode
-                        ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                        : 'border-slate-700 bg-slate-950/60 opacity-85'
-                    }`}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="text-[11px] font-bold opacity-75">Situação CEMIG</label>
-                <select
-                  value={editSpanStatus}
-                  onChange={(e) => setEditSpanStatus(e.target.value as PoleStatus)}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-2"
-                >
-                  <option value="IMPLANTAR">Implantar (Vermelho)</option>
-                  <option value="EXISTENTE">Existente (Azul)</option>
-                  <option value="RETIRAR">Retirar (Verde)</option>
-                </select>
-              </div>
-              <div>
-                <label className="text-[11px] font-bold opacity-75">Categoria da Rede</label>
-                <select
-                  value={editSpanNet}
-                  onChange={(e) => setEditSpanNet(e.target.value as NetworkType)}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-2"
-                >
-                  <option value="BT">Somente BT</option>
-                  <option value="MT">Somente MT</option>
-                  <option value="MT_BT">MT + BT (Compartilhado)</option>
-                  <option value="IP">IP Exclusiva</option>
-                </select>
-              </div>
-            </div>
-
-            {editSpanNet !== 'BT' && editSpanNet !== 'IP' && (
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold text-amber-400">
-                  Cabo MT (Média Tensão)
-                </label>
-                <select
-                  value={
-                    CEMIG_MT_CABLE_PRESETS.includes(
-                      editSpanMt as (typeof CEMIG_MT_CABLE_PRESETS)[number],
-                    )
-                      ? editSpanMt
-                      : '__CUSTOM__'
-                  }
-                  onChange={(e) => {
-                    if (e.target.value !== '__CUSTOM__') setEditSpanMt(e.target.value);
-                  }}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1.5"
-                >
-                  {CEMIG_MT_CABLE_PRESETS.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                  <option value="__CUSTOM__">Personalizado (digitar abaixo)</option>
-                </select>
+                </div>
                 <input
-                  type="text"
+                  type="number"
+                  step="0.01"
+                  value={editSpanManualLen}
+                  onChange={(e) => setEditSpanManualLen(e.target.value)}
+                  placeholder={`Automático UTM (${editingSpan.lengthM.toFixed(2)} m)`}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950/80 px-2.5 py-1.5 font-mono"
+                />
+              </div>
+
+              {/* Tipo de Instalação (Aéreo / Subterrâneo) + Corte de Pavimento */}
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold opacity-75">
+                  Tipo de Instalação do Vão
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      ['AEREO', 'Rede Aérea'],
+                      ['SUBTERRANEO', 'Rede Subterrânea'],
+                    ] as const
+                  ).map(([inst, lbl]) => (
+                    <button
+                      key={inst}
+                      type="button"
+                      onClick={() => setEditSpanInstallType(inst)}
+                      className={`py-1.5 rounded-lg border text-[11px] font-black ${
+                        editSpanInstallType === inst
+                          ? inst === 'SUBTERRANEO'
+                            ? 'bg-amber-500 text-slate-950 border-amber-300'
+                            : 'bg-sky-500 text-slate-950 border-sky-300'
+                          : 'border-slate-700 bg-slate-950/60'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+                {editSpanInstallType === 'SUBTERRANEO' && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 pt-1">
+                    {(Object.keys(PAVEMENT_CUT_LABELS) as PavementCutType[]).map(
+                      (cut) => (
+                        <button
+                          key={cut}
+                          type="button"
+                          onClick={() => setEditSpanPavementCut(cut)}
+                          className={`px-1.5 py-1 rounded border text-[10px] font-bold ${
+                            editSpanPavementCut === cut
+                              ? 'bg-orange-500 text-slate-950 border-orange-300'
+                              : 'border-slate-700 bg-slate-950/70'
+                          }`}
+                        >
+                          {PAVEMENT_CUT_LABELS[cut]}
+                        </button>
+                      ),
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold opacity-75">
+                  Padrão Rápido de Rede / Traçado CEMIG
+                </label>
+                <div className="mt-1 grid grid-cols-3 gap-1">
+                  {(Object.keys(SPAN_PRESETS) as SpanTracePreset[]).map((presetKey) => (
+                    <button
+                      key={presetKey}
+                      type="button"
+                      onClick={() => applyEditSpanPreset(presetKey)}
+                      className={`px-2 py-1 rounded-lg border text-[10px] font-bold ${
+                        editSpanStyle === presetKey
+                          ? 'bg-amber-500 text-slate-950 border-amber-400'
+                          : 'border-slate-700 bg-slate-950/60 opacity-85'
+                      }`}
+                    >
+                      {SPAN_PRESETS[presetKey].label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold opacity-75">
+                  Exibição do Rótulo do Vão
+                </label>
+                <div className="mt-1 grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      ['FULL', 'Metragem + Cabo'],
+                      ['LENGTH_ONLY', 'Somente Metragem (30m)'],
+                      ['VR', 'VR = XXm'],
+                    ] as const
+                  ).map(([mode, lbl]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setEditSpanLabelMode(mode)}
+                      className={`px-2 py-1 rounded-lg border text-[10px] font-bold ${
+                        editSpanLabelMode === mode
+                          ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                          : 'border-slate-700 bg-slate-950/60 opacity-85'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[11px] font-bold opacity-75">Situação CEMIG</label>
+                  <div className="mt-1 grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        ['IMPLANTAR', 'Impl.'],
+                        ['EXISTENTE', 'Exist.'],
+                        ['RETIRAR', 'Ret.'],
+                      ] as const
+                    ).map(([st, lbl]) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setEditSpanStatus(st)}
+                        className={`py-1.5 rounded-lg border text-[10px] font-bold ${
+                          editSpanStatus === st
+                            ? 'bg-amber-500 text-slate-950 border-amber-300'
+                            : 'border-slate-700 bg-slate-950/60'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold opacity-75">Categoria da Rede</label>
+                  <div className="mt-1 grid grid-cols-4 gap-1">
+                    {(['BT', 'MT', 'MT_BT', 'IP'] as const).map((nt) => (
+                      <button
+                        key={nt}
+                        type="button"
+                        onClick={() => setEditSpanNet(nt)}
+                        className={`py-1.5 rounded-lg border text-[10px] font-bold ${
+                          editSpanNet === nt
+                            ? 'bg-sky-500 text-slate-950 border-sky-300'
+                            : 'border-slate-700 bg-slate-950/60'
+                        }`}
+                      >
+                        {nt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {editSpanNet !== 'BT' && editSpanNet !== 'IP' && (
+                <HybridComboInput
+                  label="Cabo MT (Média Tensão)"
                   value={editSpanMt}
-                  onChange={(e) => setEditSpanMt(e.target.value)}
-                  placeholder="Digite manualmente o cabo MT..."
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1.5 font-mono"
+                  onChange={setEditSpanMt}
+                  options={[...CEMIG_MT_CABLE_PRESETS]}
+                  placeholder="Digite ou escolha cabo MT..."
                 />
-              </div>
-            )}
+              )}
 
-            {editSpanNet !== 'MT' && (
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold text-sky-400">
-                  Cabo BT (Baixa Tensão)
-                </label>
-                <select
-                  value={
-                    CEMIG_BT_CABLE_PRESETS.includes(
-                      editSpanBt as (typeof CEMIG_BT_CABLE_PRESETS)[number],
-                    )
-                      ? editSpanBt
-                      : '__CUSTOM__'
+              {editSpanNet !== 'MT' && (
+                <HybridComboInput
+                  label={
+                    editSpanInstallType === 'SUBTERRANEO'
+                      ? 'Cabo Subterrâneo (XLPE / EPR)'
+                      : 'Cabo BT (Baixa Tensão)'
                   }
-                  onChange={(e) => {
-                    if (e.target.value !== '__CUSTOM__') setEditSpanBt(e.target.value);
-                  }}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1.5"
-                >
-                  {CEMIG_BT_CABLE_PRESETS.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                  <option value="__CUSTOM__">Personalizado (digitar abaixo)</option>
-                </select>
-                <input
-                  type="text"
                   value={editSpanBt}
-                  onChange={(e) => setEditSpanBt(e.target.value)}
-                  placeholder="Digite manualmente o cabo BT..."
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1.5 font-mono"
+                  onChange={setEditSpanBt}
+                  options={
+                    editSpanInstallType === 'SUBTERRANEO'
+                      ? [...CEMIG_SUBTERRANEAN_CABLES]
+                      : [...CEMIG_BT_CABLE_PRESETS]
+                  }
+                  placeholder="Digite ou escolha cabo..."
                 />
-              </div>
-            )}
+              )}
 
-            <div className="flex items-center justify-between pt-2 border-t border-slate-700/60">
-              <button
-                type="button"
-                onClick={async () => {
-                  await onDeleteSpan(editingSpan.id);
-                  setEditingSpan(null);
-                }}
-                className="px-3 py-2 rounded-xl border border-red-500/40 text-red-400 font-bold flex items-center gap-1"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Excluir Vão
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-black"
-              >
-                Salvar Trecho
-              </button>
+              {/* Travessia e Interferência Vegetal */}
+              <div className="rounded-xl border border-slate-700/80 bg-slate-950/40 p-2.5 space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <HybridComboInput
+                    label="Travessia / Cruzamento"
+                    value={editSpanCrossing}
+                    onChange={setEditSpanCrossing}
+                    options={CROSSING_TYPES.map((c) => ({
+                      value: c.id,
+                      label: `${c.label} (Mín: ${c.minHeightM.toFixed(1)}m)`,
+                    }))}
+                    placeholder="Selecione se houver travessia..."
+                  />
+                  <div>
+                    <label className="text-[10px] font-bold uppercase text-slate-400">
+                      Altura Cabo Mais Baixo (m)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={editSpanLowestHeight}
+                      onChange={(e) => setEditSpanLowestHeight(e.target.value)}
+                      placeholder="Ex: 5.8"
+                      className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs"
+                    />
+                  </div>
+                </div>
+                {(() => {
+                  const foundCross = CROSSING_TYPES.find(
+                    (c) => c.id === editSpanCrossing,
+                  );
+                  const lowH = Number(editSpanLowestHeight);
+                  if (
+                    foundCross &&
+                    editSpanLowestHeight.trim() &&
+                    Number.isFinite(lowH) &&
+                    lowH < foundCross.minHeightM
+                  ) {
+                    return (
+                      <div className="rounded-lg border border-rose-500/70 bg-rose-500/20 px-2.5 py-1.5 text-[11px] font-bold text-rose-200 flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                        Alerta CEMIG: Altura informada ({lowH.toFixed(2)}m) abaixo da mínima exigida ({foundCross.minHeightM.toFixed(2)}m) para {foundCross.label}!
+                      </div>
+                    );
+                  }
+                  return null;
+                })()}
+                <label className="flex items-center gap-2 cursor-pointer text-[11px] font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={editSpanVegInterference}
+                    onChange={(e) => setEditSpanVegInterference(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  Interferência de Vegetação / Poda Necessária no vão
+                </label>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-slate-700/60">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onDeleteSpan(editingSpan.id);
+                    setEditingSpan(null);
+                  }}
+                  className="px-3 py-2 rounded-xl border border-red-500/40 text-red-400 font-bold flex items-center gap-1"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Excluir Vão
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-black"
+                >
+                  Salvar Trecho
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body,
+        )}
+
+      {/* Quantitative Summary Modal */}
+      {showQuantitativeModal &&
+        createPortal(
+          <div
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 99999,
+              pointerEvents: 'auto',
+              backgroundColor: 'rgba(15, 23, 42, 0.88)',
+            }}
+            className="flex items-center justify-center p-4"
+            onClick={() => setShowQuantitativeModal(false)}
+          >
+            <div
+              className="w-full max-w-lg max-h-[88vh] overflow-y-auto havoc-scroll bg-slate-900 border border-cyan-500/50 rounded-2xl p-4 space-y-3 text-xs text-slate-100"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-slate-700 pb-2">
+                <h3 className="font-black text-sm text-cyan-300 flex items-center gap-1.5">
+                  <ClipboardList className="w-4 h-4" />
+                  Resumo Quantitativo do Serviço
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowQuantitativeModal(false)}
+                  className="px-2 py-1 rounded border border-slate-700"
+                >
+                  Fechar
+                </button>
+              </div>
+              {(() => {
+                const q = buildQuantitativeSummary({
+                  project,
+                  points,
+                  spans,
+                  fences,
+                  annotations,
+                  prunings,
+                  serviceDrops: [],
+                  photos: [],
+                  clearances,
+                });
+                const trafosTotal = q.transformersByKva.reduce(
+                  (acc, t) => acc + t.count,
+                  0,
+                );
+                return (
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      <div className="rounded-xl bg-slate-950 border border-slate-800 p-2">
+                        <div className="text-[10px] text-slate-400">Total Postes / Pontos</div>
+                        <div className="font-black text-base text-amber-300">{q.totalPoles}</div>
+                      </div>
+                      <div className="rounded-xl bg-slate-950 border border-slate-800 p-2">
+                        <div className="text-[10px] text-slate-400">Extensão Aérea</div>
+                        <div className="font-black text-base text-sky-300">
+                          {q.totalAerialM.toFixed(1)} m
+                        </div>
+                      </div>
+                      <div className="rounded-xl bg-slate-950 border border-slate-800 p-2">
+                        <div className="text-[10px] text-slate-400">Extensão Subterrânea</div>
+                        <div className="font-black text-base text-orange-300">
+                          {q.totalSubterraneanM.toFixed(1)} m
+                        </div>
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-slate-950 border border-slate-800 p-2.5 space-y-1">
+                      <div className="font-bold text-slate-300">Por Tipo / Porte de Poste</div>
+                      {q.polesByTypeAndHeight.map((item) => (
+                        <div key={`${item.label}-${item.status}`} className="flex justify-between text-[11px]">
+                          <span>{item.label} ({item.status})</span>
+                          <b className="text-amber-300">{item.count} un</b>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="rounded-xl bg-slate-950 border border-slate-800 p-2.5 space-y-1">
+                      <div className="font-bold text-slate-300">Resumo Adicional</div>
+                      <div className="flex justify-between">
+                        <span>Luminárias IP</span>
+                        <b>{q.ipLuminairesTotal} un</b>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Transformadores</span>
+                        <b>{trafosTotal} un</b>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Podas Cadastradas</span>
+                        <b>{q.totalPruningsCount} un</b>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
-          </form>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
 
       {/* Quick Fence Editor Modal */}
       {editingFence && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-2 sm:p-4">
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 99999,
+            backgroundColor: 'rgba(15, 23, 42, 0.88)',
+          }}
+          className="flex items-end sm:items-center justify-center p-2 sm:p-4"
+        >
           <div
             className={`w-full max-w-sm rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${
               sunlightMode
@@ -7410,7 +7770,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 
       {/* Dedicated High-Res A4 (300 DPI) Croqui Export Modal */}
       {a4ModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 99999,
+            backgroundColor: 'rgba(15, 23, 42, 0.88)',
+          }}
+          className="flex items-center justify-center p-4"
+        >
           <div
             className={`w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${
               sunlightMode
@@ -7787,6 +8155,18 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               Incluir Carimbo Técnico CEMIG (ND-3.1 / ND-3.2) + Topógrafo &amp; Assinatura
             </label>
 
+            {project.kmlOverlay && (
+              <label className="flex items-center gap-2 font-semibold cursor-pointer text-amber-300">
+                <input
+                  type="checkbox"
+                  checked={includeKmlInPdf}
+                  onChange={(e) => setIncludeKmlInPdf(e.target.checked)}
+                  className="accent-amber-500"
+                />
+                Incluir camada KML de referência nos PDFs exportados
+              </label>
+            )}
+
             {exportProgressText && (
               <div className="text-[11px] font-bold text-amber-300 animate-pulse">
                 {exportProgressText}
@@ -7831,7 +8211,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 
       {/* Technical Cross-Section / Elevation Profile Modal */}
       {selectedSection && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 99999,
+            backgroundColor: 'rgba(15, 23, 42, 0.88)',
+          }}
+          className="flex items-center justify-center p-4"
+        >
           <div
             className={`w-full max-w-lg rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${
               sunlightMode
@@ -7966,7 +8354,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 
       {/* Hand-Drawn Manual Sketch Import & Overlay Calibration Modal */}
       {sketchModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 99999,
+            backgroundColor: 'rgba(15, 23, 42, 0.88)',
+          }}
+          className="flex items-center justify-center p-4"
+        >
           <div
             className={`w-full max-w-lg max-h-[88vh] overflow-y-auto havoc-scroll rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${
               sunlightMode
@@ -8175,7 +8571,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 
       {/* Quick Text / Annotation Editor Modal (Desktop Mouse Fine Edit) */}
       {editingAnnotation && onUpdateAnnotation && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 99999,
+            backgroundColor: 'rgba(15, 23, 42, 0.88)',
+          }}
+          className="flex items-center justify-center p-4"
+        >
           <div
             className={`w-full max-w-sm rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${
               sunlightMode

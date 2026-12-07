@@ -288,6 +288,8 @@ export default defineConfig({
     }),
   ],
   build: {
+    cssCodeSplit: false,
+    target: 'es2020',
     rollupOptions: {
       output: {
         manualChunks: {

@@ -101,6 +101,7 @@ import {
   loadPreCameraCheckpoint,
   savePreCameraCheckpoint,
 } from './lib/nativeCameraService';
+import { convertKmlToProjectEntities } from './lib/kmlImporter';
 import {
   clearSyncSessionConfig,
   enqueueOutboxDelta,
@@ -149,6 +150,7 @@ import type {
   GnssFixQuality,
   GnssTrack,
   HighwayOccupationRecord,
+  KmlOverlayData,
   LiveTelemetry,
   ManualSketchRecord,
   NetworkSpan,
@@ -159,6 +161,7 @@ import type {
   ProjectRoadProfile,
   PruningRecord,
   ServiceDropRecord,
+  ServiceModality,
   SurveyPoint,
   SurveyorProfile,
   TechnicalSectionRecord,
@@ -384,46 +387,93 @@ export function App() {
     [resetActiveServiceState],
   );
 
-  // Boot offline-first DB and DEM
+  const activateEmergencyBlankProject = useCallback(async () => {
+    const fallbackNow = new Date().toISOString();
+    const blankProj: Project = {
+      id: `svc-${Date.now().toString(36)}`,
+      name: 'Novo Serviço Offline',
+      serviceStatus: 'em_andamento',
+      serviceModality: 'DISTRIBUICAO_CEMIG',
+      municipality: 'Minas Gerais',
+      concessionaire: 'CEMIG-D',
+      utmZone: 23,
+      utmHemisphere: 'S',
+      datum: 'SIRGAS 2000',
+      centerLat: -19.9227,
+      centerLng: -43.9451,
+      createdAt: fallbackNow,
+      updatedAt: fallbackNow,
+    };
+    setProjects((prev) => (prev.length > 0 ? prev : [blankProj]));
+    setSettings((prev) =>
+      prev.activeProjectId ? prev : { ...prev, activeProjectId: blankProj.id },
+    );
+    setDem((prev) =>
+      prev ?? createSyntheticMgDem(blankProj.centerLat, blankProj.centerLng),
+    );
+    void db.projects.put(blankProj).catch(() => {});
+    setReady(true);
+  }, []);
+
+  // Boot offline-first DB and DEM com timeout de 2000ms para zero travamento na abertura
   useEffect(() => {
     let cancelled = false;
+    const bootRoutine = async () => {
+      const initialSettings = await ensureDemoProject();
+      const envKey = getEnvGeminiApiKey();
+      let hydratedSettings = initialSettings;
+      if (!initialSettings.geminiApiKey?.trim() && envKey) {
+        hydratedSettings = { ...initialSettings, geminiApiKey: envKey };
+        await db.settings.put(hydratedSettings);
+      }
+      await migrateOrphanRecordsToDefaultService();
+      const allProjects = await db.projects.toArray();
+      if (cancelled) return;
+      setProjects(allProjects);
+      setSettings(hydratedSettings);
+
+      const proj =
+        allProjects.find((p) => p.id === hydratedSettings.activeProjectId) ??
+        allProjects[0];
+      if (proj) {
+        const localDem = createSyntheticMgDem(proj.centerLat, proj.centerLng);
+        setDem(localDem);
+        await loadProjectData(proj.id);
+      } else {
+        await activateEmergencyBlankProject();
+      }
+    };
+
+    const timeoutGuard = new Promise<'TIMEOUT'>((resolve) => {
+      setTimeout(() => resolve('TIMEOUT'), 2000);
+    });
+
     (async () => {
       try {
-        const initialSettings = await ensureDemoProject();
-        const envKey = getEnvGeminiApiKey();
-        let hydratedSettings = initialSettings;
-        if (!initialSettings.geminiApiKey?.trim() && envKey) {
-          hydratedSettings = { ...initialSettings, geminiApiKey: envKey };
-          await db.settings.put(hydratedSettings);
+        const outcome = await Promise.race([
+          bootRoutine().then(() => 'OK' as const),
+          timeoutGuard,
+        ]);
+        if (outcome === 'TIMEOUT' && !cancelled) {
+          console.warn('[Havoc] Boot excedeu 2000ms — liberando serviço em branco imediato.');
+          await activateEmergencyBlankProject();
         }
-        await migrateOrphanRecordsToDefaultService();
-        const allProjects = await db.projects.toArray();
-        if (cancelled) return;
-        setProjects(allProjects);
-        setSettings(hydratedSettings);
-
-        const proj =
-          allProjects.find((p) => p.id === hydratedSettings.activeProjectId) ??
-          allProjects[0];
-        if (proj) {
-          const localDem = createSyntheticMgDem(proj.centerLat, proj.centerLng);
-          setDem(localDem);
-          await loadProjectData(proj.id);
-        }
-        setReady(true);
       } catch (err) {
+        console.error('[Havoc] Erro no boot:', err);
         if (!cancelled) {
-          console.error('[Havoc] Erro no boot:', err);
-          setBootError(
-            err instanceof Error ? err.message : 'Falha ao iniciar banco offline.',
-          );
+          await activateEmergencyBlankProject();
+        }
+      } finally {
+        if (!cancelled) {
+          setReady(true);
         }
       }
     })();
+
     return () => {
       cancelled = true;
     };
-  }, [loadProjectData]);
+  }, [loadProjectData, activateEmergencyBlankProject]);
 
   // Online / Offline listener
   useEffect(() => {
@@ -1523,6 +1573,7 @@ export function App() {
   const handleCreateServiceFromModal = async (input: {
     name: string;
     serviceOrder: string;
+    serviceModality?: ServiceModality;
     municipality: string;
     concessionaire: string;
     utmZone: number;
@@ -1552,6 +1603,7 @@ export function App() {
     const proj = await createNewProject({
       name: input.name,
       serviceOrder: input.serviceOrder,
+      serviceModality: input.serviceModality ?? 'DISTRIBUICAO_CEMIG',
       municipality: input.municipality,
       concessionaire: input.concessionaire || 'CEMIG-D',
       utmZone: input.utmZone || utm.zone,
@@ -1596,6 +1648,7 @@ export function App() {
     patch: {
       name: string;
       serviceOrder: string;
+      serviceModality?: ServiceModality;
       municipality: string;
       concessionaire: string;
       utmZone: number;
@@ -1616,6 +1669,7 @@ export function App() {
       ...proj,
       name: patch.name,
       serviceOrder: patch.serviceOrder || undefined,
+      serviceModality: patch.serviceModality ?? proj.serviceModality ?? 'DISTRIBUICAO_CEMIG',
       municipality: patch.municipality,
       concessionaire: patch.concessionaire || 'CEMIG-D',
       utmZone: patch.utmZone,
@@ -1628,6 +1682,73 @@ export function App() {
     setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
     showToast(`Cabeçalho de "${updated.name}" atualizado!`);
   };
+
+  const handleImportKmlOverlay = useCallback(
+    async (kml: KmlOverlayData, mode: 'REFERENCE' | 'CONVERT') => {
+      if (!activeProject) return;
+      const updatedProj: Project = {
+        ...activeProject,
+        kmlOverlay: { ...kml, visible: true },
+        updatedAt: new Date().toISOString(),
+      };
+      await db.projects.put(updatedProj);
+      setProjects((prev) =>
+        prev.map((p) => (p.id === updatedProj.id ? updatedProj : p)),
+      );
+
+      if (mode === 'CONVERT') {
+        const nextSeq =
+          points.reduce((m, p) => Math.max(m, p.sequenceNumber), 0) + 1;
+        const converted = convertKmlToProjectEntities(
+          kml,
+          activeProject.id,
+          activeProject.utmZone,
+          nextSeq,
+        );
+        if (converted.points.length > 0) {
+          await db.points.bulkPut(converted.points);
+          setPoints((prev) => [...prev, ...converted.points]);
+        }
+        if (converted.spans.length > 0) {
+          await db.spans.bulkPut(converted.spans);
+          setSpans((prev) => [...prev, ...converted.spans]);
+        }
+        if (converted.vectorDrawings.length > 0) {
+          await db.vectorDrawings.bulkPut(converted.vectorDrawings);
+          setVectorDrawings((prev) => [...prev, ...converted.vectorDrawings]);
+        }
+      }
+
+      await saveFullServiceSnapshotToDisk(activeProject.id);
+      if (syncRoleRef.current === 'HOST') {
+        scheduleHostPackageRefresh(activeProject.id);
+      }
+      showToast(
+        `KML importado com sucesso (${kml.points.length} pontos, ${kml.lines.length} linhas)`,
+      );
+    },
+    [activeProject, points, scheduleHostPackageRefresh, showToast],
+  );
+
+  const handleToggleKmlVisibility = useCallback(
+    async (visible?: boolean) => {
+      if (!activeProject?.kmlOverlay) return;
+      const nextVis =
+        visible !== undefined ? visible : !activeProject.kmlOverlay.visible;
+      const updatedProj: Project = {
+        ...activeProject,
+        kmlOverlay: { ...activeProject.kmlOverlay, visible: nextVis },
+        updatedAt: new Date().toISOString(),
+      };
+      await db.projects.put(updatedProj);
+      setProjects((prev) =>
+        prev.map((p) => (p.id === updatedProj.id ? updatedProj : p)),
+      );
+      await saveFullServiceSnapshotToDisk(activeProject.id);
+      showToast(`Camada KML: ${nextVis ? 'ON' : 'OFF'}`);
+    },
+    [activeProject, showToast],
+  );
 
   const handleDuplicateService = async (projectId: string) => {
     if (syncRoleRef.current === 'CLIENT') {
@@ -2509,6 +2630,13 @@ export function App() {
         <div className="mt-6 text-[11px] font-bold text-sky-400 animate-pulse">
           CARREGANDO BANCO DE SERVIÇOS ISOLADOS...
         </div>
+        <button
+          type="button"
+          onClick={() => void activateEmergencyBlankProject()}
+          className="mt-4 px-5 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-black text-xs shadow-lg hover:bg-amber-400 transition cursor-pointer"
+        >
+          Entrar Agora
+        </button>
         <div className="mt-10 text-xs font-bold text-slate-300 border-t border-slate-800 pt-3">
           Desenvolvido por <span className="text-amber-400">Brayan Silva e Neudson Miranda</span>
         </div>
@@ -2525,26 +2653,28 @@ export function App() {
 
   return (
     <div className={`h-[100dvh] w-full flex flex-col overflow-hidden ${rootTheme}`}>
-      <TopTelemetryBar
-        projects={projects}
-        activeProject={activeProject}
-        telemetry={telemetry}
-        isOnline={isOnline}
-        sunlightMode={settings.sunlightMode}
-        syncRole={syncRole}
-        onSelectProject={handleSelectProject}
-        onCreateProject={handleCreateProject}
-        onOpenServicesManager={() => setServicesModalOpen(true)}
-        onCompleteService={() => void handleCompleteService(activeProject.id)}
-        onOpenLocalSync={() => setLocalSyncOpen(true)}
-        onToggleSunlight={() =>
-          updateSettings({ sunlightMode: !settings.sunlightMode })
-        }
-        onOpenRtkConfig={() => {
-          setFieldSubTab('RTK_CONFIG');
-          setActiveTab('FIELD');
-        }}
-      />
+      <div className="relative z-30 shrink-0">
+        <TopTelemetryBar
+          projects={projects}
+          activeProject={activeProject}
+          telemetry={telemetry}
+          isOnline={isOnline}
+          sunlightMode={settings.sunlightMode}
+          syncRole={syncRole}
+          onSelectProject={handleSelectProject}
+          onCreateProject={handleCreateProject}
+          onOpenServicesManager={() => setServicesModalOpen(true)}
+          onCompleteService={() => void handleCompleteService(activeProject.id)}
+          onOpenLocalSync={() => setLocalSyncOpen(true)}
+          onToggleSunlight={() =>
+            updateSettings({ sunlightMode: !settings.sunlightMode })
+          }
+          onOpenRtkConfig={() => {
+            setFieldSubTab('RTK_CONFIG');
+            setActiveTab('FIELD');
+          }}
+        />
+      </div>
 
       {toast && (
         <div className="fixed top-24 left-1/2 -translate-x-1/2 z-[1000] px-4 py-2 rounded-full bg-amber-500 text-slate-950 font-black text-xs shadow-2xl">
@@ -2557,8 +2687,11 @@ export function App() {
           <ErrorBoundary title="Erro ao renderizar o Mapa">
             <MapWorkspace
               key={activeProject.id}
+              projectId={activeProject.id}
               points={points}
               spans={spans}
+              annotations={annotations}
+              kmlOverlay={activeProject.kmlOverlay}
               photos={photos}
               prunings={prunings}
               clearances={clearances}
@@ -2574,6 +2707,33 @@ export function App() {
               onUpdateSettings={updateSettings}
               onUploadDemFile={handleUploadDemFile}
               onUploadMbTilesFile={handleUploadMbTilesFile}
+              onImportKmlOverlay={handleImportKmlOverlay}
+              onToggleKmlVisibility={handleToggleKmlVisibility}
+              onAddAnnotation={async (ann) => {
+                await db.croquiAnnotations.put(ann);
+                setAnnotations((prev) => [...prev, ann]);
+                emitLocalDelta(
+                  'CANVAS_UPDATE',
+                  {
+                    entity: 'annotation',
+                    op: 'upsert',
+                    item: ann,
+                    updatedAt: Date.now(),
+                  } satisfies CanvasUpdatePayload,
+                  ann.projectId,
+                );
+              }}
+              onUpdateAnnotation={handleUpdateAnnotation}
+              onDeleteAnnotation={async (id) => {
+                await db.croquiAnnotations.delete(id);
+                setAnnotations((prev) => prev.filter((a) => a.id !== id));
+                emitLocalDelta('CANVAS_UPDATE', {
+                  entity: 'annotation',
+                  op: 'delete',
+                  id,
+                  updatedAt: Date.now(),
+                } satisfies CanvasUpdatePayload);
+              }}
               onCapturePointAt={(lat, lng, elev, options) => {
                 setEditingPoint(null);
                 setCaptureLatLng({ lat, lng, elevation: elev, ...options });
@@ -3047,7 +3207,7 @@ export function App() {
 
       {/* Bottom Mobile Navigation */}
       <nav
-        className={`shrink-0 z-40 border-t px-1 py-1 grid grid-cols-6 gap-0.5 ${
+        className={`relative z-30 shrink-0 border-t px-1 py-1 grid grid-cols-6 gap-0.5 ${
           settings.sunlightMode
             ? 'bg-white border-slate-300 text-slate-800'
             : 'bg-slate-950/95 border-slate-800 text-slate-300'
@@ -3083,9 +3243,13 @@ export function App() {
       </nav>
 
       {/* Quick Voice Command Overlay */}
-      {quickVoiceOpen && (
-        <div className="fixed inset-0 z-[1050] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl border border-purple-500/50 bg-slate-900 text-slate-100 p-4 shadow-2xl space-y-3">
+      {quickVoiceOpen &&
+        createPortal(
+          <div
+            style={{ position: 'fixed', inset: 0, zIndex: 99999, pointerEvents: 'auto', backgroundColor: 'rgba(15, 23, 42, 0.88)' }}
+            className="flex items-center justify-center p-4"
+          >
+            <div className="w-full max-w-md rounded-2xl border border-purple-500/60 bg-slate-900 text-slate-100 p-4 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 font-black text-sm text-purple-300">
                 <Mic
@@ -3155,7 +3319,8 @@ export function App() {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
 
       {/* Services / Projects Manager Modal */}
@@ -3180,10 +3345,10 @@ export function App() {
       {completedServicePrompt &&
         createPortal(
           <div
-            style={{ position: 'fixed', inset: 0, zIndex: 99999, pointerEvents: 'auto' }}
-            className="bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+            style={{ position: 'fixed', inset: 0, zIndex: 99999, pointerEvents: 'auto', backgroundColor: 'rgba(15, 23, 42, 0.88)' }}
+            className="flex items-center justify-center p-4"
           >
-            <div className="w-full max-w-md rounded-2xl border border-emerald-500/50 bg-slate-900 text-slate-100 p-5 shadow-2xl space-y-3 text-xs">
+            <div className="w-full max-w-md rounded-2xl border border-emerald-500/60 bg-slate-900 text-slate-100 p-5 space-y-3 text-xs">
               <h3 className="font-black text-sm text-emerald-400">
                 Serviço Concluído e Salvo na Pasta!
               </h3>
@@ -3230,10 +3395,10 @@ export function App() {
       {pendingImportPkg &&
         createPortal(
           <div
-            style={{ position: 'fixed', inset: 0, zIndex: 99999, pointerEvents: 'auto' }}
-            className="bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+            style={{ position: 'fixed', inset: 0, zIndex: 99999, pointerEvents: 'auto', backgroundColor: 'rgba(15, 23, 42, 0.88)' }}
+            className="flex items-center justify-center p-4"
           >
-            <div className="w-full max-w-md rounded-2xl border border-amber-500/50 bg-slate-900 text-slate-100 p-4 shadow-2xl space-y-3 text-xs">
+            <div className="w-full max-w-md rounded-2xl border border-amber-500/60 bg-slate-900 text-slate-100 p-4 space-y-3 text-xs">
               <h3 className="font-black text-sm text-amber-400">
                 Serviço já existente neste dispositivo
               </h3>

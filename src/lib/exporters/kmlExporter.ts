@@ -78,17 +78,34 @@ export function generateKmlString(
       const a = pointMap.get(sp.fromPointId);
       const b = pointMap.get(sp.toPointId);
       if (!a || !b) return '';
+      const effLen = sp.manualLengthM ?? sp.lengthM;
+      const instLabel =
+        sp.installationType === 'SUBTERRANEO' ? 'SUBTERRÂNEO' : 'AÉREO';
       return `
     <Placemark>
-      <name>Vão ${escapeXml(a.code)} → ${escapeXml(b.code)} (${sp.lengthM.toFixed(1)}m)</name>
+      <name>Vão ${escapeXml(a.code)} → ${escapeXml(b.code)} (${effLen.toFixed(1)}m ${sp.installationType === 'SUBTERRANEO' ? 'SUBT.' : ''})</name>
       <styleUrl>#style_${sp.status}</styleUrl>
-      <description>${escapeXml(`${sp.networkType} | ${sp.cableType} | ${sp.status}`)}</description>
+      <description>${escapeXml(`${sp.networkType} | ${instLabel} | ${sp.cableType} | ${sp.status}${sp.pavementCutType ? ` | Corte: ${sp.pavementCutType}` : ''}`)}</description>
       <LineString>
         <tessellate>1</tessellate>
         <coordinates>${a.lng},${a.lat},${a.elevation.toFixed(2)} ${b.lng},${b.lat},${b.elevation.toFixed(2)}</coordinates>
       </LineString>
     </Placemark>`;
     })
+    .join('\n');
+
+  const freeTextPlacemarks = (bundle.annotations ?? [])
+    .filter((ann) => ann.type === 'TEXT' && ann.text)
+    .map(
+      (ann) => `
+    <Placemark>
+      <name>${escapeXml(ann.text ?? '')}</name>
+      <description>Anotação de Texto Livre Georreferenciada</description>
+      <Point>
+        <coordinates>${ann.lng},${ann.lat},0</coordinates>
+      </Point>
+    </Placemark>`,
+    )
     .join('\n');
 
   const pruningPlacemarks = prunings
@@ -138,6 +155,10 @@ export function generateKmlString(
     <Folder>
       <name>Interferência Arbórea (Podas)</name>
       ${pruningPlacemarks}
+    </Folder>
+    <Folder>
+      <name>Anotações de Texto Livre</name>
+      ${freeTextPlacemarks}
     </Folder>
   </Document>
 </kml>`;

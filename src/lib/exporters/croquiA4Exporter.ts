@@ -116,7 +116,7 @@ export async function renderCroquiSvgToA4CanvasPng(
   const ch = dims.renderHeightPx;
   const pxPerMm = cw / dims.widthMm;
   const marginPx = Math.round(Math.max(4, options.marginMm) * pxPerMm);
-  const stampH = options.includeCemigStamp ? Math.round(28 * pxPerMm) : 0;
+  const stampH = options.includeCemigStamp ? Math.round(22 * pxPerMm) : 0;
 
   const clone = svgEl.cloneNode(true) as SVGSVGElement;
   clone
@@ -172,12 +172,11 @@ export async function renderCroquiSvgToA4CanvasPng(
       innerH - frameGap * 2,
     );
 
-    // Área útil do croqui (acima do carimbo CEMIG) + ajuste fino de escala
-    const drawPad = frameGap + Math.round(2 * pxPerMm);
-    const drawX = innerX + drawPad;
-    const drawY = innerY + drawPad;
-    const drawW = innerW - drawPad * 2;
-    const drawH = innerH - drawPad * 2 - stampH - (stampH > 0 ? frameGap : 0);
+    // Área útil do croqui (full-bleed 277mm x 168mm na A4 Paisagem acima do carimbo CEMIG)
+    const drawX = innerX;
+    const drawY = innerY;
+    const drawW = innerW;
+    const drawH = innerH - stampH - (stampH > 0 ? frameGap : 0);
 
     const srcRatio = img.width / Math.max(1, img.height);
     const dstRatio = drawW / Math.max(1, drawH);

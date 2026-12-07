@@ -4,6 +4,15 @@ Voltar para [[00 - Painel Principal (Home)]]
 
 ---
 
+### [2026-12-07] Otimização Tablet 60 FPS, KML/KMZ Offline, Iluminação Pública (IP), Edição de Vãos, DXF 15 Camadas & Pacote `.ZIP`
+- **Melhorias & Correções Integradas:**
+  - **Tablet, Teclado & Boot Seguro (`vite.config.ts`, `AndroidManifest.xml`, `index.css`, `App.tsx`, `HybridComboInput.tsx`):** Empacotamento offline (`base: './'`, `cssCodeSplit: false`, `target: 'es2020'`), `adjustResize` + `hardwareAccelerated` + `largeHeap`, camadas GPU `translate3d`, guarda de teclado `focusin`/`focusout` no Leaflet, modais via `createPortal` (`zIndex: 99999`) sem `backdrop-blur`, componente híbrido `HybridComboInput` e guardião de boot de 2000ms com botão `"Entrar Agora"`.
+  - **Mapa 60 FPS, KML/KMZ & Texto Livre (`kmlImporter.ts`, `MapWorkspace.tsx`):** Renderização em `preferCanvas: true` + `requestAnimationFrame` + viewport culling (`pad(0.25)`), importador completo de `.KML`/`.KMZ` (Modo Referência e Modo Entidades Editáveis) com `fitBounds` e botão `KML: ON / OFF`, ferramenta `Texto (T)` georreferenciada e atalho `Coord. Manual`.
+  - **Coordenada Manual Bidirecional, Modalidade IP & Deflexão (`PointCaptureModal.tsx`, `ServicesManagerModal.tsx`, `deflectionAndSummary.ts`):** Conversão instantânea UTM 23S ↔ Lat/Lon + cota Z, tipos `ACO` (4–12m Engastada/Flangeada), `ORNAMENTAL`, `PADRAO_ENTRADA` (`QM/CM`) e `CAIXA_PASSAGEM` (`CP`), suportes `S1–S4`/chicotes, `INSPECTION_QUICK_TAGS` e cálculo automático do ângulo de deflexão nos vértices.
+  - **Croqui Avançado & Travamento (`CroquiWorkspace.tsx`, `CroquiSymbols.tsx`, `croquiCadTools.ts`):** Distância medida em campo (`manualLengthM` + `"Usar Auto"`), rede `AEREO` vs `SUBTERRANEO` com tipo de corte (`Asfalto/Terra/Concreto/Pedra`), travessias (`CROSSING_TYPES` + alerta CEMIG de altura mínima), interferência vegetal, camada KML com toggle PDF e proteção `isManuallyPositioned` ao auto-organizar rótulos.
+  - **Exportação Completa (`sheetPagination.ts`, `croquiA4Exporter.ts`, `dxfExporter.ts`, `kmlExporter.ts`, `spreadsheetExporter.ts`, `completePackageExporter.ts`, `FieldModulesPanel.tsx`):** Área útil A4 Paisagem exata de **`277mm × 168mm`** full-bleed, DXF com 15 camadas (`POSTES_ACO_ORNAMENTAL`, `REDE_SUBTERRANEA`, `TEXTOS_LIVRES`, etc.), CSV com 14 colunas, KML com textos livres e **Pacote Completo `.ZIP`** (10 itens) + `"Exportar Apenas Fotos (.ZIP)"` + Resumo Quantitativo.
+- **Validação:** **27 arquivos de teste / 109 testes passando (`vitest run`)**, `tsc -b && vite build` com código `0` (`style-DR1q6Rst.css`), `npx.cmd cap sync android` OK e APK compilado (`app-debug.apk`, `8.886.914 bytes`).
+
 ### [2026-12-04] Padrão CEMIG ND-3.1/ND-3.2, Autoria Exclusiva, Reconexão Wi-Fi/Auto-Backup, Gestão de Serviços e Zoom Legível
 - **Melhorias & Correções Definitivas:**
   - **Autoria Exclusiva (`Brayan Silva e Neudson Miranda`):** Removidas menções a construtoras terceiras nos carimbos, rodapés PDF, título Electron e metadados DXF (`CROQUI GEORREFERENCIADO — PADRÃO TÉCNICO CEMIG (ND-3.1 / ND-3.2)`).
