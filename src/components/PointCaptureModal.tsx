@@ -1904,6 +1904,8 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
             value={buildingClearance}
             onChange={setBuildingClearance}
             inputBg={inputBg}
+            poleCode={code || existingPoint?.code || 'PT'}
+            poleHeightM={poleHeightM}
           />
 
           {/* BLOCO 3 — PATOLOGIAS, CONDIÇÃO ESTRUTURAL E ALINHAMENTO VIÁRIO */}

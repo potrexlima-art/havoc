@@ -1848,23 +1848,55 @@ export function App() {
     patch: Partial<ProjectCroquiSettings>,
   ) => {
     if (!activeProject) return;
-    const merged: ProjectCroquiSettings = {
-      basemapMode: activeProject.croquiSettings?.basemapMode ?? 'SATELLITE',
-      satOpacity: activeProject.croquiSettings?.satOpacity ?? 0.78,
-      showGrid: activeProject.croquiSettings?.showGrid ?? true,
-      showPrunings: activeProject.croquiSettings?.showPrunings ?? true,
-      showClearances: activeProject.croquiSettings?.showClearances ?? true,
-      ...patch,
-    };
-    const updated: Project = {
+    const targetId = activeProject.id;
+    let persistedProject: Project | null = null;
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (p.id !== targetId) return p;
+        const existing = p.croquiSettings;
+        const merged: ProjectCroquiSettings = {
+          ...(existing ?? {}),
+          basemapMode: existing?.basemapMode ?? 'SATELLITE',
+          satOpacity: existing?.satOpacity ?? 0.78,
+          showGrid: existing?.showGrid ?? true,
+          showPrunings: existing?.showPrunings ?? true,
+          showClearances: existing?.showClearances ?? true,
+          ...patch,
+          // Preserva posições manuais travadas (isManuallyPositioned) em qualquer patch parcial
+          labelOffsets:
+            patch.labelOffsets !== undefined
+              ? patch.labelOffsets
+              : existing?.labelOffsets,
+        };
+        const updated: Project = {
+          ...p,
+          croquiSettings: merged,
+          updatedAt: new Date().toISOString(),
+        };
+        persistedProject = updated;
+        return updated;
+      }),
+    );
+    const toPersist = persistedProject ?? {
       ...activeProject,
-      croquiSettings: merged,
+      croquiSettings: {
+        ...(activeProject.croquiSettings ?? {}),
+        basemapMode: activeProject.croquiSettings?.basemapMode ?? 'SATELLITE',
+        satOpacity: activeProject.croquiSettings?.satOpacity ?? 0.78,
+        showGrid: activeProject.croquiSettings?.showGrid ?? true,
+        showPrunings: activeProject.croquiSettings?.showPrunings ?? true,
+        showClearances: activeProject.croquiSettings?.showClearances ?? true,
+        ...patch,
+      },
       updatedAt: new Date().toISOString(),
     };
-    setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-    runOrDeferAfterInteraction(`croqui-settings-${updated.id}`, () => {
-      void db.projects.put(updated);
-    });
+    if (patch.labelOffsets !== undefined || patch.labelScale !== undefined) {
+      await db.projects.put(toPersist);
+    } else {
+      runOrDeferAfterInteraction(`croqui-settings-${toPersist.id}`, () => {
+        void db.projects.put(toPersist);
+      });
+    }
   };
 
   const handleUpdateProjectRoadProfile = async (

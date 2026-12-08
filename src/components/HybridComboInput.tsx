@@ -31,7 +31,7 @@ export const HybridComboInput: React.FC<HybridComboInputProps> = ({
   label,
   className = '',
   inputClassName = '',
-  maxSuggestions = 12,
+  maxSuggestions = 25,
   allowCustom = true,
 }) => {
   const [open, setOpen] = useState(false);
@@ -70,6 +70,7 @@ export const HybridComboInput: React.FC<HybridComboInputProps> = ({
           value={value}
           placeholder={placeholder}
           onFocus={() => setOpen(true)}
+          onClick={() => setOpen(true)}
           onBlur={() => {
             setTimeout(() => setOpen(false), 180);
           }}
@@ -77,8 +78,23 @@ export const HybridComboInput: React.FC<HybridComboInputProps> = ({
             onChange(e.target.value);
             if (!open) setOpen(true);
           }}
-          className={`w-full pl-8 pr-8 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-100 focus:border-amber-400 focus:outline-none ${inputClassName}`}
+          className={`w-full pl-8 ${value.trim() ? 'pr-20' : 'pr-8'} py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-100 focus:border-amber-400 focus:outline-none ${inputClassName}`}
         />
+        {value.trim() && (
+          <button
+            type="button"
+            tabIndex={-1}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              onChange('');
+              setOpen(true);
+            }}
+            className="absolute right-8 px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-bold text-slate-300 hover:text-amber-300"
+            title="Limpar campo"
+          >
+            Limpar
+          </button>
+        )}
         <button
           type="button"
           tabIndex={-1}

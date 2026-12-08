@@ -4,8 +4,10 @@ import {
   canvasToWorld,
   createCroquiViewport,
   resolveAnchoredLabelCanvasPos,
+  resolveLabelWorldOffset,
   worldToCanvas,
 } from '../croquiViewport';
+import { computeAutoOrganizedLabelOffsets } from '../croquiCadTools';
 import { generateDxfString } from '../exporters/dxfExporter';
 import type { ExportBundle } from '../exporters/types';
 import type { Project, SurveyPoint } from '../../types/models';
@@ -223,5 +225,63 @@ describe('croquiViewport (Unified worldToCanvas & Zoom/Pan-Invariant World Offse
     // 583900 + 9.0 = 583909.000; 7791940 - 6.25 = 7791933.750
     expect(dxf).toContain('583909.000');
     expect(dxf).toContain('7791933.750');
+  });
+
+  it('locks manualOffsetUtmX/Y with isManuallyPositioned=true even near (0,0) and blocks auto-organize overwrite', () => {
+    const locked = resolveLabelWorldOffset({
+      manualOffsetUtmX: 0.01,
+      manualOffsetUtmY: -0.01,
+      isManuallyPositioned: true,
+    });
+    expect(locked.hasCustomOffset).toBe(true);
+    expect(locked.isManuallyPositioned).toBe(true);
+    expect(locked.worldOffsetX).toBeCloseTo(0.01, 4);
+    expect(locked.worldOffsetY).toBeCloseTo(-0.01, 4);
+
+    const pt: SurveyPoint = {
+      id: 'pt-lock',
+      projectId: 'p-lock',
+      code: 'PT-001',
+      sequenceNumber: 1,
+      lat: -19.92,
+      lng: -43.94,
+      easting: 583900,
+      northing: 7791940,
+      utmZone: 23,
+      utmHemisphere: 'S',
+      elevation: 800,
+      elevationSource: 'MDE',
+      accuracyM: 0.02,
+      fixQuality: 'RTK_FIXED',
+      status: 'EXISTENTE',
+      poleType: 'CIRCULAR',
+      poleHeightM: 11,
+      poleLoadDaN: 300,
+      notes: '',
+      createdAt: '2026-12-07T10:00:00Z',
+      updatedAt: '2026-12-07T10:00:00Z',
+    };
+    const existing = {
+      'pole:pt-lock': {
+        manualOffsetUtmX: 18.5,
+        manualOffsetUtmY: -9.2,
+        worldOffsetX: 18.5,
+        worldOffsetY: -9.2,
+        isManuallyPositioned: true,
+      },
+      'pruning:pd-1': {
+        manualOffsetUtmX: -12.0,
+        manualOffsetUtmY: 7.5,
+        worldOffsetX: -12.0,
+        worldOffsetY: 7.5,
+        isManuallyPositioned: true,
+      },
+    };
+    const next = computeAutoOrganizedLabelOffsets([pt], [], [], 6.5, existing);
+    expect(next['pole:pt-lock'].manualOffsetUtmX).toBe(18.5);
+    expect(next['pole:pt-lock'].manualOffsetUtmY).toBe(-9.2);
+    expect(next['pole:pt-lock'].isManuallyPositioned).toBe(true);
+    expect(next['pruning:pd-1'].manualOffsetUtmX).toBe(-12.0);
+    expect(next['pruning:pd-1'].isManuallyPositioned).toBe(true);
   });
 });

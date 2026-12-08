@@ -6,42 +6,41 @@ import type {
 } from '../types/models';
 
 export const CEMIG_BT_CABLE_PRESETS = [
-  '3x70+54,6 mm² Al Mux',
   '3x35+54,6 mm² Al Mux',
+  '3x70+54,6 mm² Al Mux',
   '3x120+70 mm² Al Mux',
-  'Nu 2 AWG Al',
-  '2x10mm² XLPE/EPR (Subt./IP)',
-  '3x10mm² XLPE/EPR (Subt./IP)',
-  '4x16mm² XLPE/EPR (Subt./IP)',
-  '4x25mm² XLPE/EPR (Subt./IP)',
-  '4x35mm² XLPE/EPR (Subt./IP)',
+  '2x16+16 mm² Al Mux',
+  '3#1/0 CAA + 1#2 CAA (Nu)',
+  '3#2 CAA + 1#4 CAA (Nu)',
+  '2x10mm² Cobre XLPE/EPR (Subt./IP)',
+  '3x10mm² Cobre XLPE/EPR (Subt./IP)',
+  '4x16mm² Cobre XLPE/EPR (Subt./IP)',
+  '4x25mm² Cobre XLPE/EPR (Subt./IP)',
+  '4x35mm² Cobre XLPE/EPR (Subt./IP)',
   'Sem BT',
 ] as const;
 
 export const CEMIG_SUBTERRANEAN_CABLES = [
-  '2x10mm² XLPE/EPR',
-  '3x10mm² XLPE/EPR',
-  '4x16mm² XLPE/EPR',
-  '4x25mm² XLPE/EPR',
-  '4x35mm² XLPE/EPR',
+  '2x10mm² Cobre XLPE/EPR (Subt./IP)',
+  '3x10mm² Cobre XLPE/EPR (Subt./IP)',
+  '4x16mm² Cobre XLPE/EPR (Subt./IP)',
+  '4x25mm² Cobre XLPE/EPR (Subt./IP)',
+  '4x35mm² Cobre XLPE/EPR (Subt./IP)',
 ] as const;
 
 export const CEMIG_MT_CABLE_PRESETS = [
+  '3#1/0 AWG CAA',
+  '3#2 AWG CAA',
+  '3#4 AWG CAA',
+  '3#4/0 AWG CAA',
+  '3#336,4 MCM CAA',
   '1#4 AWG CAA',
   '1#2 AWG CAA',
   '1#1/0 AWG CAA',
-  '3#4 AWG CAA',
-  '3#2 AWG CAA',
-  '3#1/0 AWG CAA',
-  '3x1/0 AWG CAA',
-  '3x4/0 AWG CAA',
-  '3x336,4 MCM CAA',
   'Aço Galvanizado 3 fios (MRT)',
   '3#50mm² XLPE + Mensageiro 9,5mm',
   '3#150mm² XLPE + Mensageiro 9,5mm',
   '3#185mm² XLPE + Mensageiro 9,5mm',
-  '3x50 mm² Protegido (Compacta)',
-  '3x150 mm² Protegido (Compacta)',
   'Sem MT',
 ] as const;
 

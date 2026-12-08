@@ -389,8 +389,18 @@ export function computeAutoOrganizedLabelOffsets(
   for (const pt of points) {
     if (lockedKeys.has(`pole:${pt.id}`)) {
       const locked = offsets[`pole:${pt.id}`];
-      const lwx = locked?.worldOffsetX ?? locked?.dE ?? 0;
-      const lwy = locked?.worldOffsetY ?? locked?.dN ?? 0;
+      const lwx =
+        locked?.manualOffsetUtmX ??
+        locked?.customOffsetUtmX ??
+        locked?.worldOffsetX ??
+        locked?.dE ??
+        0;
+      const lwy =
+        locked?.manualOffsetUtmY ??
+        locked?.customOffsetUtmY ??
+        locked?.worldOffsetY ??
+        locked?.dN ??
+        0;
       placedBoxes.push({ e: pt.easting + lwx, n: pt.northing + lwy, r: 4.5 });
       continue;
     }

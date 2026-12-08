@@ -53,6 +53,7 @@ import {
   type FenceType,
   type GnssFixQuality,
   type GuyingAnchor,
+  type LabelOffsetEntry,
   type LiveTelemetry,
   type ManualSketchRecord,
   type NetworkSpan,
@@ -447,8 +448,14 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     startY: number;
     origWorldOffsetX: number;
     origWorldOffsetY: number;
+    baseWorldX: number;
+    baseWorldY: number;
+    activeSvgEl: SVGSVGElement | null;
     moved: boolean;
   } | null>(null);
+  const latestLabelOffsetsRef = useRef<Record<string, LabelOffsetEntry>>(
+    project.croquiSettings?.labelOffsets ?? {},
+  );
 
   const [tool, setTool] = useState<ToolMode>('SELECT');
   const [blocksDrawerOpen, setBlocksDrawerOpen] = useState(false);
@@ -492,6 +499,28 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     northing: number;
   } | null>(null);
   const [textFontSize, setTextFontSize] = useState<number>(12);
+  const [labelScale, setLabelScale] = useState<number>(() =>
+    Math.max(0.7, Math.min(2.0, project.croquiSettings?.labelScale ?? 1)),
+  );
+  useEffect(() => {
+    latestLabelOffsetsRef.current = project.croquiSettings?.labelOffsets ?? {};
+  }, [project.croquiSettings?.labelOffsets]);
+  useEffect(() => {
+    const saved = project.croquiSettings?.labelScale;
+    if (typeof saved === 'number' && Number.isFinite(saved)) {
+      setLabelScale(Math.max(0.7, Math.min(2.0, saved)));
+    } else {
+      setLabelScale(1);
+    }
+  }, [project.id, project.croquiSettings?.labelScale]);
+  const applyLabelScale = useCallback(
+    (nextScale: number) => {
+      const clamped = Math.max(0.7, Math.min(2.0, Number(nextScale.toFixed(2))));
+      setLabelScale(clamped);
+      onUpdateProjectCroquiSettings?.({ labelScale: clamped });
+    },
+    [onUpdateProjectCroquiSettings],
+  );
   const [layersMenuOpen, setLayersMenuOpen] = useState<boolean>(false);
   const [layerVisibility, setLayerVisibility] = useState<CroquiLayerVisibility>({
     satellite: project.croquiSettings?.layerVisibility?.satellite ?? true,
@@ -841,10 +870,17 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     exportSheetOverride,
   ]);
 
-  // Escala proporcional ao nível de zoom (discreta ao afastar, nítida ao aproximar; 1.0 na folha)
+  // Escala proporcional ao nível de zoom (piso mínimo em zoom afastado; cresce continuamente ao aproximar; 1.0 na folha)
   const visualZoomScale = exportSheetOverride
     ? 1
-    : Math.max(0.45, Math.min(2.6, Number(Math.pow(zoom, 0.65).toFixed(3))));
+    : Math.max(0.45, Number(Math.pow(zoom, 0.65).toFixed(3)));
+
+  // Escala exclusiva dos blocos de informação / etiquetas:
+  // dimensionada em metros UTM reais (largura mínima equivalente a ~14m-18m na escala do croqui),
+  // cresce linearmente junto com o mapa ao aproximar (nunca diminui no Zoom In), com piso legível
+  // em zooms muito afastados, multiplicada pelo controle manual A- / 1:1 / A+ (70% a 200%).
+  const worldInfoScale = Math.max(0.72, proj.scalePxPerM / 7.2);
+  const infoBlockScale = Number((worldInfoScale * labelScale).toFixed(3));
 
   // Keep mutable cameraRef synchronized with committed React state
   useEffect(() => {
@@ -1126,6 +1162,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     showClearances,
     zoom,
     panUtm,
+    project.croquiSettings?.labelOffsets,
+    labelScale,
     renderCroquiToPng,
   ]);
 
@@ -1463,11 +1501,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     key: string,
     defaultCanvasDx = 0,
     defaultCanvasDy = 0,
+    baseWorldX = 0,
+    baseWorldY = 0,
   ) => {
     if (tool !== 'SELECT' || !onUpdateProjectCroquiSettings) return;
     ev.stopPropagation();
+    const ownerSvg =
+      (ev.currentTarget as SVGElement).ownerSVGElement || svgRef.current;
     try {
-      svgRef.current?.setPointerCapture?.(ev.pointerId);
+      ownerSvg?.setPointerCapture?.(ev.pointerId);
     } catch {
       // Ignore synthetic events where pointerId cannot be captured
     }
@@ -1482,6 +1524,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       startY: ev.clientY,
       origWorldOffsetX: startWorld.worldOffsetX,
       origWorldOffsetY: startWorld.worldOffsetY,
+      baseWorldX,
+      baseWorldY,
+      activeSvgEl: ownerSvg,
       moved: false,
     };
   };
@@ -2229,13 +2274,20 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   );
 
   const scheduleElementTransform = useCallback(
-    (targetKey: string, dxSvg: number, dySvg: number) => {
+    (
+      targetKey: string,
+      dxSvg: number,
+      dySvg: number,
+      scopeSvg?: SVGSVGElement | null,
+    ) => {
       if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = requestAnimationFrame(() => {
         rafIdRef.current = null;
         const el =
           dragOffsetRef.current?.targetEl ??
-          svgRef.current?.querySelector(`[data-drag-target="${targetKey}"]`) ??
+          (scopeSvg ?? svgRef.current)?.querySelector(
+            `[data-drag-target="${targetKey}"]`,
+          ) ??
           null;
         if (el) {
           if (dragOffsetRef.current) dragOffsetRef.current.targetEl = el;
@@ -2301,8 +2353,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!svgRef.current || isPalmTouch(e) || pinchRef.current?.active) return;
-    const svgEl = svgRef.current;
+    const svgEl = labelDragRef.current?.activeSvgEl || e.currentTarget || svgRef.current;
+    if (!svgEl || isPalmTouch(e) || pinchRef.current?.active) return;
 
     if (
       isDrawingOrPlacingTool &&
@@ -2448,7 +2500,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         ),
         targetEl: dragOffsetRef.current?.targetEl ?? null,
       };
-      scheduleElementTransform(`label-${labelDragRef.current.key}`, dxSvg, dySvg);
+      scheduleElementTransform(
+        `label-${labelDragRef.current.key}`,
+        dxSvg,
+        dySvg,
+        labelDragRef.current.activeSvgEl,
+      );
       return;
     }
 
@@ -2648,17 +2705,38 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         setTimeout(() => {
           justDraggedLabelRef.current = false;
         }, 60);
-        onUpdateProjectCroquiSettings?.({
-          labelOffsets: {
-            ...(project.croquiSettings?.labelOffsets ?? {}),
-            [activeLbl.key]: {
-              worldOffsetX: finalOffset.worldOffsetX,
-              worldOffsetY: finalOffset.worldOffsetY,
-              dE: finalOffset.worldOffsetX,
-              dN: finalOffset.worldOffsetY,
-              isManuallyPositioned: true,
-            },
+        const manualLl =
+          activeLbl.baseWorldX !== 0 || activeLbl.baseWorldY !== 0
+            ? utmToLatLng(
+                activeLbl.baseWorldX + finalOffset.worldOffsetX,
+                activeLbl.baseWorldY + finalOffset.worldOffsetY,
+                project.utmZone,
+                project.utmHemisphere,
+              )
+            : null;
+        const nextOffsets: Record<string, LabelOffsetEntry> = {
+          ...latestLabelOffsetsRef.current,
+          [activeLbl.key]: {
+            manualOffsetUtmX: finalOffset.worldOffsetX,
+            manualOffsetUtmY: finalOffset.worldOffsetY,
+            worldOffsetX: finalOffset.worldOffsetX,
+            worldOffsetY: finalOffset.worldOffsetY,
+            customOffsetUtmX: finalOffset.worldOffsetX,
+            customOffsetUtmY: finalOffset.worldOffsetY,
+            dE: finalOffset.worldOffsetX,
+            dN: finalOffset.worldOffsetY,
+            ...(manualLl
+              ? {
+                  manualLat: Number(manualLl.lat.toFixed(7)),
+                  manualLng: Number(manualLl.lng.toFixed(7)),
+                }
+              : {}),
+            isManuallyPositioned: true,
           },
+        };
+        latestLabelOffsetsRef.current = nextOffsets;
+        onUpdateProjectCroquiSettings?.({
+          labelOffsets: nextOffsets,
         });
       }
       setDraggingLabel(null);
@@ -2804,6 +2882,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       });
       setInteractingState(false);
       persistCameraDebounced();
+    }
+    if (e.touches.length === 0 && labelDragRef.current?.active) {
+      handlePointerUp();
     }
   };
 
@@ -3263,6 +3344,43 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
           >
             <Maximize2 className="w-3.5 h-3.5" />
           </button>
+
+          {/* Controle Manual de Tamanho dos Blocos de Informação / Etiquetas (70% a 200%) */}
+          <div
+            className="flex items-center gap-0.5 border-l border-slate-700 pl-1.5"
+            title="Tamanho dos blocos de informação e etiquetas (70% a 200%)"
+          >
+            <button
+              type="button"
+              onClick={() => applyLabelScale(labelScale - 0.15)}
+              disabled={labelScale <= 0.7}
+              className="px-1.5 py-1 rounded-lg border border-slate-700 text-[11px] font-black disabled:opacity-40 hover:border-amber-400"
+              title="Diminuir blocos de informação (mín. 70%)"
+            >
+              A-
+            </button>
+            <button
+              type="button"
+              onClick={() => applyLabelScale(1)}
+              className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold ${
+                labelScale === 1
+                  ? 'border-amber-500/60 text-amber-300 bg-amber-500/10'
+                  : 'border-slate-700 hover:border-amber-400'
+              }`}
+              title="Restaurar tamanho padrão 1:1 (100%) das etiquetas"
+            >
+              {labelScale === 1 ? '1:1' : `${Math.round(labelScale * 100)}%`}
+            </button>
+            <button
+              type="button"
+              onClick={() => applyLabelScale(labelScale + 0.15)}
+              disabled={labelScale >= 2.0}
+              className="px-1.5 py-1 rounded-lg border border-slate-700 text-[11px] font-black disabled:opacity-40 hover:border-amber-400"
+              title="Aumentar blocos de informação (máx. 200%)"
+            >
+              A+
+            </button>
+          </div>
 
           <button
             type="button"
@@ -4358,24 +4476,34 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                 <div className="flex items-center gap-1 border-l border-slate-700 pl-2">
                   <button
                     type="button"
-                    onClick={() => applyScale(curScale - 0.15)}
+                    onClick={() => {
+                      applyScale(curScale - 0.15);
+                      applyLabelScale(labelScale - 0.15);
+                    }}
                     className="px-1.5 py-0.5 rounded border border-slate-700 font-bold text-[11px]"
-                    title="Reduzir bloco"
+                    title="Reduzir bloco e etiquetas"
                   >
                     A-
                   </button>
                   <button
                     type="button"
-                    onClick={() => applyScale(1)}
+                    onClick={() => {
+                      applyScale(1);
+                      applyLabelScale(1);
+                    }}
                     className="px-1.5 py-0.5 rounded border border-slate-700 font-mono text-[10px]"
+                    title="Restaurar escala 1:1 do bloco e etiquetas"
                   >
                     1:1
                   </button>
                   <button
                     type="button"
-                    onClick={() => applyScale(curScale + 0.15)}
+                    onClick={() => {
+                      applyScale(curScale + 0.15);
+                      applyLabelScale(labelScale + 0.15);
+                    }}
                     className="px-1.5 py-0.5 rounded border border-slate-700 font-bold text-[11px]"
-                    title="Ampliar bloco"
+                    title="Ampliar bloco e etiquetas"
                   >
                     A+
                   </button>
@@ -4526,10 +4654,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
+            onMouseUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
             onPointerLeave={() => {
               setHoverSvgPos(null);
-              handlePointerUp();
+              if (!labelDragRef.current?.active) handlePointerUp();
             }}
             onTouchStart={handleTouchStart}
             onTouchMove={handleTouchMove}
@@ -5147,7 +5276,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                 ...sp,
                 lengthM: liveLengthM,
               });
-              const boxW = Math.max(76, Math.min(230, labelText.length * 4.9 + 12));
+              const boxW = Math.max(88, Math.min(260, labelText.length * 6.5 + 18));
               const isEditingThis = editingSpan?.id === sp.id;
 
               return (
@@ -5248,40 +5377,49 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                       <circle cx={baseLx} cy={baseLy} r={2} fill={color} />
                     </g>
                   )}
-                  <g
-                    transform={`translate(${lx},${ly}) rotate(${angle})`}
-                    onPointerDown={(ev) =>
-                      startLabelDrag(ev, `span:${sp.id}`, defaultSpanDx, defaultSpanDy)
-                    }
-                    onClick={(ev) => {
-                      if (justDraggedLabelRef.current) ev.stopPropagation();
-                    }}
-                    className={
-                      tool === 'SELECT' && onUpdateProjectCroquiSettings
-                        ? 'cursor-grab active:cursor-grabbing'
-                        : 'cursor-pointer'
-                    }
-                  >
-                    <rect
-                      x={-boxW / 2}
-                      y={-8}
-                      width={boxW}
-                      height={14}
-                      rx={3}
-                      fill={labelBoxBg}
-                      stroke={isEditingThis ? '#F59E0B' : color}
-                      strokeWidth={isEditingThis ? 1.4 : 0.7}
-                    />
-                    <text
-                      x={0}
-                      y={2}
-                      textAnchor="middle"
-                      fontSize={8.2}
-                      fontWeight="bold"
-                      fill={color}
+                  <g data-drag-target={`label-span:${sp.id}`}>
+                    <g
+                      transform={`translate(${lx},${ly}) rotate(${angle}) scale(${infoBlockScale})`}
+                      onPointerDown={(ev) =>
+                        startLabelDrag(
+                          ev,
+                          `span:${sp.id}`,
+                          defaultSpanDx,
+                          defaultSpanDy,
+                          midWorldE,
+                          midWorldN,
+                        )
+                      }
+                      onClick={(ev) => {
+                        if (justDraggedLabelRef.current) ev.stopPropagation();
+                      }}
+                      className={
+                        tool === 'SELECT' && onUpdateProjectCroquiSettings
+                          ? 'cursor-grab active:cursor-grabbing'
+                          : 'cursor-pointer'
+                      }
                     >
-                      {labelText}
-                    </text>
+                      <rect
+                        x={-boxW / 2}
+                        y={-10}
+                        width={boxW}
+                        height={20}
+                        rx={4}
+                        fill={isSatView ? 'rgba(9, 13, 24, 0.90)' : 'rgba(255, 255, 255, 0.96)'}
+                        stroke={isEditingThis ? '#F59E0B' : color}
+                        strokeWidth={isEditingThis ? 1.8 : 1.2}
+                      />
+                      <text
+                        x={0}
+                        y={3.5}
+                        textAnchor="middle"
+                        fontSize={10.5}
+                        fontWeight="800"
+                        fill={color}
+                      >
+                        {labelText}
+                      </text>
+                    </g>
                   </g>
                 </g>
               );
@@ -5561,24 +5699,73 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   </g>
                 );
               }
-              const pos = proj.toSvg(ann.lat, ann.lng);
+              const annLbl = resolveLabelPosition(
+                ann.lat,
+                ann.lng,
+                0,
+                0,
+                `ann:${ann.id}`,
+              );
+              const annFont = Math.max(11, ann.fontSize ?? 12);
+              const annBoxW = Math.max(64, ann.text.length * (annFont * 0.62) + 16);
+              const annBoxH = annFont + 10;
               return (
-                <text
-                  key={ann.id}
-                  x={pos.x}
-                  y={pos.y}
-                  fontSize={ann.fontSize ?? 12}
-                  fontWeight="bold"
-                  fill={ann.colorHex}
-                  onClick={(ev) => {
-                    if (isDrawingOrPlacingTool) return;
-                    ev.stopPropagation();
-                    if (onUpdateAnnotation) setEditingAnnotation(ann);
-                  }}
-                  className={onUpdateAnnotation ? 'cursor-pointer' : undefined}
-                >
-                  {ann.text}
-                </text>
+                <g key={ann.id} data-drag-target={`label-ann:${ann.id}`}>
+                  {annLbl.hasCustomOffset && Math.hypot(annLbl.dx, annLbl.dy) > 5 && (
+                    <line
+                      x1={annLbl.baseX}
+                      y1={annLbl.baseY}
+                      x2={annLbl.x}
+                      y2={annLbl.y}
+                      stroke={ann.colorHex || '#F59E0B'}
+                      strokeWidth={1}
+                      strokeDasharray="2 2"
+                      opacity={0.75}
+                      pointerEvents="none"
+                    />
+                  )}
+                  <g
+                    transform={`translate(${annLbl.x},${annLbl.y}) scale(${infoBlockScale})`}
+                    onPointerDown={(ev) =>
+                      startLabelDrag(ev, `ann:${ann.id}`, 0, 0, ann.lat, ann.lng)
+                    }
+                    onClick={(ev) => {
+                      if (isDrawingOrPlacingTool || justDraggedLabelRef.current) {
+                        ev.stopPropagation();
+                        return;
+                      }
+                      ev.stopPropagation();
+                      if (onUpdateAnnotation) setEditingAnnotation(ann);
+                    }}
+                    className={
+                      tool === 'SELECT' && onUpdateProjectCroquiSettings
+                        ? 'cursor-grab active:cursor-grabbing'
+                        : onUpdateAnnotation
+                          ? 'cursor-pointer'
+                          : undefined
+                    }
+                  >
+                    <rect
+                      x={-4}
+                      y={-annFont - 2}
+                      width={annBoxW}
+                      height={annBoxH}
+                      rx={4}
+                      fill={isSatView ? 'rgba(9, 13, 24, 0.88)' : 'rgba(255, 255, 255, 0.94)'}
+                      stroke={ann.colorHex || '#F59E0B'}
+                      strokeWidth={1.2}
+                    />
+                    <text
+                      x={4}
+                      y={2}
+                      fontSize={annFont}
+                      fontWeight="800"
+                      fill={ann.colorHex || '#F59E0B'}
+                    >
+                      {ann.text}
+                    </text>
+                  </g>
+                </g>
               );
             })}
 
@@ -5822,88 +6009,93 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     )}
                   </g>
 
-                  {/* Offset Compact Callout Label (-45% box/font + leader line to pole center) */}
-                  <line
-                    x1={0}
-                    y1={0}
-                    x2={lx + 8 * visualZoomScale}
-                    y2={ly + 6 * visualZoomScale}
-                    stroke={color}
-                    strokeWidth={0.75}
-                    strokeDasharray="2 2"
-                    opacity={hasCustomOffset ? 0.85 : 0.45}
-                    pointerEvents="none"
-                  />
-                  <g
-                    transform={
-                      visualZoomScale !== 1
-                        ? `translate(${lx},${ly}) scale(${visualZoomScale})`
-                        : `translate(${lx},${ly})`
-                    }
-                    onPointerDown={(ev) =>
-                      startLabelDrag(ev, `pole:${pt.id}`, defaultPoleDx, defaultPoleDy)
-                    }
-                    onClick={(ev) => {
-                      if (justDraggedLabelRef.current) ev.stopPropagation();
-                    }}
-                    className={
-                      tool === 'SELECT' && onUpdateProjectCroquiSettings
-                        ? 'cursor-grab active:cursor-grabbing'
-                        : undefined
-                    }
-                  >
-                    <rect
-                      x={0}
-                      y={0}
-                      width={pt.status === 'IMPLANTAR' || pt.status === 'RETIRAR' ? 58 : 48}
-                      height={pt.status === 'IMPLANTAR' || pt.status === 'RETIRAR' ? 18 : 13}
-                      rx={2.5}
-                      fill={isSatView ? 'rgba(15, 23, 42, 0.72)' : 'rgba(255, 255, 255, 0.88)'}
+                  {/* Bloco de Informação do Poste (2.2x legível em metros reais + A-/A+ + travado em isManuallyPositioned) */}
+                  <g data-drag-target={`label-pole:${pt.id}`}>
+                    <line
+                      x1={0}
+                      y1={0}
+                      x2={lx + 14 * infoBlockScale}
+                      y2={ly + 12 * infoBlockScale}
                       stroke={color}
                       strokeWidth={1}
+                      strokeDasharray="2.5 2"
+                      opacity={hasCustomOffset ? 0.9 : 0.55}
+                      pointerEvents="none"
                     />
-                    <text
-                      x={2}
-                      y={6}
-                      fontSize={5.2}
-                      fontWeight="800"
-                      fill={color}
+                    <g
+                      transform={`translate(${lx},${ly}) scale(${infoBlockScale})`}
+                      onPointerDown={(ev) =>
+                        startLabelDrag(
+                          ev,
+                          `pole:${pt.id}`,
+                          defaultPoleDx,
+                          defaultPoleDy,
+                          effE,
+                          effN,
+                        )
+                      }
+                      onClick={(ev) => {
+                        if (justDraggedLabelRef.current) ev.stopPropagation();
+                      }}
+                      className={
+                        tool === 'SELECT' && onUpdateProjectCroquiSettings
+                          ? 'cursor-grab active:cursor-grabbing'
+                          : undefined
+                      }
                     >
-                      {pt.code} • {formatRemoPoleSpec(pt)}
-                    </text>
-                    <text
-                      x={2}
-                      y={11.2}
-                      fontSize={4.2}
-                      fontWeight="600"
-                      fill={isSatView ? '#E2E8F0' : textMain}
-                    >
-                      {pt.status === 'IMPLANTAR'
-                        ? `X=${pt.easting.toFixed(1)} Y=${pt.northing.toFixed(1)}`
-                        : `${pt.structureMt ?? '-'} ${pt.structureBt ?? ''}`.trim()}
-                    </text>
-                    {pt.status === 'IMPLANTAR' && (
+                      <rect
+                        x={0}
+                        y={0}
+                        width={pt.status === 'IMPLANTAR' || pt.status === 'RETIRAR' ? 128 : 112}
+                        height={pt.status === 'IMPLANTAR' || pt.status === 'RETIRAR' ? 40 : 29}
+                        rx={4}
+                        fill={isSatView ? 'rgba(9, 13, 24, 0.90)' : 'rgba(255, 255, 255, 0.96)'}
+                        stroke={color}
+                        strokeWidth={1.2}
+                      />
                       <text
-                        x={2}
-                        y={16.2}
-                        fontSize={4.1}
-                        fontWeight="700"
+                        x={5}
+                        y={13}
+                        fontSize={11.5}
+                        fontWeight="800"
                         fill={color}
                       >
-                        {pt.structureMt ?? 'N1'} {pt.structureBt ?? ''}
+                        {pt.code} • {formatRemoPoleSpec(pt)}
                       </text>
-                    )}
-                    {pt.status === 'RETIRAR' && (
                       <text
-                        x={2}
-                        y={16.2}
-                        fontSize={4.0}
+                        x={5}
+                        y={24.5}
+                        fontSize={9.2}
                         fontWeight="700"
-                        fill={CAD_COLORS.GREEN}
+                        fill={isSatView ? '#F1F5F9' : textMain}
                       >
-                        {resolveRemovalAnnotation(pt).slice(0, 22)}
+                        {pt.status === 'IMPLANTAR'
+                          ? `X=${pt.easting.toFixed(1)} Y=${pt.northing.toFixed(1)}`
+                          : `${pt.structureMt ?? '-'} ${pt.structureBt ?? ''}`.trim()}
                       </text>
-                    )}
+                      {pt.status === 'IMPLANTAR' && (
+                        <text
+                          x={5}
+                          y={35.5}
+                          fontSize={9.0}
+                          fontWeight="800"
+                          fill={color}
+                        >
+                          {pt.structureMt ?? 'N1'} {pt.structureBt ?? ''}
+                        </text>
+                      )}
+                      {pt.status === 'RETIRAR' && (
+                        <text
+                          x={5}
+                          y={35.5}
+                          fontSize={8.8}
+                          fontWeight="800"
+                          fill={CAD_COLORS.GREEN}
+                        >
+                          {resolveRemovalAnnotation(pt).slice(0, 22)}
+                        </text>
+                      )}
+                    </g>
                   </g>
 
                   {/* Draggable Curb / Road Alignment Clearance Callout (curb:<pointId>) */}
@@ -5919,27 +6111,27 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     );
                     const cx = curbLbl.dx;
                     const cy = curbLbl.dy;
-                    const tagW = Math.max(96, Math.min(200, curbTag.text.length * 4.5 + 12));
+                    const tagW = Math.max(118, Math.min(240, curbTag.text.length * 6.2 + 16));
                     const tagCol = curbTag.isAlert ? '#F87171' : '#38BDF8';
                     return (
-                      <g>
+                      <g data-drag-target={`label-curb:${pt.id}`}>
                         <g pointerEvents="none">
                           <line
                             x1={0}
                             y1={0}
-                            x2={cx + 8}
-                            y2={cy + 7}
+                            x2={cx + 12 * infoBlockScale}
+                            y2={cy + 10 * infoBlockScale}
                             stroke={tagCol}
-                            strokeWidth={0.9}
-                            strokeDasharray="2 2"
+                            strokeWidth={1}
+                            strokeDasharray="2.5 2"
                             opacity={0.85}
                           />
                           <circle cx={0} cy={0} r={1.8} fill={tagCol} />
                         </g>
                         <g
-                          transform={`translate(${cx},${cy})`}
+                          transform={`translate(${cx},${cy}) scale(${infoBlockScale})`}
                           onPointerDown={(ev) =>
-                            startLabelDrag(ev, `curb:${pt.id}`, 14, 22)
+                            startLabelDrag(ev, `curb:${pt.id}`, 14, 22, effE, effN)
                           }
                           onClick={(ev) => {
                             if (justDraggedLabelRef.current) ev.stopPropagation();
@@ -5954,17 +6146,17 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                             x={0}
                             y={0}
                             width={tagW}
-                            height={14}
-                            rx={3}
-                            fill={labelBoxBg}
+                            height={22}
+                            rx={4}
+                            fill={isSatView ? 'rgba(9, 13, 24, 0.90)' : 'rgba(255, 255, 255, 0.96)'}
                             stroke={tagCol}
-                            strokeWidth={0.8}
+                            strokeWidth={1.2}
                           />
                           <text
-                            x={5}
-                            y={9.8}
-                            fontSize={7.6}
-                            fontWeight="bold"
+                            x={6}
+                            y={14.5}
+                            fontSize={10}
+                            fontWeight="800"
                             fill={tagCol}
                           >
                             {curbTag.text}
@@ -5973,7 +6165,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                       </g>
                     );
                   })()}
-                  {/* Balão/Rótulo Arrastável da Luminária IP (Sem simbologia vetorial; ex: 150W C) */}
+                  {/* Balão/Rótulo Arrastável da Luminária IP (2.2x legível; ex: 150W C) */}
                   {(() => {
                     const lumTag = formatCleanLuminaireBalloon(pt);
                     if (!lumTag) return null;
@@ -5989,28 +6181,24 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     );
                     const ix = lumLbl.dx;
                     const iy = lumLbl.dy;
-                    const pillW = Math.max(24, Math.min(54, lumTag.length * 3.1 + 6));
+                    const pillW = Math.max(54, Math.min(124, lumTag.length * 6.8 + 14));
                     return (
-                      <g>
+                      <g data-drag-target={`label-ip:${pt.id}`}>
                         <line
                           x1={0}
                           y1={0}
-                          x2={ix + (pillW * visualZoomScale) / 2}
-                          y2={iy + 4.5 * visualZoomScale}
+                          x2={ix + (pillW * infoBlockScale) / 2}
+                          y2={iy + 9.5 * infoBlockScale}
                           stroke={lumColor}
-                          strokeWidth={0.75}
-                          strokeDasharray="2 2"
-                          opacity={0.75}
+                          strokeWidth={1}
+                          strokeDasharray="2.5 2"
+                          opacity={0.85}
                           pointerEvents="none"
                         />
                         <g
-                          transform={
-                            visualZoomScale !== 1
-                              ? `translate(${ix},${iy}) scale(${visualZoomScale})`
-                              : `translate(${ix},${iy})`
-                          }
+                          transform={`translate(${ix},${iy}) scale(${infoBlockScale})`}
                           onPointerDown={(ev) =>
-                            startLabelDrag(ev, `ip:${pt.id}`, -32, -24)
+                            startLabelDrag(ev, `ip:${pt.id}`, -32, -24, effE, effN)
                           }
                           onClick={(ev) => {
                             if (justDraggedLabelRef.current) ev.stopPropagation();
@@ -6025,17 +6213,17 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                             x={0}
                             y={0}
                             width={pillW}
-                            height={8.5}
-                            rx={2}
-                            fill={isSatView ? 'rgba(15, 23, 42, 0.78)' : '#FFFFFF'}
+                            height={19}
+                            rx={4}
+                            fill={isSatView ? 'rgba(9, 13, 24, 0.90)' : '#FFFFFF'}
                             stroke={lumColor}
-                            strokeWidth={1}
+                            strokeWidth={1.2}
                           />
                           <text
                             x={pillW / 2}
-                            y={6.2}
+                            y={13.2}
                             textAnchor="middle"
-                            fontSize={4.5}
+                            fontSize={10}
                             fontWeight="900"
                             fill={lumColor}
                           >
@@ -6067,8 +6255,17 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 
                 const anchor = labelLayouts.pruningAnchors.get(pd.id);
                 const layout = labelLayouts.pruningLayouts.get(pd.id);
-                const lx = layout?.dx ?? 13;
-                const ly = layout?.dy ?? -12;
+                const defaultPdDx = layout?.dx ?? 14;
+                const defaultPdDy = layout?.dy ?? -14;
+                const pdLbl = resolveLabelPosition(
+                  effE,
+                  effN,
+                  defaultPdDx,
+                  defaultPdDy,
+                  `pruning:${pd.id}`,
+                );
+                const lx = pdLbl.dx;
+                const ly = pdLbl.dy;
 
                 const shortSpecies = pd.species.split('(')[0].trim().slice(0, 14);
                 const actionLabel = isSuppression
@@ -6118,16 +6315,17 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                       </g>
                     )}
 
-                    {/* Leader line when label offset */}
-                    {layout?.needsLeader && (
+                    {/* Leader line when label offset or manually moved */}
+                    {(layout?.needsLeader || pdLbl.hasCustomOffset) && (
                       <line
                         x1={x}
                         y1={y}
-                        x2={x + lx + 8}
-                        y2={y + ly + 11}
+                        x2={x + lx + 12 * infoBlockScale}
+                        y2={y + ly + 14 * infoBlockScale}
                         stroke={treeColor}
                         strokeWidth={1}
-                        strokeDasharray="2 2"
+                        strokeDasharray="2.5 2"
+                        pointerEvents="none"
                       />
                     )}
 
@@ -6136,35 +6334,58 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                       <CroquiSymbol kind="ARVORE" />
                     </g>
 
-                    {/* Compact Anti-Overlap Label */}
-                    <g transform={`translate(${x + lx},${y + ly})`}>
-                      <rect
-                        x={0}
-                        y={0}
-                        width={122}
-                        height={21}
-                        rx={4}
-                        fill={labelBoxBg}
-                        stroke={treeColor}
-                        strokeWidth={0.8}
-                      />
-                      <text
-                        x={4}
-                        y={9.5}
-                        fontSize={8.5}
-                        fontWeight="800"
-                        fill={treeColor}
+                    {/* Bloco de Informação Arrastável de Poda (2.2x legível + travado em isManuallyPositioned) */}
+                    <g data-drag-target={`label-pruning:${pd.id}`}>
+                      <g
+                        transform={`translate(${x + lx},${y + ly}) scale(${infoBlockScale})`}
+                        onPointerDown={(ev) =>
+                          startLabelDrag(
+                            ev,
+                            `pruning:${pd.id}`,
+                            defaultPdDx,
+                            defaultPdDy,
+                            effE,
+                            effN,
+                          )
+                        }
+                        onClick={(ev) => {
+                          if (justDraggedLabelRef.current) ev.stopPropagation();
+                        }}
+                        className={
+                          tool === 'SELECT' && onUpdateProjectCroquiSettings
+                            ? 'cursor-grab active:cursor-grabbing'
+                            : undefined
+                        }
                       >
-                        {pd.code} | {shortSpecies}
-                      </text>
-                      <text
-                        x={4}
-                        y={18.5}
-                        fontSize={7.8}
-                        fill={basemapMode === 'SATELLITE' ? '#E2E8F0' : textMain}
-                      >
-                        {actionLabel} • MT {pd.distanceMtM}m
-                      </text>
+                        <rect
+                          x={0}
+                          y={0}
+                          width={150}
+                          height={32}
+                          rx={4}
+                          fill={isSatView ? 'rgba(9, 13, 24, 0.90)' : 'rgba(255, 255, 255, 0.96)'}
+                          stroke={treeColor}
+                          strokeWidth={1.2}
+                        />
+                        <text
+                          x={5}
+                          y={13.5}
+                          fontSize={10.5}
+                          fontWeight="800"
+                          fill={treeColor}
+                        >
+                          {pd.code} | {shortSpecies}
+                        </text>
+                        <text
+                          x={5}
+                          y={26}
+                          fontSize={9.2}
+                          fontWeight="700"
+                          fill={isSatView ? '#F1F5F9' : textMain}
+                        >
+                          {actionLabel} • MT {pd.distanceMtM}m
+                        </text>
+                      </g>
                     </g>
                   </g>
                 );
@@ -6363,38 +6584,49 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                         <circle cx={lblSvg.x} cy={lblSvg.y} r={2} fill={strokeCol} />
                       </g>
                     )}
-                    <g
-                      transform={`translate(${clX.toFixed(1)}, ${clY.toFixed(1)})`}
-                      onPointerDown={(ev) => startLabelDrag(ev, `clearance:${record.id}`)}
-                      onClick={(ev) => {
-                        if (justDraggedLabelRef.current) ev.stopPropagation();
-                      }}
-                      className={
-                        tool === 'SELECT' && onUpdateProjectCroquiSettings
-                          ? 'cursor-grab active:cursor-grabbing'
-                          : undefined
-                      }
-                    >
-                      <rect
-                        x={-88}
-                        y={-10}
-                        width={176}
-                        height={18}
-                        rx={4}
-                        fill={labelBoxBg}
-                        stroke={strokeCol}
-                        strokeWidth={0.9}
-                      />
-                      <text
-                        x={0}
-                        y={2}
-                        textAnchor="middle"
-                        fontSize={8}
-                        fontWeight="800"
-                        fill={strokeCol}
+                    <g data-drag-target={`label-clearance:${record.id}`}>
+                      <g
+                        transform={`translate(${clX.toFixed(1)}, ${clY.toFixed(1)}) scale(${infoBlockScale})`}
+                        onPointerDown={(ev) =>
+                          startLabelDrag(
+                            ev,
+                            `clearance:${record.id}`,
+                            0,
+                            0,
+                            footprint.labelAnchor.easting,
+                            footprint.labelAnchor.northing,
+                          )
+                        }
+                        onClick={(ev) => {
+                          if (justDraggedLabelRef.current) ev.stopPropagation();
+                        }}
+                        className={
+                          tool === 'SELECT' && onUpdateProjectCroquiSettings
+                            ? 'cursor-grab active:cursor-grabbing'
+                            : undefined
+                        }
                       >
-                        {footprint.summaryText}
-                      </text>
+                        <rect
+                          x={-Math.max(105, Math.min(145, footprint.summaryText.length * 3.4 + 14))}
+                          y={-12}
+                          width={Math.max(210, Math.min(290, footprint.summaryText.length * 6.8 + 28))}
+                          height={24}
+                          rx={4}
+                          fill={isSatView ? 'rgba(9, 13, 24, 0.90)' : 'rgba(255, 255, 255, 0.96)'}
+                          stroke={strokeCol}
+                          strokeWidth={1.2}
+                        />
+                        <text
+                          x={0}
+                          y={3.5}
+                          textAnchor="middle"
+                          fontSize={10.2}
+                          fontWeight="800"
+                          fill={strokeCol}
+                        >
+                          {footprint.summaryText}
+                        </text>
+                      </g>
                     </g>
                   </g>
                 );
@@ -6889,10 +7121,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
+              onMouseUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
               onPointerLeave={() => {
                 setHoverSvgPos(null);
-                handlePointerUp();
+                if (!labelDragRef.current?.active) handlePointerUp();
               }}
               onTouchStart={handleTouchStart}
               onTouchMove={handleTouchMove}
@@ -7035,16 +7268,47 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                           opacity={0.85}
                         />
                       )}
-                      <text
-                        x={lx}
-                        y={ly}
-                        textAnchor="middle"
-                        fontSize={8}
-                        fontWeight="bold"
-                        fill={col}
-                      >
-                        {sp.lengthM.toFixed(1)}m
-                      </text>
+                      <g data-drag-target={`label-span:${sp.id}`}>
+                        <g
+                          transform={`translate(${lx},${ly}) scale(${infoBlockScale})`}
+                          onPointerDown={(ev) =>
+                            startLabelDrag(
+                              ev,
+                              `span:${sp.id}`,
+                              layout ? layout.x - (p1.x + p2.x) / 2 : 0,
+                              layout ? layout.y - (p1.y + p2.y) / 2 : 0,
+                              (a.easting + b.easting) / 2,
+                              (a.northing + b.northing) / 2,
+                            )
+                          }
+                          className={
+                            tool === 'SELECT' && onUpdateProjectCroquiSettings
+                              ? 'cursor-grab active:cursor-grabbing'
+                              : undefined
+                          }
+                        >
+                          <rect
+                            x={-34}
+                            y={-10}
+                            width={68}
+                            height={20}
+                            rx={4}
+                            fill="rgba(255,255,255,0.96)"
+                            stroke={col}
+                            strokeWidth={1.2}
+                          />
+                          <text
+                            x={0}
+                            y={3.5}
+                            textAnchor="middle"
+                            fontSize={10.5}
+                            fontWeight="800"
+                            fill={col}
+                          >
+                            {sp.lengthM.toFixed(1)}m
+                          </text>
+                        </g>
+                      </g>
                     </g>
                   );
                 })}
@@ -7109,17 +7373,6 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     : null;
                   return (
                     <g key={`m-pt-${pt.id}`} transform={`translate(${x},${y})`}>
-                      {poleLbl.hasCustomOffset && (
-                        <line
-                          x1={0}
-                          y1={0}
-                          x2={lx + 10}
-                          y2={ly + 12}
-                          stroke={col}
-                          strokeWidth={0.9}
-                          strokeDasharray="2 2"
-                        />
-                      )}
                       <g transform={visualZoomScale !== 1 ? `scale(${visualZoomScale})` : undefined}>
                         <CroquiSymbol kind={symKind} />
                         <CompositePoleAttachments
@@ -7129,56 +7382,312 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                           btSectionSpanAngleDeg={poleSpanAnglesMap.get(pt.id)?.btAngle}
                         />
                       </g>
-                      <text x={lx} y={ly + 6} fontSize={5.2} fontWeight="bold" fill={col}>
-                        {pt.code} • {formatRemoPoleSpec(pt)}
-                      </text>
-                      {lumTag && lumLbl && (
-                        <>
-                          <line
-                            x1={0}
-                            y1={0}
-                            x2={lumLbl.dx + 16}
-                            y2={lumLbl.dy + 6}
+                      <g data-drag-target={`label-pole:${pt.id}`}>
+                        <line
+                          x1={0}
+                          y1={0}
+                          x2={lx + 14 * infoBlockScale}
+                          y2={ly + 12 * infoBlockScale}
+                          stroke={col}
+                          strokeWidth={1}
+                          strokeDasharray="2.5 2"
+                          opacity={poleLbl.hasCustomOffset ? 0.9 : 0.55}
+                          pointerEvents="none"
+                        />
+                        <g
+                          transform={`translate(${lx},${ly}) scale(${infoBlockScale})`}
+                          onPointerDown={(ev) =>
+                            startLabelDrag(
+                              ev,
+                              `pole:${pt.id}`,
+                              layout?.dx ?? 13,
+                              layout?.dy ?? -12,
+                              pt.easting,
+                              pt.northing,
+                            )
+                          }
+                          className={
+                            tool === 'SELECT' && onUpdateProjectCroquiSettings
+                              ? 'cursor-grab active:cursor-grabbing'
+                              : undefined
+                          }
+                        >
+                          <rect
+                            x={0}
+                            y={0}
+                            width={pt.status === 'IMPLANTAR' || pt.status === 'RETIRAR' ? 128 : 112}
+                            height={pt.status === 'IMPLANTAR' || pt.status === 'RETIRAR' ? 40 : 29}
+                            rx={4}
+                            fill="rgba(255,255,255,0.96)"
                             stroke={col}
-                            strokeWidth={0.75}
-                            strokeDasharray="2 2"
+                            strokeWidth={1.2}
                           />
-                          <text
-                            x={lumLbl.dx}
-                            y={lumLbl.dy + 8}
-                            fontSize={7.6}
-                            fontWeight="900"
-                            fill={col}
-                          >
-                            {lumTag}
+                          <text x={5} y={13} fontSize={11.5} fontWeight="800" fill={col}>
+                            {pt.code} • {formatRemoPoleSpec(pt)}
                           </text>
-                        </>
-                      )}
-                      {curbTag && curbLbl && (
-                        <>
-                          <line
-                            x1={0}
-                            y1={0}
-                            x2={curbLbl.dx + 8}
-                            y2={curbLbl.dy + 7}
-                            stroke={curbTag.isAlert ? '#DC2626' : '#0284C7'}
-                            strokeWidth={0.8}
-                            strokeDasharray="2 2"
-                          />
-                          <text
-                            x={curbLbl.dx}
-                            y={curbLbl.dy + 9}
-                            fontSize={7.2}
-                            fontWeight="bold"
-                            fill={curbTag.isAlert ? '#DC2626' : '#0284C7'}
-                          >
-                            {curbTag.text}
+                          <text x={5} y={24.5} fontSize={9.2} fontWeight="700" fill="#0F172A">
+                            {pt.status === 'IMPLANTAR'
+                              ? `X=${pt.easting.toFixed(1)} Y=${pt.northing.toFixed(1)}`
+                              : `${pt.structureMt ?? '-'} ${pt.structureBt ?? ''}`.trim()}
                           </text>
-                        </>
-                      )}
+                          {pt.status === 'IMPLANTAR' && (
+                            <text x={5} y={35.5} fontSize={9.0} fontWeight="800" fill={col}>
+                              {pt.structureMt ?? 'N1'} {pt.structureBt ?? ''}
+                            </text>
+                          )}
+                          {pt.status === 'RETIRAR' && (
+                            <text x={5} y={35.5} fontSize={8.8} fontWeight="800" fill={CAD_COLORS.GREEN}>
+                              {resolveRemovalAnnotation(pt).slice(0, 22)}
+                            </text>
+                          )}
+                        </g>
+                      </g>
+                      {lumTag && lumLbl && (() => {
+                        const mPillW = Math.max(54, Math.min(124, lumTag.length * 6.8 + 14));
+                        return (
+                          <g data-drag-target={`label-ip:${pt.id}`}>
+                            <line
+                              x1={0}
+                              y1={0}
+                              x2={lumLbl.dx + (mPillW * infoBlockScale) / 2}
+                              y2={lumLbl.dy + 9.5 * infoBlockScale}
+                              stroke={col}
+                              strokeWidth={1}
+                              strokeDasharray="2.5 2"
+                              pointerEvents="none"
+                            />
+                            <g
+                              transform={`translate(${lumLbl.dx},${lumLbl.dy}) scale(${infoBlockScale})`}
+                              onPointerDown={(ev) =>
+                                startLabelDrag(ev, `ip:${pt.id}`, -32, -24, pt.easting, pt.northing)
+                              }
+                              className={
+                                tool === 'SELECT' && onUpdateProjectCroquiSettings
+                                  ? 'cursor-grab active:cursor-grabbing'
+                                  : undefined
+                              }
+                            >
+                              <rect
+                                x={0}
+                                y={0}
+                                width={mPillW}
+                                height={19}
+                                rx={4}
+                                fill="#FFFFFF"
+                                stroke={col}
+                                strokeWidth={1.2}
+                              />
+                              <text
+                                x={mPillW / 2}
+                                y={13.2}
+                                textAnchor="middle"
+                                fontSize={10}
+                                fontWeight="900"
+                                fill={col}
+                              >
+                                {lumTag}
+                              </text>
+                            </g>
+                          </g>
+                        );
+                      })()}
+                      {curbTag && curbLbl && (() => {
+                        const mTagW = Math.max(118, Math.min(240, curbTag.text.length * 6.2 + 16));
+                        const mTagCol = curbTag.isAlert ? '#DC2626' : '#0284C7';
+                        return (
+                          <g data-drag-target={`label-curb:${pt.id}`}>
+                            <line
+                              x1={0}
+                              y1={0}
+                              x2={curbLbl.dx + 12 * infoBlockScale}
+                              y2={curbLbl.dy + 10 * infoBlockScale}
+                              stroke={mTagCol}
+                              strokeWidth={1}
+                              strokeDasharray="2.5 2"
+                              pointerEvents="none"
+                            />
+                            <g
+                              transform={`translate(${curbLbl.dx},${curbLbl.dy}) scale(${infoBlockScale})`}
+                              onPointerDown={(ev) =>
+                                startLabelDrag(ev, `curb:${pt.id}`, 14, 22, pt.easting, pt.northing)
+                              }
+                              className={
+                                tool === 'SELECT' && onUpdateProjectCroquiSettings
+                                  ? 'cursor-grab active:cursor-grabbing'
+                                  : undefined
+                              }
+                            >
+                              <rect
+                                x={0}
+                                y={0}
+                                width={mTagW}
+                                height={22}
+                                rx={4}
+                                fill="#FFFFFF"
+                                stroke={mTagCol}
+                                strokeWidth={1.2}
+                              />
+                              <text
+                                x={6}
+                                y={14.5}
+                                fontSize={10}
+                                fontWeight="800"
+                                fill={mTagCol}
+                              >
+                                {curbTag.text}
+                              </text>
+                            </g>
+                          </g>
+                        );
+                      })()}
                     </g>
                   );
                 })}
+
+                {showPrunings &&
+                  prunings.map((pd) => {
+                    const { x, y } = proj.toSvg(pd.easting, pd.northing);
+                    const layout = labelLayouts.pruningLayouts.get(pd.id);
+                    const defaultPdDx = layout?.dx ?? 14;
+                    const defaultPdDy = layout?.dy ?? -14;
+                    const pdLbl = resolveLabelPosition(
+                      pd.easting,
+                      pd.northing,
+                      defaultPdDx,
+                      defaultPdDy,
+                      `pruning:${pd.id}`,
+                    );
+                    const shortSpecies = pd.species.split('(')[0].trim().slice(0, 14);
+                    const actionLabel =
+                      pd.pruningType === 'SUPRESSAO'
+                        ? 'PODAR (Supressão)'
+                        : pd.pruningType === 'PESADA'
+                          ? 'PODAR (Pesada)'
+                          : 'PODAR';
+                    return (
+                      <g key={`m-pd-${pd.id}`}>
+                        <g transform={`translate(${x},${y})`}>
+                          <CroquiSymbol kind="ARVORE" />
+                        </g>
+                        <g data-drag-target={`label-pruning:${pd.id}`}>
+                          <line
+                            x1={x}
+                            y1={y}
+                            x2={x + pdLbl.dx + 12 * infoBlockScale}
+                            y2={y + pdLbl.dy + 14 * infoBlockScale}
+                            stroke={CAD_COLORS.GREEN}
+                            strokeWidth={1}
+                            strokeDasharray="2.5 2"
+                            pointerEvents="none"
+                          />
+                          <g
+                            transform={`translate(${x + pdLbl.dx},${y + pdLbl.dy}) scale(${infoBlockScale})`}
+                            onPointerDown={(ev) =>
+                              startLabelDrag(
+                                ev,
+                                `pruning:${pd.id}`,
+                                defaultPdDx,
+                                defaultPdDy,
+                                pd.easting,
+                                pd.northing,
+                              )
+                            }
+                            className={
+                              tool === 'SELECT' && onUpdateProjectCroquiSettings
+                                ? 'cursor-grab active:cursor-grabbing'
+                                : undefined
+                            }
+                          >
+                            <rect
+                              x={0}
+                              y={0}
+                              width={150}
+                              height={32}
+                              rx={4}
+                              fill="#FFFFFF"
+                              stroke={CAD_COLORS.GREEN}
+                              strokeWidth={1.2}
+                            />
+                            <text x={5} y={13.5} fontSize={10.5} fontWeight="800" fill="#15803D">
+                              {pd.code} | {shortSpecies}
+                            </text>
+                            <text x={5} y={26} fontSize={9.2} fontWeight="700" fill="#0F172A">
+                              {actionLabel} • MT {pd.distanceMtM}m
+                            </text>
+                          </g>
+                        </g>
+                      </g>
+                    );
+                  })}
+
+                {showClearances &&
+                  layerVisibility.dimensions &&
+                  clearanceFootprints.map(({ record, footprint }) => {
+                    const clLbl = resolveLabelPosition(
+                      footprint.labelAnchor.easting,
+                      footprint.labelAnchor.northing,
+                      0,
+                      0,
+                      `clearance:${record.id}`,
+                    );
+                    const strokeCol = footprint.unsafe ? '#DC2626' : '#D97706';
+                    const boxW = Math.max(210, Math.min(290, footprint.summaryText.length * 6.8 + 28));
+                    return (
+                      <g key={`m-cl-${record.id}`} data-drag-target={`label-clearance:${record.id}`}>
+                        {clLbl.hasCustomOffset && Math.hypot(clLbl.dx, clLbl.dy) > 4 && (
+                          <line
+                            x1={clLbl.baseX}
+                            y1={clLbl.baseY}
+                            x2={clLbl.x}
+                            y2={clLbl.y}
+                            stroke={strokeCol}
+                            strokeWidth={1}
+                            strokeDasharray="2.5 2"
+                            pointerEvents="none"
+                          />
+                        )}
+                        <g
+                          transform={`translate(${clLbl.x.toFixed(1)}, ${clLbl.y.toFixed(1)}) scale(${infoBlockScale})`}
+                          onPointerDown={(ev) =>
+                            startLabelDrag(
+                              ev,
+                              `clearance:${record.id}`,
+                              0,
+                              0,
+                              footprint.labelAnchor.easting,
+                              footprint.labelAnchor.northing,
+                            )
+                          }
+                          className={
+                            tool === 'SELECT' && onUpdateProjectCroquiSettings
+                              ? 'cursor-grab active:cursor-grabbing'
+                              : undefined
+                          }
+                        >
+                          <rect
+                            x={-boxW / 2}
+                            y={-12}
+                            width={boxW}
+                            height={24}
+                            rx={4}
+                            fill="#FFFFFF"
+                            stroke={strokeCol}
+                            strokeWidth={1.2}
+                          />
+                          <text
+                            x={0}
+                            y={3.5}
+                            textAnchor="middle"
+                            fontSize={10.2}
+                            fontWeight="800"
+                            fill={strokeCol}
+                          >
+                            {footprint.summaryText}
+                          </text>
+                        </g>
+                      </g>
+                    );
+                  })}
 
                 {cemigBlocks.map((blk) => {
                   const { x, y } = proj.toSvg(blk.easting, blk.northing);
@@ -7220,11 +7729,37 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                         </g>
                       );
                     }
-                    const pos = proj.toSvg(ann.lat, ann.lng);
+                    const annLbl = resolveLabelPosition(ann.lat, ann.lng, 0, 0, `ann:${ann.id}`);
+                    const annFont = Math.max(11, ann.fontSize ?? 11);
+                    const annBoxW = Math.max(64, ann.text.length * (annFont * 0.62) + 16);
                     return (
-                      <text key={`m-ann-${ann.id}`} x={pos.x} y={pos.y} fontSize={ann.fontSize ?? 11} fontWeight="bold" fill="#0F172A">
-                        {ann.text}
-                      </text>
+                      <g key={`m-ann-${ann.id}`} data-drag-target={`label-ann:${ann.id}`}>
+                        <g
+                          transform={`translate(${annLbl.x},${annLbl.y}) scale(${infoBlockScale})`}
+                          onPointerDown={(ev) =>
+                            startLabelDrag(ev, `ann:${ann.id}`, 0, 0, ann.lat, ann.lng)
+                          }
+                          className={
+                            tool === 'SELECT' && onUpdateProjectCroquiSettings
+                              ? 'cursor-grab active:cursor-grabbing'
+                              : undefined
+                          }
+                        >
+                          <rect
+                            x={-4}
+                            y={-annFont - 2}
+                            width={annBoxW}
+                            height={annFont + 10}
+                            rx={4}
+                            fill="#FFFFFF"
+                            stroke="#0F172A"
+                            strokeWidth={1.2}
+                          />
+                          <text x={4} y={2} fontSize={annFont} fontWeight="800" fill="#0F172A">
+                            {ann.text}
+                          </text>
+                        </g>
+                      </g>
                     );
                   })}
               </g>
@@ -7568,6 +8103,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               <BuildingClearanceFormSection
                 value={editSpanBuildingClearance}
                 onChange={setEditSpanBuildingClearance}
+                poleCode={pointMap.get(editingSpan.fromPointId)?.code || 'PT'}
+                poleHeightM={pointMap.get(editingSpan.fromPointId)?.poleHeightM ?? 11}
               />
 
               <div className="flex items-center justify-between pt-2 border-t border-slate-700/60">

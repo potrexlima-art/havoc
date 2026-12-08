@@ -235,31 +235,47 @@ export function worldOffsetToCanvasDelta(
 export function resolveLabelWorldOffset(
   entry: LabelOffsetEntry | undefined,
   legacyScalePxPerM = 8.333,
-): { worldOffsetX: number; worldOffsetY: number; hasCustomOffset: boolean } {
+): {
+  worldOffsetX: number;
+  worldOffsetY: number;
+  hasCustomOffset: boolean;
+  isManuallyPositioned: boolean;
+} {
   if (!entry) {
-    return { worldOffsetX: 0, worldOffsetY: 0, hasCustomOffset: false };
+    return {
+      worldOffsetX: 0,
+      worldOffsetY: 0,
+      hasCustomOffset: false,
+      isManuallyPositioned: false,
+    };
   }
   const wx =
-    typeof entry.customOffsetUtmX === 'number' && Number.isFinite(entry.customOffsetUtmX)
-      ? entry.customOffsetUtmX
-      : typeof entry.worldOffsetX === 'number' && Number.isFinite(entry.worldOffsetX)
-        ? entry.worldOffsetX
-        : typeof entry.dE === 'number' && Number.isFinite(entry.dE)
-          ? entry.dE
-          : (entry.dx ?? 0) / Math.max(0.05, legacyScalePxPerM);
+    typeof entry.manualOffsetUtmX === 'number' && Number.isFinite(entry.manualOffsetUtmX)
+      ? entry.manualOffsetUtmX
+      : typeof entry.customOffsetUtmX === 'number' && Number.isFinite(entry.customOffsetUtmX)
+        ? entry.customOffsetUtmX
+        : typeof entry.worldOffsetX === 'number' && Number.isFinite(entry.worldOffsetX)
+          ? entry.worldOffsetX
+          : typeof entry.dE === 'number' && Number.isFinite(entry.dE)
+            ? entry.dE
+            : (entry.dx ?? 0) / Math.max(0.05, legacyScalePxPerM);
   const wy =
-    typeof entry.customOffsetUtmY === 'number' && Number.isFinite(entry.customOffsetUtmY)
-      ? entry.customOffsetUtmY
-      : typeof entry.worldOffsetY === 'number' && Number.isFinite(entry.worldOffsetY)
-        ? entry.worldOffsetY
-        : typeof entry.dN === 'number' && Number.isFinite(entry.dN)
-          ? entry.dN
-          : -(entry.dy ?? 0) / Math.max(0.05, legacyScalePxPerM);
+    typeof entry.manualOffsetUtmY === 'number' && Number.isFinite(entry.manualOffsetUtmY)
+      ? entry.manualOffsetUtmY
+      : typeof entry.customOffsetUtmY === 'number' && Number.isFinite(entry.customOffsetUtmY)
+        ? entry.customOffsetUtmY
+        : typeof entry.worldOffsetY === 'number' && Number.isFinite(entry.worldOffsetY)
+          ? entry.worldOffsetY
+          : typeof entry.dN === 'number' && Number.isFinite(entry.dN)
+            ? entry.dN
+            : -(entry.dy ?? 0) / Math.max(0.05, legacyScalePxPerM);
 
+  const isManuallyPositioned = Boolean(entry.isManuallyPositioned);
   const hasCustomOffset =
+    isManuallyPositioned ||
     Math.hypot(wx, wy) > 0.05 ||
     Math.hypot(entry.dx ?? 0, entry.dy ?? 0) > 1;
-  return { worldOffsetX: wx, worldOffsetY: wy, hasCustomOffset };
+  return { worldOffsetX: wx, worldOffsetY: wy, hasCustomOffset, isManuallyPositioned };
 }
 
 /**

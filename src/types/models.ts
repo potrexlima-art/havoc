@@ -141,6 +141,12 @@ export interface SurveyorProfile {
 }
 
 export interface LabelOffsetEntry {
+  /** Deslocamento manual absoluto em metros UTM relativo ao ponto/vão âncora */
+  manualOffsetUtmX?: number;
+  manualOffsetUtmY?: number;
+  /** Coordenada geográfica manual opcional (para anotações/blocos livres) */
+  manualLat?: number;
+  manualLng?: number;
   worldOffsetX?: number;
   worldOffsetY?: number;
   customOffsetUtmX?: number;
@@ -172,6 +178,8 @@ export interface ProjectCroquiSettings {
   panDE?: number;
   panDN?: number;
   labelOffsets?: Record<string, LabelOffsetEntry>;
+  /** Multiplicador manual dos blocos de informação / etiquetas (0.70 a 2.00; padrão 1.0) */
+  labelScale?: number;
   exportMode?: 'AUTO_SCALE' | 'MANUAL';
   exportScaleDenom?: 500 | 1000 | 2000;
   exportFormatRule?: 'AUTO' | 'A4' | 'A3' | 'A2' | 'A1';
@@ -370,11 +378,19 @@ export type BuildingClearanceSolution =
   | 'DESLOCAMENTO_POSTE'
   | 'ISOLAMENTO_PROVISORIO';
 
+export type BuildingClearanceSide = 'DIREITO' | 'ESQUERDO';
+
 export interface BuildingClearanceAssessment {
   enabled: boolean;
   buildingType: BuildingClearanceObstacleType;
   horizontalDistM?: number;
   verticalDistM?: number;
+  /** Altura do cabo mais baixo ao solo / passeio (H em m) */
+  cableHeightM?: number;
+  /** Largura da calçada / passeio (m) — opcional */
+  sidewalkWidthM?: number;
+  /** Lado da edificação em relação à rede (Direito ou Esquerdo) */
+  buildingSide?: BuildingClearanceSide;
   voltageLevel: BuildingClearanceVoltageLevel;
   normativeStatus: BuildingClearanceNormativeStatus;
   recommendedSolution: BuildingClearanceSolution;

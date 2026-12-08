@@ -3,7 +3,10 @@ import { jsPDF } from 'jspdf';
 import {
   HAVOC_AUTHORSHIP_FOOTER,
   HAVOC_CEMIG_HEADER_TITLE,
+  formatCleanLuminaireBalloon,
+  formatRemoPoleSpec,
 } from '../remoCemigFormatting';
+import { resolveLabelWorldOffset } from '../croquiViewport';
 import {
   PAVEMENT_CUT_LABELS,
   POLE_TYPE_LABELS,
@@ -18,6 +21,11 @@ import { generateDxfString } from './dxfExporter';
 import { generateKmlString } from './kmlExporter';
 import { generateCsvString } from './spreadsheetExporter';
 import { collectAllProjectPhotos } from './photoGalleryExporter';
+import {
+  drawBuildingClearanceCrossSectionPdf,
+  drawBuildingClearanceMiniPlanPdf,
+  type BuildingClearanceDrawingData,
+} from './buildingClearanceDrawings';
 import { dataUrlToUint8Array, type ExportBundle } from './types';
 
 function escapeXml(str: string): string {
@@ -341,60 +349,149 @@ export function generateVectorFallbackCroquiPdfBlob(
     }
   }
 
+  const labelOffsets = bundle.project.croquiSettings?.labelOffsets ?? {};
+  const labelScale = Math.max(
+    0.7,
+    Math.min(2.0, bundle.project.croquiSettings?.labelScale ?? 1),
+  );
   const ptMap = new Map(bundle.points.map((p) => [p.id, p]));
+  const boxFill: [number, number, number] = options.darkSatelliteStyle
+    ? [15, 23, 42]
+    : [255, 255, 255];
+  const txtMain: [number, number, number] = options.darkSatelliteStyle
+    ? [248, 250, 252]
+    : [15, 23, 42];
+
   for (const sp of bundle.spans) {
     const a = ptMap.get(sp.fromPointId);
     const b = ptMap.get(sp.toPointId);
     if (!a || !b) continue;
     const p1 = toMm(a.easting, a.northing);
     const p2 = toMm(b.easting, b.northing);
-    if (sp.installationType === 'SUBTERRANEO') {
-      doc.setDrawColor(245, 158, 11);
-    } else if (sp.status === 'IMPLANTAR') {
-      doc.setDrawColor(239, 68, 68);
-    } else if (sp.status === 'RETIRAR') {
-      doc.setDrawColor(34, 197, 94);
-    } else {
-      doc.setDrawColor(37, 99, 235);
-    }
+    const strokeRgb: [number, number, number] =
+      sp.installationType === 'SUBTERRANEO'
+        ? [245, 158, 11]
+        : sp.status === 'IMPLANTAR'
+          ? [239, 68, 68]
+          : sp.status === 'RETIRAR'
+            ? [34, 197, 94]
+            : [37, 99, 235];
+    doc.setDrawColor(...strokeRgb);
     doc.setLineWidth(0.55);
     doc.line(p1.x, p1.y, p2.x, p2.y);
+
     const effLen = resolveEffectiveSpanLengthM(sp);
-    doc.setFontSize(6);
-    doc.setTextColor(
-      options.darkSatelliteStyle ? 248 : 15,
-      options.darkSatelliteStyle ? 250 : 23,
-      options.darkSatelliteStyle ? 252 : 42,
-    );
-    doc.text(
-      `${effLen.toFixed(1)}m${sp.installationType === 'SUBTERRANEO' ? ' SUBT.' : ''}`,
-      (p1.x + p2.x) / 2,
-      (p1.y + p2.y) / 2 - 1,
-      { align: 'center' },
-    );
+    const spanTxt = `${effLen.toFixed(1)}m${sp.installationType === 'SUBTERRANEO' ? ' SUBT.' : ''}`;
+    const midE = (a.easting + b.easting) / 2;
+    const midN = (a.northing + b.northing) / 2;
+    const spOff = resolveLabelWorldOffset(labelOffsets[`span:${sp.id}`]);
+    const baseMm = toMm(midE, midN);
+    const lblMm = spOff.hasCustomOffset
+      ? toMm(midE + spOff.worldOffsetX, midN + spOff.worldOffsetY)
+      : { x: baseMm.x, y: baseMm.y - 2.5 };
+    if (spOff.hasCustomOffset) {
+      doc.setLineWidth(0.25);
+      doc.line(baseMm.x, baseMm.y, lblMm.x, lblMm.y);
+    }
+    const fontPt = Number((7.8 * labelScale).toFixed(1));
+    const boxW = Math.max(12, spanTxt.length * 1.45 * labelScale + 3);
+    const boxH = 4.2 * labelScale;
+    doc.setFillColor(...boxFill);
+    doc.setDrawColor(...strokeRgb);
+    doc.setLineWidth(0.32);
+    doc.roundedRect(lblMm.x - boxW / 2, lblMm.y - boxH / 2, boxW, boxH, 0.8, 0.8, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(fontPt);
+    doc.setTextColor(...strokeRgb);
+    doc.text(spanTxt, lblMm.x, lblMm.y + boxH * 0.22, { align: 'center' });
   }
 
   for (const pt of bundle.points) {
     const c = toMm(pt.easting, pt.northing);
+    const ptRgb: [number, number, number] =
+      pt.status === 'IMPLANTAR'
+        ? [239, 68, 68]
+        : pt.status === 'RETIRAR'
+          ? [34, 197, 94]
+          : [37, 99, 235];
     if (pt.status === 'IMPLANTAR') {
-      doc.setFillColor(239, 68, 68);
-      doc.setDrawColor(239, 68, 68);
+      doc.setFillColor(...ptRgb);
+      doc.setDrawColor(...ptRgb);
       doc.circle(c.x, c.y, 1.4, 'FD');
-    } else if (pt.status === 'RETIRAR') {
-      doc.setDrawColor(34, 197, 94);
-      doc.circle(c.x, c.y, 1.4, 'D');
     } else {
-      doc.setDrawColor(37, 99, 235);
+      doc.setDrawColor(...ptRgb);
       doc.circle(c.x, c.y, 1.4, 'D');
     }
-    doc.setFontSize(6.2);
+
+    const poleOff = resolveLabelWorldOffset(labelOffsets[`pole:${pt.id}`]);
+    const lblPos = poleOff.hasCustomOffset
+      ? toMm(pt.easting + poleOff.worldOffsetX, pt.northing + poleOff.worldOffsetY)
+      : { x: c.x + 2.5, y: c.y - 5.5 * labelScale };
+    const line1 = `${pt.code} • ${formatRemoPoleSpec(pt)}`;
+    const line2 =
+      pt.status === 'IMPLANTAR'
+        ? `X=${pt.easting.toFixed(1)} Y=${pt.northing.toFixed(1)}`
+        : `${pt.structureMt ?? '-'} ${pt.structureBt ?? ''}`.trim();
+    const boxW = Math.max(22, Math.max(line1.length, line2.length) * 1.45 * labelScale + 4);
+    const boxH = 7.4 * labelScale;
+    doc.setDrawColor(...ptRgb);
+    doc.setLineWidth(0.25);
+    doc.line(c.x, c.y, lblPos.x + 2, lblPos.y + boxH / 2);
+    doc.setFillColor(...boxFill);
+    doc.setLineWidth(0.32);
+    doc.roundedRect(lblPos.x, lblPos.y, boxW, boxH, 0.9, 0.9, 'FD');
     doc.setFont('helvetica', 'bold');
-    doc.setTextColor(
-      options.darkSatelliteStyle ? 250 : 15,
-      options.darkSatelliteStyle ? 204 : 23,
-      options.darkSatelliteStyle ? 21 : 42,
-    );
-    doc.text(pt.code, c.x + 1.8, c.y - 1);
+    doc.setFontSize(Number((8.2 * labelScale).toFixed(1)));
+    doc.setTextColor(...ptRgb);
+    doc.text(line1, lblPos.x + 1.4, lblPos.y + 3.1 * labelScale);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(Number((6.8 * labelScale).toFixed(1)));
+    doc.setTextColor(...txtMain);
+    doc.text(line2, lblPos.x + 1.4, lblPos.y + 6.1 * labelScale);
+
+    const lumTag = formatCleanLuminaireBalloon(pt);
+    if (lumTag) {
+      const ipOff = resolveLabelWorldOffset(labelOffsets[`ip:${pt.id}`]);
+      const ipPos = ipOff.hasCustomOffset
+        ? toMm(pt.easting + ipOff.worldOffsetX, pt.northing + ipOff.worldOffsetY)
+        : { x: c.x - 14 * labelScale, y: c.y - 6.5 * labelScale };
+      const ipW = Math.max(12, lumTag.length * 1.55 * labelScale + 3);
+      const ipH = 4.2 * labelScale;
+      doc.setDrawColor(...ptRgb);
+      doc.setLineWidth(0.25);
+      doc.line(c.x, c.y, ipPos.x + ipW / 2, ipPos.y + ipH / 2);
+      doc.setFillColor(...boxFill);
+      doc.setLineWidth(0.32);
+      doc.roundedRect(ipPos.x, ipPos.y, ipW, ipH, 0.8, 0.8, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(Number((7.4 * labelScale).toFixed(1)));
+      doc.setTextColor(...ptRgb);
+      doc.text(lumTag, ipPos.x + ipW / 2, ipPos.y + ipH * 0.7, { align: 'center' });
+    }
+  }
+
+  for (const pd of bundle.prunings ?? []) {
+    const c = toMm(pd.easting, pd.northing);
+    doc.setFillColor(34, 197, 94);
+    doc.setDrawColor(22, 163, 74);
+    doc.circle(c.x, c.y, 1.4, 'FD');
+    const pdOff = resolveLabelWorldOffset(labelOffsets[`pruning:${pd.id}`]);
+    const pdPos = pdOff.hasCustomOffset
+      ? toMm(pd.easting + pdOff.worldOffsetX, pd.northing + pdOff.worldOffsetY)
+      : { x: c.x + 2.5, y: c.y - 4.5 * labelScale };
+    const pdTxt = `${pd.code} | ${pd.species.split('(')[0].trim().slice(0, 14)}`;
+    const pdW = Math.max(20, pdTxt.length * 1.4 * labelScale + 4);
+    const pdH = 4.8 * labelScale;
+    doc.setDrawColor(22, 163, 74);
+    doc.setLineWidth(0.25);
+    doc.line(c.x, c.y, pdPos.x + 1.5, pdPos.y + pdH / 2);
+    doc.setFillColor(...boxFill);
+    doc.setLineWidth(0.32);
+    doc.roundedRect(pdPos.x, pdPos.y, pdW, pdH, 0.8, 0.8, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(Number((7.5 * labelScale).toFixed(1)));
+    doc.setTextColor(22, 163, 74);
+    doc.text(pdTxt, pdPos.x + 1.4, pdPos.y + pdH * 0.68);
   }
 
   for (const ann of bundle.annotations ?? []) {
@@ -409,14 +506,20 @@ export function generateVectorFallbackCroquiPdfBlob(
       (Math.abs(ann.lng) > 180
         ? ann.lng
         : latLngToUtm(ann.lat, ann.lng, bundle.project.utmZone).northing);
-    const c = toMm(e, n);
-    doc.setFontSize(6);
-    doc.setTextColor(
-      options.darkSatelliteStyle ? 248 : 15,
-      options.darkSatelliteStyle ? 250 : 23,
-      options.darkSatelliteStyle ? 252 : 42,
-    );
-    doc.text(ann.text, c.x, c.y);
+    const annOff = resolveLabelWorldOffset(labelOffsets[`ann:${ann.id}`]);
+    const c = annOff.hasCustomOffset
+      ? toMm(e + annOff.worldOffsetX, n + annOff.worldOffsetY)
+      : toMm(e, n);
+    const annW = Math.max(14, ann.text.length * 1.5 * labelScale + 3);
+    const annH = 4.6 * labelScale;
+    doc.setFillColor(...boxFill);
+    doc.setDrawColor(245, 158, 11);
+    doc.setLineWidth(0.32);
+    doc.roundedRect(c.x - 1, c.y - annH + 1, annW, annH, 0.8, 0.8, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(Number((7.8 * labelScale).toFixed(1)));
+    doc.setTextColor(...txtMain);
+    doc.text(ann.text, c.x + 0.8, c.y);
   }
 
   const sy = drawY + drawH;
@@ -790,18 +893,7 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
     }
   }
 
-  interface AssessmentCard {
-    refId: string;
-    easting: number;
-    northing: number;
-    elevation: number;
-    buildingTypeLabel: string;
-    horizontalDistM?: number;
-    verticalDistM?: number;
-    voltageLabel: string;
-    status: 'CONFORME' | 'IRREGULAR_RISCO' | 'CRITICO_EMERGENCIAL';
-    statusLabel: string;
-    solutionLabel: string;
+  interface AssessmentCard extends BuildingClearanceDrawingData {
     notes: string;
     photoDataUrl?: string;
   }
@@ -813,12 +905,21 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
     if (!bc || !bc.enabled) continue;
     cards.push({
       refId: pt.code,
+      poleCode: pt.code,
+      poleSpecLabel: formatRemoPoleSpec(pt),
+      poleHeightM: pt.poleHeightM,
+      pointId: pt.id,
       easting: pt.easting,
       northing: pt.northing,
       elevation: pt.elevation,
+      buildingType: bc.buildingType,
       buildingTypeLabel: OBSTACLE_LABELS[bc.buildingType] ?? bc.buildingType,
       horizontalDistM: bc.horizontalDistM,
       verticalDistM: bc.verticalDistM,
+      cableHeightM: bc.cableHeightM,
+      sidewalkWidthM: bc.sidewalkWidthM,
+      buildingSide: bc.buildingSide ?? 'DIREITO',
+      voltageLevel: bc.voltageLevel,
       voltageLabel: VOLTAGE_LABELS[bc.voltageLevel] ?? bc.voltageLevel,
       status: bc.normativeStatus,
       statusLabel: NORMATIVE_LABELS[bc.normativeStatus] ?? bc.normativeStatus,
@@ -837,12 +938,22 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
     if (!a || !b) continue;
     cards.push({
       refId: `Vão ${a.code} -> ${b.code}`,
+      poleCode: a.code,
+      poleSpecLabel: formatRemoPoleSpec(a),
+      poleHeightM: a.poleHeightM,
+      fromPointId: a.id,
+      toPointId: b.id,
       easting: (a.easting + b.easting) / 2,
       northing: (a.northing + b.northing) / 2,
       elevation: (a.elevation + b.elevation) / 2,
+      buildingType: bc.buildingType,
       buildingTypeLabel: OBSTACLE_LABELS[bc.buildingType] ?? bc.buildingType,
       horizontalDistM: bc.horizontalDistM,
       verticalDistM: bc.verticalDistM,
+      cableHeightM: bc.cableHeightM ?? sp.lowestCableHeightM,
+      sidewalkWidthM: bc.sidewalkWidthM,
+      buildingSide: bc.buildingSide ?? 'DIREITO',
+      voltageLevel: bc.voltageLevel,
       voltageLabel: VOLTAGE_LABELS[bc.voltageLevel] ?? bc.voltageLevel,
       status: bc.normativeStatus,
       statusLabel: NORMATIVE_LABELS[bc.normativeStatus] ?? bc.normativeStatus,
@@ -864,14 +975,29 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
       cl.dimensions?.verticalM ??
       cl.dimensions?.vM ??
       cl.dimensions?.afastamentoV;
+    const cHeight =
+      cl.dimensions?.alturaCaboM ??
+      cl.dimensions?.cableHeightM ??
+      cl.dimensions?.hSoloM;
     cards.push({
       refId: `${cl.code}${pt ? ` (${pt.code})` : ''}`,
+      poleCode: pt?.code || cl.code,
+      poleSpecLabel: pt ? formatRemoPoleSpec(pt) : '11m',
+      poleHeightM: pt?.poleHeightM ?? 11,
+      pointId: pt?.id,
+      clearanceCode: cl.code,
+      clearanceRecord: cl,
       easting: cl.anchorEasting || pt?.easting || 0,
       northing: cl.anchorNorthing || pt?.northing || 0,
       elevation: cl.anchorElevation || pt?.elevation || 0,
+      buildingType: 'RESIDENCIAL',
       buildingTypeLabel: cl.title || `Situação ${cl.situationNumber}`,
       horizontalDistM: typeof hDist === 'number' ? hDist : undefined,
       verticalDistM: typeof vDist === 'number' ? vDist : undefined,
+      cableHeightM: typeof cHeight === 'number' ? cHeight : undefined,
+      sidewalkWidthM: undefined,
+      buildingSide: 'DIREITO',
+      voltageLevel: 'MT_CONVENCIONAL',
       voltageLabel: `Situação CEMIG ${cl.situationNumber}`,
       status: 'IRREGULAR_RISCO',
       statusLabel: `Situação ${cl.situationNumber} — Avaliar Afastamento`,
@@ -924,8 +1050,11 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
   }
 
   for (const card of cards) {
-    const needed = card.photoDataUrl ? 62 : 34;
-    if (y + needed > 282) {
+    const drawingBlockH = 68;
+    const photoBlockH = card.photoDataUrl ? 56 : 0;
+    const headerAndMetaH = 35;
+    const cardTotalH = headerAndMetaH + drawingBlockH + photoBlockH + 4;
+    if (y + cardTotalH > 282) {
       doc.addPage();
       page += 1;
       addCemigHeaderAndFooter(
@@ -940,8 +1069,8 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
 
     const isAlert = card.status !== 'CONFORME';
     doc.setDrawColor(isAlert ? 220 : 148, isAlert ? 38 : 163, isAlert ? 38 : 184);
-    doc.setLineWidth(isAlert ? 0.6 : 0.3);
-    doc.rect(10, y, 190, needed - 3);
+    doc.setLineWidth(isAlert ? 0.55 : 0.32);
+    doc.rect(10, y, 190, cardTotalH - 2);
 
     doc.setFillColor(isAlert ? 254 : 248, isAlert ? 226 : 250, isAlert ? 226 : 252);
     doc.rect(10, y, 190, 7, 'F');
@@ -950,41 +1079,61 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
     doc.setTextColor(isAlert ? 185 : 15, isAlert ? 28 : 23, isAlert ? 28 : 42);
     doc.text(`${card.refId}  •  ${card.statusLabel}`, 13, y + 4.8);
 
-    const textWidth = card.photoDataUrl ? 128 : 182;
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.8);
+    doc.setFontSize(7.6);
     doc.setTextColor(30, 41, 59);
     doc.text(
-      `UTM E:${card.easting.toFixed(2)} | N:${card.northing.toFixed(2)} | Z:${card.elevation.toFixed(2)}m`.slice(0, 90),
+      `UTM E:${card.easting.toFixed(2)} | N:${card.northing.toFixed(2)} | Z:${card.elevation.toFixed(2)}m | Lado Edificação: ${card.buildingSide}`.slice(0, 112),
       13,
-      y + 12,
+      y + 11.8,
     );
     doc.text(
-      `Edificação: ${card.buildingTypeLabel} | Tensão: ${card.voltageLabel}`.slice(0, 95),
+      `Edificação: ${card.buildingTypeLabel} | Tensão: ${card.voltageLabel}`.slice(0, 112),
       13,
-      y + 16.5,
+      y + 16.0,
     );
     doc.text(
-      `Dist. Horizontal: ${card.horizontalDistM !== undefined ? `${card.horizontalDistM.toFixed(2)} m` : '-'} | Dist. Vertical: ${card.verticalDistM !== undefined ? `${card.verticalDistM.toFixed(2)} m` : '-'}`,
+      `dH: ${card.horizontalDistM !== undefined ? `${card.horizontalDistM.toFixed(2).replace('.', ',')} m` : 'N/I'} | dV: ${card.verticalDistM !== undefined ? `${card.verticalDistM.toFixed(2).replace('.', ',')} m` : 'N/I'} | Altura Cabo (H): ${card.cableHeightM !== undefined ? `${card.cableHeightM.toFixed(2).replace('.', ',')} m` : 'N/I'}${card.sidewalkWidthM !== undefined ? ` | Calçada: ${card.sidewalkWidthM.toFixed(2).replace('.', ',')} m` : ''}`,
       13,
-      y + 21,
+      y + 20.2,
     );
     doc.setFont('helvetica', 'bold');
-    doc.text(`Solução: ${card.solutionLabel}`.slice(0, 95), 13, y + 25.5);
+    doc.text(`Solução: ${card.solutionLabel}`.slice(0, 112), 13, y + 24.4);
     doc.setFont('helvetica', 'normal');
-    const obsLines = doc.splitTextToSize(`Obs: ${card.notes}`, textWidth);
-    doc.text(obsLines.slice(0, 3), 13, y + 30);
+    const obsLines = doc.splitTextToSize(`Obs: ${card.notes}`, 184);
+    doc.text(obsLines.slice(0, 2), 13, y + 28.4);
+
+    // Dois desenhos técnicos vetoriais cotados lado a lado:
+    // Esquerda (112mm): Corte Transversal Cotado | Direita (70mm): Mini-Planta Georreferenciada
+    const drawTopY = y + headerAndMetaH;
+    drawBuildingClearanceCrossSectionPdf(doc, 13, drawTopY, 112, drawingBlockH, card);
+    drawBuildingClearanceMiniPlanPdf(doc, 127, drawTopY, 70, drawingBlockH, card, bundle);
 
     if (card.photoDataUrl) {
+      const photoTopY = drawTopY + drawingBlockH + 2.5;
       try {
         const fmt = card.photoDataUrl.includes('image/png') ? 'PNG' : 'JPEG';
-        doc.addImage(card.photoDataUrl, fmt, 146, y + 9, 51, 46);
+        doc.setDrawColor(203, 213, 225);
+        doc.setLineWidth(0.25);
+        doc.rect(13, photoTopY, 184, photoBlockH - 3.5);
+        doc.addImage(card.photoDataUrl, fmt, 14, photoTopY + 1, 90, photoBlockH - 5.5);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.4);
+        doc.setTextColor(15, 23, 42);
+        doc.text('REGISTRO FOTOGRÁFICO DE CAMPO', 108, photoTopY + 7);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.0);
+        doc.setTextColor(51, 65, 85);
+        doc.text(`Ponto / Vão: ${card.refId}`, 108, photoTopY + 13);
+        doc.text(`Coordenadas: E:${card.easting.toFixed(2)} N:${card.northing.toFixed(2)}`, 108, photoTopY + 18);
+        doc.text(`Situação: ${card.statusLabel}`.slice(0, 52), 108, photoTopY + 23);
+        doc.text(`Solução: ${card.solutionLabel}`.slice(0, 52), 108, photoTopY + 28);
       } catch {
         // skip broken preview
       }
     }
 
-    y += needed + 2;
+    y += cardTotalH + 2;
   }
 
   return doc.output('blob');
