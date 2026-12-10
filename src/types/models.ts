@@ -332,7 +332,9 @@ export interface SurveyPoint {
   poleLoadDaN?: number | null; // e.g. 150, 300, 400, 600, 1000, 1500, 2000 (opcional / null para Aço, Ornamental, QM, CP)
   heightLoadLegible?: boolean; // Bloco 1: Legível [Sim/Não]
   structureMt?: string; // e.g. N1, N2, N3, N4, B1..B4, M1..M4, CE1..CE4
-  structureBt?: string; // e.g. SI-1, SI-2, SI-3, SI-4
+  structureMtSecondary?: string; // 2ª estrutura MT no mesmo poste (ex.: CE4 em CE3 + CE4)
+  structureBt?: string; // e.g. SI-1, SI-2, SI-3, SI-4, S1..S4
+  structureBtSecondary?: string; // 2ª estrutura BT no mesmo poste (ex.: SI-3 em SI-1 + SI-3 ou S3 em S1 + S3)
   structureConfig?: StructureConfig; // Bloco 2: Passante ou Encabeçada
   physicalCondition?: PolePhysicalCondition; // Condição física do poste
   crossarmCondition?: CrossarmCondition; // Condição da cruzeta
@@ -468,6 +470,7 @@ export interface NetworkSpan {
   cableType: string; // Combined summary, e.g. "MT: 3x1/0 AWG CAA | BT: 3x70+54,6 mm² Al Mux"
   cableMt?: string;
   cableBt?: string;
+  btTopology?: 'MULTIPLEXADA' | 'CONVENCIONAL'; // Tipo de rede BT (Multiplexada ou Convencional com isolador roldana)
   lengthM: number;
   manualLengthM?: number;
   installationType?: 'AEREO' | 'SUBTERRANEO';
@@ -883,6 +886,7 @@ export interface AppSettings {
   defaultSurveyorProfile?: SurveyorProfile;
   voiceTtsEnabled: boolean;
   tabletRamSaverMode?: boolean;
+  gpsEnabled?: boolean; // true = GPS ATIVO (padrão); false = GPS INATIVO (Modo Escritório)
   cachedWeather?: WeatherSnapshot;
 }
 

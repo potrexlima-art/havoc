@@ -15,6 +15,89 @@ export const HAVOC_AUTHORSHIP_FOOTER =
   'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda';
 
 /**
+ * Divide uma string de estrutura composta (`CE3 + CE4`, `SI-1 / SI-3`, `S1, S3`)
+ * sem quebrar o hífen interno de códigos como `SI-1`..`SI-4` ou `BECO-ANCORAGEM`.
+ */
+export function splitStructureCodes(raw?: string): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[+/,;]+/)
+    .map((s) => s.trim())
+    .filter((s) => Boolean(s) && s !== '-');
+}
+
+export function getPointMtStructures(
+  pt: Pick<SurveyPoint, 'structureMt' | 'structureMtSecondary'>,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const code of [
+    ...splitStructureCodes(pt.structureMt),
+    ...splitStructureCodes(pt.structureMtSecondary),
+  ]) {
+    const key = code.toUpperCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(code);
+    }
+  }
+  return out;
+}
+
+export function getPointBtStructures(
+  pt: Pick<SurveyPoint, 'structureBt' | 'structureBtSecondary'>,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const code of [
+    ...splitStructureCodes(pt.structureBt),
+    ...splitStructureCodes(pt.structureBtSecondary),
+  ]) {
+    const key = code.toUpperCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(code);
+    }
+  }
+  return out;
+}
+
+/**
+ * Formata múltiplas estruturas no padrão CEMIG de croqui:
+ * - Sem hífen interno (ex.: `['CE3', 'CE4']` -> `'CE3-CE4'`, `['S1', 'S3']` -> `'S1-S3'`)
+ * - Com hífen interno (ex.: `['SI-1', 'SI-3']` -> `'SI-1+SI-3'`)
+ */
+export function formatStructureCodeGroup(codes: string[]): string {
+  if (codes.length === 0) return '';
+  if (codes.length === 1) return codes[0];
+  const hasInternalDash = codes.some((c) => c.includes('-'));
+  return codes.join(hasInternalDash ? '+' : '-');
+}
+
+export function formatPointMtStructureLabel(
+  pt: Pick<SurveyPoint, 'structureMt' | 'structureMtSecondary'>,
+): string {
+  return formatStructureCodeGroup(getPointMtStructures(pt));
+}
+
+export function formatPointBtStructureLabel(
+  pt: Pick<SurveyPoint, 'structureBt' | 'structureBtSecondary'>,
+): string {
+  return formatStructureCodeGroup(getPointBtStructures(pt));
+}
+
+export function formatCombinedPoleStructures(
+  pt: Pick<
+    SurveyPoint,
+    'structureMt' | 'structureMtSecondary' | 'structureBt' | 'structureBtSecondary'
+  >,
+): string {
+  return [formatPointMtStructureLabel(pt), formatPointBtStructureLabel(pt)]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/**
  * Formats height/load/type into CEMIG board shorthand cleanly:
  * - Steel/Ornamental/QM/CP without daN -> `Aço 8m`, `Ornamental 4m`, `QM/CM`, `CP`
  * - Concrete with daN -> `11-300DT`, `10-150L`, `10-300`
@@ -230,12 +313,22 @@ export function formatCemigTransformerLabel(pt: SurveyPoint): string | undefined
  * `N4`, `M4`, `U3`, `U4`, `B4`, `BECO-ANCORAGEM`) or explicit manual flag `hasDeadEndArrows`.
  */
 export function isDeadEndStructure(
-  pt: Pick<SurveyPoint, 'structureMt' | 'structureBt' | 'structureConfig' | 'hasDeadEndArrows'>,
+  pt: Pick<
+    SurveyPoint,
+    | 'structureMt'
+    | 'structureMtSecondary'
+    | 'structureBt'
+    | 'structureBtSecondary'
+    | 'structureConfig'
+    | 'hasDeadEndArrows'
+  >,
 ): boolean {
   if (pt.hasDeadEndArrows === true) return true;
   if (pt.structureConfig === 'ENCABECADA') return true;
-  const combined = `${pt.structureMt ?? ''} ${pt.structureBt ?? ''}`.toUpperCase();
-  return /\b(CE2|CE3|CE4|CEN3|CEN4|SI4|SI-4|N4|M4|U3|U4|B4|BECO-ANCORAGEM)\b/.test(
+  const combined = [...getPointMtStructures(pt), ...getPointBtStructures(pt)]
+    .join(' ')
+    .toUpperCase();
+  return /\b(CE2|CE3|CE4|CEN3|CEN4|SI3|SI-3|SI4|SI-4|S3|S4|N4|M4|U3|U4|B4|BECO-ANCORAGEM)\b/.test(
     combined,
   );
 }
@@ -387,7 +480,9 @@ export function buildRoadClearanceRows(
 
     const utmCoords = `X=${pt.easting.toFixed(2)}\nY=${pt.northing.toFixed(2)}`;
 
-    const struct = [pt.structureMt, pt.structureBt].filter(Boolean).join('/');
+    const struct = [formatPointMtStructureLabel(pt), formatPointBtStructureLabel(pt)]
+      .filter(Boolean)
+      .join('/');
     const poleSpec = formatRemoPoleSpec(pt);
     const poleAndStructure = [
       poleSpec,
@@ -530,6 +625,11 @@ export function buildCroquiPoleBlockLines(
   pt: SurveyPoint,
 ): CroquiPoleBlockLine[] {
   const spec = formatRemoPoleSpec(pt);
+  const mtLabel = formatPointMtStructureLabel(pt);
+  const btLabel = formatPointBtStructureLabel(pt);
+  const combinedSub = `${mtLabel || '-'} ${btLabel}`.trim();
+  const combinedImplantar = `${mtLabel || 'N1'} ${btLabel}`.trim();
+
   const lines: CroquiPoleBlockLine[] = [
     {
       text: spec ? `${pt.code} • ${spec}` : pt.code,
@@ -539,14 +639,14 @@ export function buildCroquiPoleBlockLines(
       text:
         pt.status === 'IMPLANTAR'
           ? `E=${pt.easting.toFixed(1)} N=${pt.northing.toFixed(1)}`
-          : `${pt.structureMt ?? '-'} ${pt.structureBt ?? ''}`.trim(),
+          : combinedSub,
       role: 'SUBTITLE',
     },
   ];
 
   if (pt.status === 'IMPLANTAR') {
     lines.push({
-      text: `${pt.structureMt ?? 'N1'} ${pt.structureBt ?? ''}`.trim(),
+      text: combinedImplantar,
       role: 'IMPLANTAR_STRUCT',
     });
   } else if (pt.status === 'RETIRAR') {

@@ -204,6 +204,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
   const rulerUtmRef = useRef<HTMLDivElement | null>(null);
   const kmlInputRef = useRef<HTMLInputElement | null>(null);
 
+  const gpsEnabled = settings.gpsEnabled !== false;
   const [mapReady, setMapReady] = useState(false);
   const [boundsVersion, setBoundsVersion] = useState(0);
   const [showLayerMenu, setShowLayerMenu] = useState(false);
@@ -1201,10 +1202,17 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
     onUpdateAnnotation,
   ]);
 
-  // Live GPS cursor
+  // Live GPS cursor (oculto automaticamente quando em Modo Escritório)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
+    if (!gpsEnabled) {
+      if (gpsMarkerRef.current) {
+        gpsMarkerRef.current.remove();
+        gpsMarkerRef.current = null;
+      }
+      return;
+    }
     if (!gpsMarkerRef.current) {
       gpsMarkerRef.current = L.circleMarker([telemetry.lat, telemetry.lng], {
         radius: 8,
@@ -1216,7 +1224,15 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
     } else {
       gpsMarkerRef.current.setLatLng([telemetry.lat, telemetry.lng]);
     }
-  }, [telemetry.lat, telemetry.lng, mapReady]);
+  }, [gpsEnabled, telemetry.lat, telemetry.lng, mapReady]);
+
+  // Modo Escritório: alterna para Mira livre e habilita arraste sem pulos de GPS
+  useEffect(() => {
+    if (!gpsEnabled) {
+      setCaptureMode('MANUAL_CROSSHAIR');
+      setDragPolesEnabled(true);
+    }
+  }, [gpsEnabled]);
 
   // Focus map when requested from PointsPanel
   useEffect(() => {
@@ -1228,6 +1244,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
   }, [focusLatLng, mapReady]);
 
   const centerOnGps = () => {
+    if (!gpsEnabled) return;
     mapRef.current?.setView([telemetry.lat, telemetry.lng], 19, {
       animate: true,
     });
@@ -1313,15 +1330,29 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
           <div className="bg-slate-950/95 border border-slate-700 rounded-xl p-0.5 flex items-center gap-0.5 flex-shrink-0">
             <button
               type="button"
-              onClick={() => setCaptureMode('GPS_RTK')}
+              onClick={() => {
+                if (gpsEnabled) {
+                  setCaptureMode('GPS_RTK');
+                } else {
+                  setCaptureMode('MANUAL_CROSSHAIR');
+                  setDragPolesEnabled(true);
+                }
+              }}
               className={`min-h-[36px] px-2.5 py-1 rounded-lg text-[10px] sm:text-[11px] font-black flex items-center gap-1 transition whitespace-nowrap flex-shrink-0 ${
-                captureMode === 'GPS_RTK'
+                captureMode === 'GPS_RTK' && gpsEnabled
                   ? 'bg-sky-500 text-slate-950'
-                  : 'text-slate-300 hover:text-white'
+                  : !gpsEnabled
+                    ? 'text-slate-500 cursor-not-allowed'
+                    : 'text-slate-300 hover:text-white'
               }`}
+              title={
+                gpsEnabled
+                  ? 'Capturar na posição GPS atual'
+                  : 'Desativado no Modo Escritório (use Mira ou clique no mapa)'
+              }
             >
               <Crosshair className="w-3.5 h-3.5" />
-              <span>GPS</span>
+              <span>{gpsEnabled ? 'GPS' : 'GPS Off'}</span>
             </button>
             <button
               type="button"

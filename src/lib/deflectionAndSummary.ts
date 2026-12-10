@@ -1,6 +1,14 @@
 import { utmDistanceM } from './coords';
+import { formatIpSupportLabel } from './cemigNormsCatalog';
 import { resolveSpanEndpoints } from './fieldReplication';
-import { formatRemoLuminaireTag, resolvePointGuyingAnchors } from './remoCemigFormatting';
+import {
+  formatCombinedPoleStructures,
+  formatRemoLuminaireTag,
+  getPointBtStructures,
+  getPointMtStructures,
+  resolvePointGuyingAnchors,
+} from './remoCemigFormatting';
+import { resolveSpanBtTopology } from './spanCables';
 import type {
   NetworkSpan,
   PavementCutType,
@@ -120,27 +128,39 @@ export interface StructureAngleValidation {
 }
 
 /**
- * Retorna o limite angular padrão da estrutura CEMIG selecionada (MT prioritária, ou BT).
+ * Retorna o limite angular padrão considerando todas as estruturas CEMIG cadastradas no poste
+ * (inclusive dupla estrutura MT e/ou BT).
  */
 export function resolveStructureMaxAngleDeg(
   structureMt?: string,
   structureBt?: string,
+  structureMtSecondary?: string,
+  structureBtSecondary?: string,
 ): { maxDeg: number; label: string } {
-  const mt = (structureMt ?? '').trim().toUpperCase();
-  const bt = (structureBt ?? '').trim().toUpperCase();
-  const code = mt || bt || 'N1 (Tangente)';
+  const mtCodes = getPointMtStructures({ structureMt, structureMtSecondary });
+  const btCodes = getPointBtStructures({ structureBt, structureBtSecondary });
+  const allCodes = [...mtCodes, ...btCodes].map((c) => c.toUpperCase());
+  const combinedLabel =
+    formatCombinedPoleStructures({
+      structureMt,
+      structureMtSecondary,
+      structureBt,
+      structureBtSecondary,
+    }) || 'N1 (Tangente)';
 
-  if (
-    /BECO/.test(mt) ||
-    /^(N|CE|CEN|U|B|M)[34]\b/.test(mt) ||
-    /^SI-?[34]\b/.test(bt)
-  ) {
-    return { maxDeg: 90, label: code };
+  let maxDeg = 5;
+  for (const raw of allCodes) {
+    if (
+      /BECO/.test(raw) ||
+      /^(N|CE|CEN|U|B|M)[34]\b/.test(raw) ||
+      /^(SI-?[34]|S[34])\b/.test(raw)
+    ) {
+      maxDeg = Math.max(maxDeg, 90);
+    } else if (/^(N|CE|CEN|U|B|M)2\b/.test(raw) || /^(SI-?2|S2)\b/.test(raw)) {
+      maxDeg = Math.max(maxDeg, 30);
+    }
   }
-  if (/^(N|CE|CEN|U|B|M)2\b/.test(mt) || /^SI-?2\b/.test(bt)) {
-    return { maxDeg: 30, label: code };
-  }
-  return { maxDeg: 5, label: code };
+  return { maxDeg, label: combinedLabel };
 }
 
 /**
@@ -216,6 +236,8 @@ export function validateAllPoleAngles(
     const { maxDeg, label } = resolveStructureMaxAngleDeg(
       pt.structureMt,
       pt.structureBt,
+      pt.structureMtSecondary,
+      pt.structureBtSecondary,
     );
     const exceedsLimit =
       measuredAngleDeg > maxDeg || (isDerivationBranch && maxDeg <= 5);
@@ -358,21 +380,21 @@ export function buildQuantitativeSummary(bundle: ExportBundle): QuantitativeSumm
       else polesMap.set(k, { label: lbl, status: pt.status, count: 1 });
     }
 
-    if (pt.structureMt) {
-      const k = `${pt.structureMt}|${pt.status}`;
+    for (const stMt of getPointMtStructures(pt)) {
+      const k = `${stMt}|${pt.status}`;
       const ex = structsMap.get(k);
       if (ex) ex.count += 1;
-      else structsMap.set(k, { label: pt.structureMt, status: pt.status, count: 1 });
+      else structsMap.set(k, { label: stMt, status: pt.status, count: 1 });
     }
-    if (pt.structureBt) {
-      const k = `${pt.structureBt}|${pt.status}`;
+    for (const stBt of getPointBtStructures(pt)) {
+      const k = `${stBt}|${pt.status}`;
       const ex = structsMap.get(k);
       if (ex) ex.count += 1;
-      else structsMap.set(k, { label: pt.structureBt, status: pt.status, count: 1 });
+      else structsMap.set(k, { label: stBt, status: pt.status, count: 1 });
     }
 
     if (pt.ipSupportType) {
-      const supLbl = pt.ipSupportType.replace(/_/g, ' ');
+      const supLbl = formatIpSupportLabel(pt.ipSupportType);
       supportsMap.set(supLbl, (supportsMap.get(supLbl) ?? 0) + 1);
     }
 
@@ -417,7 +439,12 @@ export function buildQuantitativeSummary(bundle: ExportBundle): QuantitativeSumm
       totalAerialM = Number((totalAerialM + len).toFixed(2));
     }
 
-    const cableLbl = sp.cableType || sp.networkType;
+    const baseCableLbl = sp.cableType || sp.networkType;
+    const btTopo = resolveSpanBtTopology(sp);
+    const cableLbl =
+      btTopo === 'CONVENCIONAL' && !/conv\.|roldana|\(nu\)/i.test(baseCableLbl)
+        ? `${baseCableLbl} [BT Convencional]`
+        : baseCableLbl;
     const ck = `${cableLbl}|${inst}|${sp.status}`;
     const ex = cablesMap.get(ck);
     if (ex) {

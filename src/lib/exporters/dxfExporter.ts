@@ -20,6 +20,8 @@ import {
   formatCleanLuminaireBalloon,
   formatCounterPoleTieLabel,
   formatPoleCurbClearanceTag,
+  formatPointBtStructureLabel,
+  formatPointMtStructureLabel,
   formatPoleNumberBalloon,
   formatRemoPoleSpec,
   formatRemoSwitchTag,
@@ -1040,7 +1042,10 @@ export function generateDxfString(bundle: ExportBundle): string {
     const e = ptCoords.easting.toFixed(3);
     const n = ptCoords.northing.toFixed(3);
     const z = ptCoords.elevation.toFixed(3);
-    const structStr = [pt.structureMt, pt.structureBt].filter(Boolean).join('/') || '-';
+    const structStr =
+      [formatPointMtStructureLabel(pt), formatPointBtStructureLabel(pt)]
+        .filter(Boolean)
+        .join('/') || '-';
     const remoPoleSpec = formatRemoPoleSpec(pt);
     const remoLum = formatCleanLuminaireBalloon(pt);
     const remoTrafo = formatCemigTransformerLabel(pt);

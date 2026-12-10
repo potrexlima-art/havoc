@@ -4,8 +4,11 @@ import type { SatelliteProvider } from '../../types/models';
 import {
   HAVOC_AUTHORSHIP_FOOTER,
   HAVOC_CEMIG_HEADER_TITLE,
+  formatPointBtStructureLabel,
+  formatPointMtStructureLabel,
   formatRemoPoleSpec,
 } from '../remoCemigFormatting';
+import { CROSSING_TYPES, formatIpSupportLabel } from '../cemigNormsCatalog';
 import {
   PAVEMENT_CUT_LABELS,
   POLE_TYPE_LABELS,
@@ -13,7 +16,6 @@ import {
   computeVertexDeflections,
   resolveEffectiveSpanLengthM,
 } from '../deflectionAndSummary';
-import { CROSSING_TYPES } from '../cemigNormsCatalog';
 import { readPhotoDataUrlFromDisk } from '../nativeCameraService';
 import { sanitizeFilename } from './downloadHelper';
 import {
@@ -466,6 +468,9 @@ export function generateTechnicalQuantitativePdfBlob(bundle: ExportBundle): Blob
       }
       obsParts.push(`Ramais: ${sideSummaries.join(' ; ')}`);
     }
+    if (pt.ipSupportType) {
+      obsParts.push(`Suporte IP: ${formatIpSupportLabel(pt.ipSupportType)}`);
+    }
     if (pt.notes?.trim()) {
       obsParts.push(`Obs: ${pt.notes.trim()}`);
     }
@@ -476,7 +481,9 @@ export function generateTechnicalQuantitativePdfBlob(bundle: ExportBundle): Blob
         ? `${pt.poleHeightM}m/${pt.poleLoadDaN}daN`
         : `${pt.poleHeightM}m`
       : '-';
-    const line = `${pt.code} | ${POLE_TYPE_LABELS[pt.poleType] ?? pt.poleType} (${specTxt}) | ${pt.status} | Est: ${pt.structureMt ?? '-'}/${pt.structureBt ?? '-'} | E:${pt.easting.toFixed(1)} N:${pt.northing.toFixed(1)} Z:${pt.elevation.toFixed(1)}m${defl ? ` | Defl: ${defl.deflectionDeg.toFixed(1)}°` : ''}`;
+    const mtLbl = formatPointMtStructureLabel(pt) || '-';
+    const btLbl = formatPointBtStructureLabel(pt) || '-';
+    const line = `${pt.code} | ${POLE_TYPE_LABELS[pt.poleType] ?? pt.poleType} (${specTxt}) | ${pt.status} | Est: ${mtLbl}/${btLbl} | E:${pt.easting.toFixed(1)} N:${pt.northing.toFixed(1)} Z:${pt.elevation.toFixed(1)}m${defl ? ` | Defl: ${defl.deflectionDeg.toFixed(1)}°` : ''}`;
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(15, 23, 42);
     doc.text(line.slice(0, 118), 10, y);

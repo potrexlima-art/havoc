@@ -24,7 +24,9 @@ export interface PoleReplicationTemplate {
   steelPoleBase?: 'ENGASTADA' | 'FLANGEADA' | 'NAO_SE_APLICA';
   ornamentalModel?: string;
   structureMt?: string;
+  structureMtSecondary?: string;
   structureBt?: string;
+  structureBtSecondary?: string;
   structureConfig?: StructureConfig;
   hasDeadEndArrows?: boolean;
   ipSupportType?: IpSupportType;
@@ -57,7 +59,9 @@ export function extractPoleReplicationTemplate(
     steelPoleBase: pt.steelPoleBase,
     ornamentalModel: pt.ornamentalModel,
     structureMt: pt.structureMt,
+    structureMtSecondary: pt.structureMtSecondary,
     structureBt: pt.structureBt,
+    structureBtSecondary: pt.structureBtSecondary,
     structureConfig: pt.structureConfig,
     hasDeadEndArrows: pt.hasDeadEndArrows,
     ipSupportType: pt.ipSupportType,
@@ -82,6 +86,7 @@ export interface SpanReplicationTemplate {
   cableMt?: string;
   cableBt?: string;
   cableType: string;
+  btTopology?: 'MULTIPLEXADA' | 'CONVENCIONAL';
   installationType?: 'AEREO' | 'SUBTERRANEO';
   pavementCutType?: PavementCutType;
   neutralHeightM?: number;
@@ -103,6 +108,7 @@ export function extractSpanReplicationTemplate(
     cableMt: sp.cableMt,
     cableBt: sp.cableBt,
     cableType: sp.cableType,
+    btTopology: sp.btTopology,
     installationType: sp.installationType,
     pavementCutType: sp.pavementCutType,
     neutralHeightM: sp.neutralHeightM,

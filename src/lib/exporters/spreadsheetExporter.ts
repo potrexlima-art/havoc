@@ -1,11 +1,16 @@
 import * as XLSX from 'xlsx';
+import { formatIpSupportLabel } from '../cemigNormsCatalog';
 import {
   POLE_TYPE_LABELS,
   computeVertexDeflections,
 } from '../deflectionAndSummary';
-import { formatRemoPoleSpec } from '../remoCemigFormatting';
+import {
+  formatPointBtStructureLabel,
+  formatPointMtStructureLabel,
+  formatRemoPoleSpec,
+} from '../remoCemigFormatting';
 import { formatFixQualityLabel } from '../manualCapture';
-import { resolveSpanCables } from '../spanCables';
+import { resolveSpanBtTopology, resolveSpanCables } from '../spanCables';
 import { collectPoleRamaisEntries } from './ramaisReportPdfExporter';
 import { buildMaterialSummary, type ExportBundle } from './types';
 
@@ -49,7 +54,7 @@ export function generateCsvString(bundle: ExportBundle): string {
       .join(', ');
     const ipSummary = [
       pt.luminaireType ?? '',
-      pt.ipSupportType ?? '',
+      formatIpSupportLabel(pt.ipSupportType),
       pt.ipLuminaireQty && pt.ipLuminaireQty > 1 ? `${pt.ipLuminaireQty}x` : '',
     ]
       .filter(Boolean)
@@ -77,7 +82,9 @@ export function generateCsvString(bundle: ExportBundle): string {
       pt.code,
       POLE_TYPE_LABELS[pt.poleType] ?? pt.poleType,
       formatRemoPoleSpec(pt),
-      [pt.structureMt, pt.structureBt].filter(Boolean).join(' / ') || '-',
+      [formatPointMtStructureLabel(pt), formatPointBtStructureLabel(pt)]
+        .filter(Boolean)
+        .join(' / ') || '-',
       pt.status,
       pt.easting.toFixed(3),
       pt.northing.toFixed(3),
@@ -138,8 +145,8 @@ export function generateXlsxUint8Array(bundle: ExportBundle): Uint8Array {
     Altura_m: pt.poleHeightM ?? '',
     Esforco_daN: pt.poleLoadDaN ?? '',
     Legivel: pt.heightLoadLegible === false ? 'NÃO' : 'SIM',
-    Estrutura_MT: pt.structureMt ?? '',
-    Estrutura_BT: pt.structureBt ?? '',
+    Estrutura_MT: formatPointMtStructureLabel(pt),
+    Estrutura_BT: formatPointBtStructureLabel(pt),
     Config_Rede: pt.structureConfig ?? '',
     Condicao_Fisica: pt.physicalCondition ?? 'BOM_ESTADO',
     Cruzeta: pt.crossarmCondition ?? 'BOA',
@@ -153,6 +160,7 @@ export function generateXlsxUint8Array(bundle: ExportBundle): Uint8Array {
     Para_Raios_BT: pt.hasSurgeArresterBt ? 'SIM' : 'NÃO',
     Aterramento: pt.grounding ? 'SIM' : 'NÃO',
     Seccionamento_BT: pt.hasBtSectioning ? 'SIM' : 'NÃO',
+    Suporte_IP: formatIpSupportLabel(pt.ipSupportType),
     Luminaria_IP: pt.luminaireType ?? '',
     Este_UTM_m: Number(pt.easting.toFixed(3)),
     Norte_UTM_m: Number(pt.northing.toFixed(3)),
@@ -172,11 +180,18 @@ export function generateXlsxUint8Array(bundle: ExportBundle): Uint8Array {
 
   const spansRows = bundle.spans.map((sp) => {
     const { mt, bt } = resolveSpanCables(sp);
+    const btTopo = resolveSpanBtTopology(sp);
     return {
       De: pointMap.get(sp.fromPointId)?.code ?? sp.fromPointId,
       Para: pointMap.get(sp.toPointId)?.code ?? sp.toPointId,
       Situacao: sp.status,
       Tipo_Rede: sp.networkType,
+      Topologia_BT:
+        btTopo === 'CONVENCIONAL'
+          ? 'Convencional (Roldana)'
+          : btTopo === 'MULTIPLEXADA'
+            ? 'Multiplexada'
+            : '-',
       Cabo_MT: mt || 'Sem MT',
       Cabo_BT: bt || 'Sem BT',
       Condutor: sp.cableType,

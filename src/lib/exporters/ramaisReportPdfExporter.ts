@@ -14,6 +14,7 @@ import {
 } from '../cemigNormsCatalog';
 import {
   HAVOC_AUTHORSHIP_FOOTER,
+  formatCombinedPoleStructures,
   formatRemoPoleSpec,
 } from '../remoCemigFormatting';
 import type { ExportBundle } from './types';
@@ -286,46 +287,70 @@ function addRamaisHeaderAndFooter(
   bundle: ExportBundle,
   subtitle: string,
   pageNumber: number,
-): void {
+): number {
   const w = doc.internal.pageSize.getWidth();
   const h = doc.internal.pageSize.getHeight();
   const surv = bundle.project.surveyor;
   const respName =
     surv?.fullName || bundle.project.responsibleEngineer || 'Topógrafo';
+  const maxTextW = w - 20;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  const titleLines = doc
+    .splitTextToSize(`${bundle.project.name}  |  ${subtitle}`, maxTextW)
+    .slice(0, 2);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.2);
+  const metaText = `Município: ${bundle.project.municipality} | OS: ${bundle.project.serviceOrder || '-'} | Resp.: ${respName} | SIRGAS 2000 UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`;
+  const metaLines = doc.splitTextToSize(metaText, maxTextW).slice(0, 2);
+
+  const headerH = Math.max(
+    21,
+    10.5 + titleLines.length * 4.2 + metaLines.length * 3.4,
+  );
 
   doc.setFillColor(15, 23, 42);
-  doc.rect(0, 0, w, 20, 'F');
+  doc.rect(0, 0, w, headerH, 'F');
   doc.setTextColor(250, 204, 21);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.2);
+  doc.setFontSize(8.0);
   doc.text(
     'Havoc — Engenharia & Topografia de Redes | Padrão CEMIG (ND-5.1 / ND-5.2)',
     10,
-    7.5,
-  );
-  doc.setTextColor(248, 250, 252);
-  doc.setFontSize(10);
-  doc.text(`${bundle.project.name}  |  ${subtitle}`, 10, 13.5);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.5);
-  doc.setTextColor(148, 163, 184);
-  doc.text(
-    `Município: ${bundle.project.municipality} | OS: ${bundle.project.serviceOrder || '-'} | Resp.: ${respName} | SIRGAS 2000 UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`,
-    10,
-    18,
+    6.5,
   );
 
+  doc.setTextColor(248, 250, 252);
+  doc.setFontSize(9.5);
+  titleLines.forEach((line: string, i: number) => {
+    doc.text(line, 10, 11.8 + i * 4.2);
+  });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.2);
+  doc.setTextColor(148, 163, 184);
+  const metaStartY = 11.8 + titleLines.length * 4.2 + 0.5;
+  metaLines.forEach((line: string, i: number) => {
+    doc.text(line, 10, metaStartY + i * 3.4);
+  });
+
   doc.setDrawColor(203, 213, 225);
-  doc.line(10, h - 10, w - 10, h - 10);
+  doc.setLineWidth(0.25);
+  doc.line(10, h - 10.5, w - 10, h - 10.5);
   doc.setTextColor(71, 85, 105);
-  doc.setFontSize(7);
-  doc.text(HAVOC_AUTHORSHIP_FOOTER, 10, h - 5.5);
-  doc.text(
-    `Página ${pageNumber} • ${new Date().toLocaleDateString('pt-BR')}`,
-    w - 10,
-    h - 5.5,
-    { align: 'right' },
+  doc.setFontSize(6.8);
+  const pageTxt = `Página ${pageNumber} • ${new Date().toLocaleDateString('pt-BR')}`;
+  const rightW = doc.getTextWidth(pageTxt) + 6;
+  const footerLines = doc.splitTextToSize(
+    HAVOC_AUTHORSHIP_FOOTER,
+    w - 20 - rightW,
   );
+  doc.text(footerLines[0] ?? HAVOC_AUTHORSHIP_FOOTER, 10, h - 5.5);
+  doc.text(pageTxt, w - 10, h - 5.5, { align: 'right' });
+
+  return headerH + 5;
 }
 
 function drawRamaisSchematicDiagramPdf(
@@ -336,77 +361,99 @@ function drawRamaisSchematicDiagramPdf(
   h: number,
   entry: PoleRamaisEntry,
 ): void {
+  const headerBandH = 10.5;
+  const footerBandH = 8.0;
+  const bodyTopY = y + headerBandH;
+  const bodyBottomY = y + h - footerBandH;
+  const bodyH = Math.max(24, bodyBottomY - bodyTopY);
+
   // Moldura externa do diagrama
   doc.setFillColor(255, 255, 255);
   doc.setDrawColor(148, 163, 184);
   doc.setLineWidth(0.3);
   doc.rect(x, y, w, h, 'FD');
 
-  const poleX = x + w * 0.44;
-  const roadLeftX = poleX + 8;
-  const roadRightX = x + w - 26;
+  // Geometria calibrada em 190mm:
+  // Esquerda (A Favor): x..poleX (88mm) | Pista: roadLeftX..roadRightX (20mm) | Direita (Contra): roadRightX..x+w (75mm)
+  const poleX = x + 88;
+  const roadLeftX = poleX + 7;
+  const roadRightX = roadLeftX + 20;
   const roadCenterX = (roadLeftX + roadRightX) / 2;
-  const poleY = y + h * 0.52;
+  const poleY = bodyTopY + bodyH * 0.5;
+
+  // Faixa de cabeçalho dedicada
+  doc.setFillColor(248, 250, 252);
+  doc.rect(x + 0.5, y + 0.5, w - 1, headerBandH - 0.5, 'F');
+  doc.setDrawColor(226, 232, 240);
+  doc.line(x + 0.5, bodyTopY, x + w - 0.5, bodyTopY);
 
   // Faixa esquerda (Mesmo Lado / Passeio)
   doc.setFillColor(239, 246, 255);
-  doc.rect(x + 0.5, y + 6.5, poleX - x - 0.5, h - 13, 'F');
+  doc.rect(x + 0.5, bodyTopY, poleX - x - 0.5, bodyH, 'F');
 
   // Faixa direita (Lado Oposto / Travessia sobre pista)
   doc.setFillColor(255, 251, 235);
-  doc.rect(roadRightX, y + 6.5, x + w - roadRightX - 0.5, h - 13, 'F');
+  doc.rect(roadRightX, bodyTopY, x + w - roadRightX - 0.5, bodyH, 'F');
 
   // Leito viário / Pista
   doc.setFillColor(241, 245, 249);
-  doc.rect(roadLeftX, y + 6.5, roadRightX - roadLeftX, h - 13, 'F');
+  doc.rect(roadLeftX, bodyTopY, roadRightX - roadLeftX, bodyH, 'F');
 
   // Bordas do meio-fio e eixo da rua
   doc.setDrawColor(100, 116, 139);
   doc.setLineWidth(0.3);
-  doc.line(roadLeftX, y + 6.5, roadLeftX, y + h - 6.5);
-  doc.line(roadRightX, y + 6.5, roadRightX, y + h - 6.5);
+  doc.line(roadLeftX, bodyTopY, roadLeftX, bodyBottomY);
+  doc.line(roadRightX, bodyTopY, roadRightX, bodyBottomY);
   if (typeof doc.setLineDashPattern === 'function') {
     doc.setLineDashPattern([2.2, 1.8], 0);
   }
   doc.setDrawColor(148, 163, 184);
-  doc.line(roadCenterX, y + 7, roadCenterX, y + h - 7);
+  doc.line(roadCenterX, bodyTopY + 0.5, roadCenterX, bodyBottomY - 0.5);
   if (typeof doc.setLineDashPattern === 'function') {
     doc.setLineDashPattern([], 0);
   }
 
-  // Cabeçalhos das zonas
+  // Cabeçalhos das 3 zonas em 2 linhas, centralizados na respectiva zona (sem colisão)
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(6.2);
+  doc.setFontSize(5.7);
   doc.setTextColor(2, 132, 199);
-  doc.text('A FAVOR DO POSTE (PONTALETE 4m)', x + 4, y + 4.8);
+  doc.text('A FAVOR DO POSTE', x + (poleX - x) / 2, y + 4.3, { align: 'center' });
+  doc.text('(PONTALETE 4m)', x + (poleX - x) / 2, y + 8.0, { align: 'center' });
+
   doc.setTextColor(71, 85, 105);
-  doc.text('EIXO DA VIA / RUA', roadCenterX, y + 4.8, { align: 'center' });
+  doc.setFontSize(5.4);
+  doc.text('EIXO DA', roadCenterX, y + 4.3, { align: 'center' });
+  doc.text('VIA / RUA', roadCenterX, y + 8.0, { align: 'center' });
+
+  doc.setFontSize(5.7);
   doc.setTextColor(180, 83, 9);
-  doc.text('CONTRA O POSTE / TRAVESSIA (PONTALETE 7m)', x + w - 4, y + 4.8, {
-    align: 'right',
+  const rightZoneCenterX = roadRightX + (x + w - roadRightX) / 2;
+  doc.text('CONTRA O POSTE / TRAVESSIA', rightZoneCenterX, y + 4.3, {
+    align: 'center',
   });
+  doc.text('(PONTALETE 7m)', rightZoneCenterX, y + 8.0, { align: 'center' });
 
   // Poste central
   doc.setFillColor(37, 99, 235);
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.45);
-  doc.circle(poleX, poleY, 3.2, 'FD');
+  doc.circle(poleX, poleY, 3.0, 'FD');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(6.6);
+  doc.setFontSize(6.2);
   doc.setTextColor(15, 23, 42);
-  doc.text(entry.point.code, poleX, poleY - 5.2, { align: 'center' });
+  doc.text(entry.point.code, poleX, poleY - 4.6, { align: 'center' });
 
   if (entry.hasCaixaRamal) {
     doc.setFillColor(254, 243, 199);
     doc.setDrawColor(217, 119, 6);
     doc.setLineWidth(0.28);
-    doc.roundedRect(poleX - 11, poleY + 4.8, 22, 4.4, 0.7, 0.7, 'FD');
-    doc.setFontSize(5.5);
+    doc.roundedRect(poleX - 10, poleY + 4.3, 20, 4.2, 0.7, 0.7, 'FD');
+    doc.setFontSize(5.0);
     doc.setTextColor(180, 83, 9);
     doc.text(
       `CX. RAMAL (${entry.caixaRamalQtd ?? 1})`,
       poleX,
-      poleY + 7.7,
+      poleY + 7.1,
       { align: 'center' },
     );
   }
@@ -420,21 +467,29 @@ function drawRamaisSchematicDiagramPdf(
     const rgb: [number, number, number] = isLeft
       ? [2, 132, 199]
       : [217, 119, 6];
-    const targetX = isLeft ? x + 22 : x + w - 22;
-    const usableH = h - 22;
-    const stepY = usableH / Math.max(1, items.length);
+    const targetX = isLeft ? x + 8.5 : x + w - 8.5;
+    const kneeX = isLeft ? poleX - 8.5 : roadRightX + 2.5;
+    const pillZoneLeft = isLeft ? x + 11.5 : kneeX + 1.5;
+    const pillZoneRight = isLeft ? kneeX - 1.5 : x + w - 11.5;
+    const maxPillW = Math.max(36, pillZoneRight - pillZoneLeft - 2);
+    const pillCenterX = (pillZoneLeft + pillZoneRight) / 2;
+
+    const topPad = bodyTopY + 3.5;
+    const usableH = Math.max(12, bodyH - 7);
+    const stepY = usableH / items.length;
+    const fontSizePt = items.length > 6 ? 4.8 : 5.2;
 
     items.forEach((it, idx) => {
       const targetY =
-        items.length === 1
-          ? poleY
-          : y + 12 + stepY * idx + stepY * 0.5;
+        items.length === 1 ? poleY : topPad + stepY * idx + stepY * 0.5;
       doc.setDrawColor(...rgb);
-      doc.setLineWidth(0.42);
+      doc.setLineWidth(0.4);
       if (typeof doc.setLineDashPattern === 'function') {
         doc.setLineDashPattern([1.8, 1.1], 0);
       }
-      doc.line(poleX + (isLeft ? -3.4 : 3.4), poleY, targetX, targetY);
+      // Segmento ortogonal com joelho evitando empilhamento perto do poste
+      doc.line(poleX + (isLeft ? -3.2 : 3.2), poleY, kneeX, targetY);
+      doc.line(kneeX, targetY, targetX, targetY);
       if (typeof doc.setLineDashPattern === 'function') {
         doc.setLineDashPattern([], 0);
       }
@@ -445,24 +500,24 @@ function drawRamaisSchematicDiagramPdf(
         doc.triangle(
           targetX,
           targetY,
-          targetX + 2.4,
-          targetY - 1.2,
-          targetX + 2.4,
-          targetY + 1.2,
+          targetX + 2.2,
+          targetY - 1.1,
+          targetX + 2.2,
+          targetY + 1.1,
           'F',
         );
-        doc.rect(targetX - 3.6, targetY - 1.5, 3.0, 3.0, 'F');
+        doc.rect(targetX - 3.3, targetY - 1.4, 2.8, 2.8, 'F');
       } else {
         doc.triangle(
           targetX,
           targetY,
-          targetX - 2.4,
-          targetY - 1.2,
-          targetX - 2.4,
-          targetY + 1.2,
+          targetX - 2.2,
+          targetY - 1.1,
+          targetX - 2.2,
+          targetY + 1.1,
           'F',
         );
-        doc.rect(targetX + 0.6, targetY - 1.5, 3.0, 3.0, 'F');
+        doc.rect(targetX + 0.5, targetY - 1.4, 2.8, 2.8, 'F');
       }
 
       const distStr =
@@ -474,48 +529,74 @@ function drawRamaisSchematicDiagramPdf(
       const subsTag =
         it.condicaoDeslocamento === 'REQUER_SUBSTITUICAO' ? ' [SUBS.]' : '';
       const lbl = `${formatSingleRamalItemTag(it)} • Pont.${pontH}m (${distStr})${subsTag}`;
-      const midX = (poleX + targetX) / 2;
-      const midY = (poleY + targetY) / 2 - 1.4;
 
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(5.4);
-      const pillW = Math.min(54, doc.getTextWidth(lbl) + 3.0);
+      doc.setFontSize(fontSizePt);
+      const wrapped = doc
+        .splitTextToSize(lbl, maxPillW - 3.2)
+        .slice(0, 2) as string[];
+      const maxLineW = Math.max(
+        ...wrapped.map((ln) => doc.getTextWidth(ln)),
+      );
+      const pillW = Math.min(maxPillW, Math.max(24, maxLineW + 3.4));
+      const linePitch = fontSizePt * 0.44;
+      const pillH = Math.max(3.8, wrapped.length * linePitch + 1.8);
+      const pillTopY = targetY - pillH / 2;
+
       doc.setFillColor(255, 255, 255);
       doc.setDrawColor(...rgb);
       doc.setLineWidth(0.24);
-      doc.roundedRect(midX - pillW / 2, midY - 2.7, pillW, 3.8, 0.5, 0.5, 'FD');
+      doc.roundedRect(
+        pillCenterX - pillW / 2,
+        pillTopY,
+        pillW,
+        pillH,
+        0.6,
+        0.6,
+        'FD',
+      );
       doc.setTextColor(...rgb);
-      doc.text(lbl, midX, midY, { align: 'center' });
+      wrapped.forEach((ln, lineIdx) => {
+        const textY = pillTopY + 1.2 + fontSizePt * 0.32 + lineIdx * linePitch;
+        doc.text(ln, pillCenterX, textY, { align: 'center' });
+      });
     });
   };
 
   drawSideBranches(entry.leftItems, 'LEFT');
   drawSideBranches(entry.rightItems, 'RIGHT');
 
-  // Legenda inferior do esquema
+  // Legenda inferior do esquema (faixa dedicada sem colisão)
   doc.setFillColor(248, 250, 252);
-  doc.rect(x + 0.5, y + h - 5.8, w - 1, 5.3, 'F');
+  doc.rect(x + 0.5, bodyBottomY, w - 1, footerBandH - 0.5, 'F');
+  doc.setDrawColor(226, 232, 240);
+  doc.line(x + 0.5, bodyBottomY, x + w - 0.5, bodyBottomY);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(5.7);
+  doc.setFontSize(5.5);
   doc.setTextColor(71, 85, 105);
-  doc.text(
-    `A Favor (Pont. 4m): ${entry.leftItems.length} ramal(is)   |   Contra/Travessia (Pont. 7m): ${entry.rightItems.length} ramal(is)   |   Caixa de Ramal: ${entry.hasCaixaRamal ? `Sim (${entry.caixaRamalQtd ?? 1} saídas)` : 'Não'}`,
-    x + w / 2,
-    y + h - 2.2,
-    { align: 'center' },
-  );
+  const legendTxt = `A Favor (Pont. 4m): ${entry.leftItems.length} ramal(is)   |   Contra/Travessia (Pont. 7m): ${entry.rightItems.length} ramal(is)   |   Caixa de Ramal: ${entry.hasCaixaRamal ? `Sim (${entry.caixaRamalQtd ?? 1} saídas)` : 'Não'}`;
+  const legendLines = doc
+    .splitTextToSize(legendTxt, w - 6)
+    .slice(0, 2) as string[];
+  legendLines.forEach((ln, idx) => {
+    doc.text(ln, x + w / 2, bodyBottomY + 3.2 + idx * 2.8, {
+      align: 'center',
+    });
+  });
 }
 
 /**
  * Gera o Relatório Técnico e Croquis de Ramais (`09_Relatorio_e_Croquis_Ramais.pdf`)
- * seguindo o padrão executivo do Relatório de Afastamento Predial.
+ * seguindo o padrão executivo do Relatório de Afastamento Predial, com proteção total
+ * contra sobreposição de textos em diagramas, cabeçalhos e tabelas.
  */
 export function generateRamaisReportPdfBlob(bundle: ExportBundle): Blob {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const entries = collectPoleRamaisEntries(bundle);
 
   let page = 1;
-  addRamaisHeaderAndFooter(
+  let lastHeaderPage = 1;
+  let y = addRamaisHeaderAndFooter(
     doc,
     bundle,
     'Relatório Técnico e Croquis de Ramais de Ligação (ND-5.1 / ND-5.2)',
@@ -527,24 +608,58 @@ export function generateRamaisReportPdfBlob(bundle: ExportBundle): Blob {
   const totalRamais = totalLeft + totalRight;
   const totalCaixas = entries.filter((e) => e.hasCaixaRamal).length;
 
-  let y = 27;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(15, 23, 42);
   doc.text('1. QUADRO RESUMO DE RAMAIS E CAIXAS DE RAMAL', 10, y);
-  y += 5.5;
+  y += 3.5;
 
-  doc.setFillColor(241, 245, 249);
-  doc.rect(10, y, 190, 12, 'F');
-  doc.setFontSize(8.0);
-  doc.text(`Postes c/ Ramal: ${entries.length}`, 13, y + 7.5);
-  doc.setTextColor(2, 132, 199);
-  doc.text(`A Favor (4m): ${totalLeft}`, 54, y + 7.5);
-  doc.setTextColor(180, 83, 9);
-  doc.text(`Contra/Travessia (7m): ${totalRight}`, 95, y + 7.5);
-  doc.setTextColor(15, 23, 42);
-  doc.text(`Total: ${totalRamais} • Cx. Ramal: ${totalCaixas}`, 148, y + 7.5);
-  y += 17;
+  const docAny = doc as unknown as { lastAutoTable?: { finalY?: number } };
+
+  autoTable(doc, {
+    startY: y,
+    margin: { left: 10, right: 10, bottom: 16 },
+    head: [
+      [
+        'Postes c/ Ramal',
+        'A Favor (Pontalete 4m)',
+        'Contra / Travessia (7m)',
+        'Total Ramais / Cx. Ramal',
+      ],
+    ],
+    body: [
+      [
+        `${entries.length}`,
+        `${totalLeft}`,
+        `${totalRight}`,
+        `${totalRamais} ramais • ${totalCaixas} cx.`,
+      ],
+    ],
+    theme: 'grid',
+    headStyles: {
+      fillColor: [15, 23, 42],
+      textColor: [250, 204, 21],
+      fontSize: 7.4,
+      halign: 'center',
+      overflow: 'linebreak',
+    },
+    styles: {
+      fontSize: 8.2,
+      fontStyle: 'bold',
+      cellPadding: 2.2,
+      halign: 'center',
+      overflow: 'linebreak',
+      valign: 'middle',
+    },
+    columnStyles: {
+      0: { cellWidth: 47.5 },
+      1: { cellWidth: 47.5, textColor: [2, 132, 199] },
+      2: { cellWidth: 47.5, textColor: [180, 83, 9] },
+      3: { cellWidth: 47.5 },
+    },
+  });
+
+  y = (docAny.lastAutoTable?.finalY ?? y + 14) + 6;
 
   if (entries.length === 0) {
     doc.setFont('helvetica', 'normal');
@@ -558,51 +673,73 @@ export function generateRamaisReportPdfBlob(bundle: ExportBundle): Blob {
     return doc.output('blob');
   }
 
-  const docAny = doc as unknown as { lastAutoTable?: { finalY?: number } };
-
   entries.forEach((entry, idx) => {
-    if (idx > 0 || y + 118 > 276) {
+    const structStr = formatCombinedPoleStructures(entry.point) || '-';
+    const titleSuffix = entry.poleSpec ? ` • ${entry.poleSpec}` : '';
+    const cardLine1 = `${entry.point.code}${titleSuffix} (${entry.point.status})  |  Estrutura: ${structStr}`;
+    const caixaTxt = entry.hasCaixaRamal
+      ? `Sim (${entry.caixaRamalQtd ?? 1} saídas${entry.caixaRamalObs ? ` - ${entry.caixaRamalObs}` : ''})`
+      : 'Não';
+    const cardLine2 = `UTM E:${entry.point.easting.toFixed(2)}  N:${entry.point.northing.toFixed(2)}  |  Cx. Ramal: ${caixaTxt}`;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.2);
+    const wrappedL1 = doc.splitTextToSize(cardLine1, 184).slice(0, 2) as string[];
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.1);
+    const wrappedL2 = doc.splitTextToSize(cardLine2, 184).slice(0, 2) as string[];
+
+    const cardH = Math.max(
+      10,
+      3.0 + wrappedL1.length * 3.8 + wrappedL2.length * 3.3 + 1.8,
+    );
+    const maxBranchesOnSide = Math.max(
+      1,
+      entry.leftItems.length,
+      entry.rightItems.length,
+    );
+    const diagH = Math.min(118, Math.max(54, 24 + maxBranchesOnSide * 11));
+
+    if (idx > 0 || y + cardH + diagH + 34 > 278) {
       doc.addPage();
       page += 1;
-      addRamaisHeaderAndFooter(
+      lastHeaderPage = page;
+      y = addRamaisHeaderAndFooter(
         doc,
         bundle,
         `Croqui & Planilha de Ramais — ${entry.point.code}`,
         page,
       );
-      y = 27;
     }
 
     doc.setFillColor(248, 250, 252);
     doc.setDrawColor(148, 163, 184);
     doc.setLineWidth(0.32);
-    doc.rect(10, y, 190, 9.5, 'FD');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
-    doc.setTextColor(15, 23, 42);
-    const titleSuffix = entry.poleSpec ? ` • ${entry.poleSpec}` : '';
-    doc.text(
-      `${entry.point.code}${titleSuffix} (${entry.point.status})  |  Estrutura: ${entry.point.structureMt ?? '-'} ${entry.point.structureBt ?? ''}`.trim(),
-      13,
-      y + 4.3,
-    );
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.2);
-    doc.setTextColor(71, 85, 105);
-    doc.text(
-      `UTM E:${entry.point.easting.toFixed(2)}  N:${entry.point.northing.toFixed(2)}  |  Cx. Ramal: ${entry.hasCaixaRamal ? `Sim (${entry.caixaRamalQtd ?? 1} saídas${entry.caixaRamalObs ? ` - ${entry.caixaRamalObs.slice(0, 28)}` : ''})` : 'Não'}`,
-      13,
-      y + 8.1,
-    );
-    y += 11.5;
+    doc.rect(10, y, 190, cardH, 'FD');
 
-    const diagH = Math.min(72, Math.max(54, 42 + Math.max(entry.leftItems.length, entry.rightItems.length) * 9));
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.2);
+    doc.setTextColor(15, 23, 42);
+    wrappedL1.forEach((ln, lIdx) => {
+      doc.text(ln, 13, y + 4.3 + lIdx * 3.8);
+    });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.1);
+    doc.setTextColor(71, 85, 105);
+    const l2StartY = y + 4.3 + wrappedL1.length * 3.8 + 0.4;
+    wrappedL2.forEach((ln, lIdx) => {
+      doc.text(ln, 13, l2StartY + lIdx * 3.3);
+    });
+    y += cardH + 2.5;
+
     drawRamaisSchematicDiagramPdf(doc, 10, y, 190, diagH, entry);
     y += diagH + 3.5;
 
     autoTable(doc, {
       startY: y,
-      margin: { left: 10, right: 10, bottom: 16 },
+      margin: { left: 10, right: 10, top: 27, bottom: 16 },
+      rowPageBreak: 'avoid',
       head: [
         [
           'ID Poste',
@@ -624,46 +761,89 @@ export function generateRamaisReportPdfBlob(bundle: ExportBundle): Blob {
         r.conditionAndNotes,
       ]),
       theme: 'grid',
-      headStyles: { fillColor: [15, 23, 42], textColor: [250, 204, 21], fontSize: 6.9 },
-      styles: { fontSize: 6.7, cellPadding: 1.5 },
+      headStyles: {
+        fillColor: [15, 23, 42],
+        textColor: [250, 204, 21],
+        fontSize: 6.8,
+        cellPadding: 1.5,
+        overflow: 'linebreak',
+        valign: 'middle',
+      },
+      styles: {
+        fontSize: 6.5,
+        cellPadding: 1.5,
+        overflow: 'linebreak',
+        valign: 'middle',
+      },
+      columnStyles: {
+        0: { cellWidth: 16, halign: 'center' },
+        1: { cellWidth: 30 },
+        2: { cellWidth: 27 },
+        3: { cellWidth: 24 },
+        4: { cellWidth: 22 },
+        5: { cellWidth: 15, halign: 'right' },
+        6: { cellWidth: 56 },
+      },
+      didDrawPage: (data) => {
+        if (data.pageNumber > lastHeaderPage) {
+          page += 1;
+          lastHeaderPage = data.pageNumber;
+          addRamaisHeaderAndFooter(
+            doc,
+            bundle,
+            `Planilha de Ramais (cont.) — ${entry.point.code}`,
+            page,
+          );
+        }
+      },
     });
 
     y = (docAny.lastAutoTable?.finalY ?? y + 25) + 8;
   });
 
   // Carimbo Técnico Final no padrão Havoc/CEMIG
-  if (y + 24 > 282) {
+  const surv = bundle.project.surveyor;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.0);
+  const stampLine1 = `Resp. Técnico: ${surv?.fullName || bundle.project.responsibleEngineer || '-'}   |   CREA/CFT: ${surv?.registryNumber || bundle.project.crea || '-'}   |   ART/TRT: ${surv?.artTrtNumber || '-'}`;
+  const stampLine2 = `Serviço: ${bundle.project.name}   |   OS: ${bundle.project.serviceOrder || '-'}   |   Postes c/ Ramal: ${entries.length}   |   Total de Ramais: ${totalRamais}`;
+  const wrappedStamp1 = doc.splitTextToSize(stampLine1, 184).slice(0, 2) as string[];
+  const wrappedStamp2 = doc.splitTextToSize(stampLine2, 184).slice(0, 2) as string[];
+  const stampH = Math.max(
+    21,
+    9.5 + wrappedStamp1.length * 4.0 + wrappedStamp2.length * 4.0 + 3.0,
+  );
+
+  if (y + stampH > 282) {
     doc.addPage();
     page += 1;
-    addRamaisHeaderAndFooter(
+    lastHeaderPage = page;
+    y = addRamaisHeaderAndFooter(
       doc,
       bundle,
       'Carimbo Técnico — Relatório de Ramais',
       page,
     );
-    y = 28;
   }
-  const surv = bundle.project.surveyor;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.35);
-  doc.rect(10, y, 190, 21, 'FD');
+  doc.rect(10, y, 190, stampH, 'FD');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
   doc.setTextColor(15, 23, 42);
   doc.text('CARIMBO TÉCNICO — LEVANTAMENTO DE RAMAIS DE LIGAÇÃO CEMIG', 13, y + 5.2);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.0);
-  doc.text(
-    `Resp. Técnico: ${surv?.fullName || bundle.project.responsibleEngineer || '-'}   |   CREA/CFT: ${surv?.registryNumber || bundle.project.crea || '-'}   |   ART/TRT: ${surv?.artTrtNumber || '-'}`,
-    13,
-    y + 11.2,
-  );
-  doc.text(
-    `Serviço: ${bundle.project.name}   |   OS: ${bundle.project.serviceOrder || '-'}   |   Postes c/ Ramal: ${entries.length}   |   Total de Ramais: ${totalRamais}`,
-    13,
-    y + 16.5,
-  );
+  let stampY = y + 10.2;
+  wrappedStamp1.forEach((ln) => {
+    doc.text(ln, 13, stampY);
+    stampY += 4.0;
+  });
+  wrappedStamp2.forEach((ln) => {
+    doc.text(ln, 13, stampY);
+    stampY += 4.0;
+  });
 
   return doc.output('blob');
 }

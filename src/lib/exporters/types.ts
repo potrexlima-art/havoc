@@ -17,6 +17,12 @@ import type {
   VectorDrawingStroke,
 } from '../../types/models';
 import type { SheetArticulationFrame } from '../sheetPagination';
+import { formatIpSupportLabel } from '../cemigNormsCatalog';
+import {
+  getPointBtStructures,
+  getPointMtStructures,
+} from '../remoCemigFormatting';
+import { resolveSpanBtTopology } from '../spanCables';
 
 export interface ExportBundle {
   project: Project;
@@ -72,11 +78,20 @@ export function buildMaterialSummary(bundle: ExportBundle): MaterialSummaryRow[]
           : 'Padrão';
       add('Poste', `${pt.poleType} ${dims}`, pt.status, 1, 'un');
     }
-    if (pt.structureMt) {
-      add('Estrutura MT', pt.structureMt, pt.status, 1, 'cj');
+    for (const stMt of getPointMtStructures(pt)) {
+      add('Estrutura MT', stMt, pt.status, 1, 'cj');
     }
-    if (pt.structureBt) {
-      add('Estrutura BT', pt.structureBt, pt.status, 1, 'cj');
+    for (const stBt of getPointBtStructures(pt)) {
+      add('Estrutura BT', stBt, pt.status, 1, 'cj');
+    }
+    if (pt.ipSupportType) {
+      add(
+        'Suporte IP',
+        formatIpSupportLabel(pt.ipSupportType),
+        pt.luminaireStatus ?? pt.status,
+        1,
+        'un',
+      );
     }
     if (pt.transformerKva) {
       add('Transformador', `Trafo ${pt.transformerKva} kVA`, pt.status, 1, 'un');
@@ -93,8 +108,15 @@ export function buildMaterialSummary(bundle: ExportBundle): MaterialSummaryRow[]
   }
 
   for (const sp of bundle.spans) {
+    const btTopo = resolveSpanBtTopology(sp);
+    const category =
+      btTopo === 'CONVENCIONAL'
+        ? sp.networkType === 'BT'
+          ? 'Rede BT Convencional'
+          : `Rede ${sp.networkType} (BT Conv.)`
+        : `Rede ${sp.networkType}`;
     add(
-      `Rede ${sp.networkType}`,
+      category,
       sp.cableType || 'Condutor Aéreo',
       sp.status,
       sp.lengthM,

@@ -52,14 +52,19 @@ import {
   type WatermarkMeta,
 } from '../types/models';
 import {
+  CEMIG_BT_CONVENTIONAL_STRUCTURE_CODES,
+  CEMIG_BT_MULTIPLEXED_STRUCTURE_CODES,
   INSPECTION_QUICK_TAGS,
   IP_SUPPORT_OPTIONS,
+  formatIpSupportLabel,
   resolvePoleServiceDropItems,
   searchCemigStructures,
 } from '../lib/cemigNormsCatalog';
 import {
   formatCleanLuminaireBalloon,
   formatCroquiLuminaireTag,
+  formatPointBtStructureLabel,
+  formatPointMtStructureLabel,
   resolveLuminaireArmCode,
   resolvePointGuyingAnchors,
 } from '../lib/remoCemigFormatting';
@@ -327,11 +332,21 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       initialTemplate?.structureMt ??
       'N1',
   );
+  const [structureMtSecondary, setStructureMtSecondary] = useState(
+    existingPoint?.structureMtSecondary ??
+      initialTemplate?.structureMtSecondary ??
+      '',
+  );
   const [structureBt, setStructureBt] = useState(
     existingPoint?.structureBt ??
       initialVoiceDraft?.structureBt ??
       initialTemplate?.structureBt ??
       'SI-1',
+  );
+  const [structureBtSecondary, setStructureBtSecondary] = useState(
+    existingPoint?.structureBtSecondary ??
+      initialTemplate?.structureBtSecondary ??
+      '',
   );
   const [transformerKva, setTransformerKva] = useState<string>(
     existingPoint?.transformerKva
@@ -598,7 +613,9 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       setOrnamentalModel(tpl.ornamentalModel);
     }
     if (tpl.structureMt !== undefined) setStructureMt(tpl.structureMt);
+    setStructureMtSecondary(tpl.structureMtSecondary ?? '');
     if (tpl.structureBt !== undefined) setStructureBt(tpl.structureBt);
+    setStructureBtSecondary(tpl.structureBtSecondary ?? '');
     if (tpl.structureConfig) setStructureConfig(tpl.structureConfig);
     if (tpl.hasDeadEndArrows !== undefined) {
       setHasDeadEndArrows(tpl.hasDeadEndArrows);
@@ -632,7 +649,9 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
         ? {
             ...p,
             structureMt: structureMt.trim() || undefined,
+            structureMtSecondary: structureMtSecondary.trim() || undefined,
             structureBt: structureBt.trim() || undefined,
+            structureBtSecondary: structureBtSecondary.trim() || undefined,
             guyingAnchors,
           }
         : p,
@@ -644,7 +663,9 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     allSpans,
     pointId,
     structureMt,
+    structureMtSecondary,
     structureBt,
+    structureBtSecondary,
     guyingAnchors,
   ]);
 
@@ -944,7 +965,9 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       inspectionTags: inspectionTags.length > 0 ? inspectionTags : undefined,
       heightLoadLegible,
       structureMt: structureMt.trim() || undefined,
+      structureMtSecondary: structureMtSecondary.trim() || undefined,
       structureBt: structureBt.trim() || undefined,
+      structureBtSecondary: structureBtSecondary.trim() || undefined,
       structureConfig,
       physicalCondition,
       crossarmCondition,
@@ -2088,33 +2111,153 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                       </button>
                     ))}
                 </div>
+                <div className="mt-2 pt-1.5 border-t border-slate-700/60">
+                  <div className="flex items-center justify-between gap-1">
+                    <label className="text-[10px] font-bold text-amber-300">
+                      + 2ª Estrutura MT (Dupla ex: CE3 + CE4)
+                    </label>
+                    {structureMtSecondary && (
+                      <button
+                        type="button"
+                        onClick={() => setStructureMtSecondary('')}
+                        className="text-[9px] text-rose-300 underline"
+                      >
+                        Limpar
+                      </button>
+                    )}
+                  </div>
+                  <HybridComboInput
+                    value={structureMtSecondary}
+                    onChange={setStructureMtSecondary}
+                    placeholder="Opcional: CE4, N3, CEN4..."
+                    options={searchCemigStructures(structureSearch, structureCategoryFilter)
+                      .filter((item) => item.category !== 'BT')
+                      .map((item) => ({
+                        value: item.code,
+                        label: `${item.code} (${item.norm})`,
+                        description: item.description,
+                      }))}
+                    className="mt-0.5"
+                    inputClassName="py-1 text-[11px]"
+                  />
+                  {(structureMt.trim() || structureMtSecondary.trim()) && (
+                    <div className="mt-1 text-[10px] font-mono text-sky-300">
+                      Croqui MT:{' '}
+                      <b>
+                        {formatPointMtStructureLabel({
+                          structureMt,
+                          structureMtSecondary,
+                        }) || '-'}
+                      </b>
+                    </div>
+                  )}
+                </div>
               </div>
               <div>
                 <label className="text-[11px] font-semibold opacity-75">
-                  Estrutura BT
+                  Estrutura BT (Convencional Roldana / Multiplexada)
                 </label>
                 <input
                   type="text"
                   value={structureBt}
                   onChange={(e) => setStructureBt(e.target.value)}
-                  placeholder="SI-1, SI-3..."
+                  placeholder="SI-1..SI-4 (Conv.) ou S1..S4"
                   className={`mt-1 w-full rounded-lg border px-2.5 py-1.5 text-xs ${inputBg}`}
                 />
-                <div className="flex flex-wrap gap-1 mt-1">
-                  {['SI-1', 'SI-2', 'SI-3', 'SI-4'].map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() => setStructureBt(st)}
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                        structureBt === st
-                          ? 'border-sky-400 bg-sky-500/20 text-sky-300'
-                          : 'border-slate-700 opacity-70'
-                      }`}
-                    >
-                      {st}
-                    </button>
-                  ))}
+                <div className="mt-1 space-y-1">
+                  <div className="text-[9px] font-bold uppercase text-cyan-300/90">
+                    Convencional BT (Roldana):
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {CEMIG_BT_CONVENTIONAL_STRUCTURE_CODES.map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setStructureBt(st)}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                          structureBt === st
+                            ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                            : 'border-slate-700 opacity-75'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="text-[9px] font-bold uppercase text-sky-300/90">
+                    Multiplexada BT:
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {CEMIG_BT_MULTIPLEXED_STRUCTURE_CODES.map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setStructureBt(st)}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                          structureBt === st
+                            ? 'border-sky-400 bg-sky-500/20 text-sky-300'
+                            : 'border-slate-700 opacity-75'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="mt-2 pt-1.5 border-t border-slate-700/60">
+                  <div className="flex items-center justify-between gap-1">
+                    <label className="text-[10px] font-bold text-amber-300">
+                      + 2ª Estrutura BT (Dupla ex: SI-1 + SI-3 / S1 + S3)
+                    </label>
+                    {structureBtSecondary && (
+                      <button
+                        type="button"
+                        onClick={() => setStructureBtSecondary('')}
+                        className="text-[9px] text-rose-300 underline"
+                      >
+                        Limpar
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={structureBtSecondary}
+                    onChange={(e) => setStructureBtSecondary(e.target.value)}
+                    placeholder="Opcional: SI-3, SI-4, S3..."
+                    className={`mt-0.5 w-full rounded-lg border px-2 py-1 text-[11px] ${inputBg}`}
+                  />
+                  <div className="flex flex-wrap gap-1 mt-1">
+                    {[
+                      ...CEMIG_BT_CONVENTIONAL_STRUCTURE_CODES,
+                      ...CEMIG_BT_MULTIPLEXED_STRUCTURE_CODES,
+                    ].map((st) => (
+                      <button
+                        key={`sec-${st}`}
+                        type="button"
+                        onClick={() =>
+                          setStructureBtSecondary((prev) => (prev === st ? '' : st))
+                        }
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                          structureBtSecondary === st
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                            : 'border-slate-700 opacity-70'
+                        }`}
+                      >
+                        +{st}
+                      </button>
+                    ))}
+                  </div>
+                  {(structureBt.trim() || structureBtSecondary.trim()) && (
+                    <div className="mt-1 text-[10px] font-mono text-cyan-300">
+                      Croqui BT:{' '}
+                      <b>
+                        {formatPointBtStructureLabel({
+                          structureBt,
+                          structureBtSecondary,
+                        }) || '-'}
+                      </b>
+                    </div>
+                  )}
                 </div>
               </div>
               <div>
@@ -2246,21 +2389,57 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                     </select>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-1.5 mt-1.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mt-1.5">
                   <div>
                     <label className="text-[10px] opacity-75">
-                      Suporte / Chicote IP (S1–S4)
+                      Suporte de Iluminação Pública (IP)
                     </label>
-                    <HybridComboInput
+                    <select
                       value={ipSupportType}
-                      onChange={(v) => setIpSupportType(v as IpSupportType | '')}
-                      placeholder="S1, S2, S3, S4, Chicote..."
-                      options={IP_SUPPORT_OPTIONS.map((o) => ({
-                        value: o.value,
-                        label: o.label,
-                      }))}
-                      inputClassName="py-1 text-[11px]"
-                    />
+                      onChange={(e) => {
+                        const val = e.target.value as IpSupportType | '';
+                        setIpSupportType(val);
+                        const found = IP_SUPPORT_OPTIONS.find((o) => o.value === val);
+                        if (found) setIpLuminaireQty(found.defaultQty);
+                      }}
+                      className={`mt-0.5 w-full rounded-lg border px-2 py-1 text-[11px] font-semibold ${inputBg}`}
+                      title="Suporte / Chicote de Iluminação Pública"
+                    >
+                      <option value="">Sem suporte definido</option>
+                      {IP_SUPPORT_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                      {ipSupportType === 'CHICOTE_TRIPLO' && (
+                        <option value="CHICOTE_TRIPLO">
+                          {formatIpSupportLabel('CHICOTE_TRIPLO')}
+                        </option>
+                      )}
+                    </select>
+                    <div className="flex flex-wrap gap-1 mt-1">
+                      {IP_SUPPORT_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          title={opt.description}
+                          onClick={() => {
+                            setIpSupportType((prev) => {
+                              const next = prev === opt.value ? '' : opt.value;
+                              if (next) setIpLuminaireQty(opt.defaultQty);
+                              return next;
+                            });
+                          }}
+                          className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${
+                            ipSupportType === opt.value
+                              ? 'border-cyan-400 bg-cyan-500/25 text-cyan-200'
+                              : 'border-slate-700 text-slate-300'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                   <div>
                     <label className="text-[10px] opacity-75">

@@ -145,6 +145,8 @@ import {
   formatCleanLuminaireBalloon,
   formatCounterPoleTieLabel,
   formatCroquiLuminaireTag,
+  formatPointBtStructureLabel,
+  formatPointMtStructureLabel,
   formatPoleCurbClearanceTag,
   formatPoleNumberBalloon,
   formatRemoPoleSpec,
@@ -175,11 +177,14 @@ import {
 } from '../lib/exporters/exportFileHelper';
 import {
   CEMIG_BT_CABLE_PRESETS,
+  CEMIG_BT_CONVENTIONAL_CABLES,
+  CEMIG_BT_MULTIPLEXED_CABLES,
   CEMIG_MT_CABLE_PRESETS,
   CEMIG_SUBTERRANEAN_CABLES,
   buildCombinedCableType,
   computeDeduplicatedSpanLabelModes,
   formatSpanCroquiLabel,
+  resolveSpanBtTopology,
   resolveSpanCables,
 } from '../lib/spanCables';
 import { CROSSING_TYPES } from '../lib/cemigNormsCatalog';
@@ -598,6 +603,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   const [spanLabelModeDraft, setSpanLabelModeDraft] = useState<SpanLabelMode>('FULL');
   const [spanCableMt, setSpanCableMt] = useState<string>(CEMIG_MT_CABLE_PRESETS[0]);
   const [spanCableBt, setSpanCableBt] = useState<string>(CEMIG_BT_CABLE_PRESETS[0]);
+  const [spanBtTopology, setSpanBtTopology] = useState<'MULTIPLEXADA' | 'CONVENCIONAL'>('MULTIPLEXADA');
   const [spanNeutralHeightDraft, setSpanNeutralHeightDraft] = useState<string>('');
   const [freeTraceAnchor, setFreeTraceAnchor] = useState<{
     easting: number;
@@ -654,6 +660,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   const [editSpanLabelMode, setEditSpanLabelMode] = useState<SpanLabelMode>('FULL');
   const [editSpanMt, setEditSpanMt] = useState('');
   const [editSpanBt, setEditSpanBt] = useState('');
+  const [editSpanBtTopology, setEditSpanBtTopology] = useState<'MULTIPLEXADA' | 'CONVENCIONAL'>('MULTIPLEXADA');
   const [editSpanManualLen, setEditSpanManualLen] = useState('');
   const [editSpanInstallType, setEditSpanInstallType] =
     useState<'AEREO' | 'SUBTERRANEO'>('AEREO');
@@ -793,6 +800,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     if (tpl.labelMode) setSpanLabelModeDraft(tpl.labelMode);
     if (tpl.cableMt) setSpanCableMt(tpl.cableMt);
     if (tpl.cableBt) setSpanCableBt(tpl.cableBt);
+    if (tpl.btTopology) setSpanBtTopology(tpl.btTopology);
     setSpanNeutralHeightDraft(
       tpl.neutralHeightM !== undefined ? String(tpl.neutralHeightM) : '',
     );
@@ -1354,6 +1362,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     setEditSpanLabelMode(sp.labelMode ?? 'FULL');
     setEditSpanMt(resolved.mt || (sp.networkType === 'BT' ? 'Sem MT' : CEMIG_MT_CABLE_PRESETS[0]));
     setEditSpanBt(resolved.bt || (sp.networkType === 'MT' ? 'Sem BT' : CEMIG_BT_CABLE_PRESETS[0]));
+    setEditSpanBtTopology(resolveSpanBtTopology(sp) ?? 'MULTIPLEXADA');
     setEditSpanManualLen(
       sp.manualLengthM !== undefined && sp.manualLengthM > 0
         ? String(sp.manualLengthM)
@@ -1388,6 +1397,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       labelMode: editSpanLabelMode,
       cableMt: editSpanNet === 'BT' || editSpanNet === 'IP' ? 'Sem MT' : editSpanMt.trim(),
       cableBt: editSpanNet === 'MT' ? 'Sem BT' : editSpanBt.trim(),
+      btTopology: editSpanNet === 'BT' || editSpanNet === 'MT_BT' ? editSpanBtTopology : undefined,
       cableType: buildCombinedCableType(editSpanNet, editSpanMt, editSpanBt),
       manualLengthM:
         editSpanManualLen.trim() && Number.isFinite(parsedManual) && parsedManual > 0
@@ -1458,6 +1468,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       labelMode: spanLabelModeDraft,
       cableMt: spanNet === 'BT' || spanNet === 'IP' ? 'Sem MT' : spanCableMt,
       cableBt: spanNet === 'MT' ? 'Sem BT' : spanCableBt,
+      btTopology: spanNet === 'BT' || spanNet === 'MT_BT' ? spanBtTopology : undefined,
       cableType: buildCombinedCableType(spanNet, spanCableMt, spanCableBt),
       lengthM: len,
       neutralHeightM:
@@ -3259,6 +3270,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
           networkType: spanNet,
           cableMt: spanNet === 'BT' || spanNet === 'IP' ? 'Sem MT' : spanCableMt,
           cableBt: spanNet === 'MT' ? 'Sem BT' : spanCableBt,
+          btTopology: spanNet === 'BT' || spanNet === 'MT_BT' ? spanBtTopology : undefined,
           cableType: buildCombinedCableType(spanNet, spanCableMt, spanCableBt),
           lengthM: Number(utmDistanceM(a, b).toFixed(2)),
           createdAt: new Date().toISOString(),
@@ -4139,18 +4151,82 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                 </select>
               )}
               {spanNet !== 'MT' && (
-                <select
-                  value={spanCableBt}
-                  onChange={(e) => setSpanCableBt(e.target.value)}
-                  className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs"
-                  title="Cabo BT"
-                >
-                  {CEMIG_BT_CABLE_PRESETS.map((c) => (
-                    <option key={c} value={c}>
-                      BT: {c}
-                    </option>
-                  ))}
-                </select>
+                <>
+                  {(spanNet === 'BT' || spanNet === 'MT_BT') && (
+                    <div className="flex items-center rounded border border-slate-700 overflow-hidden text-[10px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSpanBtTopology('MULTIPLEXADA');
+                          if (!CEMIG_BT_MULTIPLEXED_CABLES.includes(spanCableBt as (typeof CEMIG_BT_MULTIPLEXED_CABLES)[number])) {
+                            setSpanCableBt(CEMIG_BT_MULTIPLEXED_CABLES[0]);
+                          }
+                        }}
+                        className={`px-2 py-1 ${
+                          spanBtTopology === 'MULTIPLEXADA'
+                            ? 'bg-sky-500 text-slate-950'
+                            : 'bg-slate-900 text-slate-300'
+                        }`}
+                      >
+                        Mux BT
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSpanBtTopology('CONVENCIONAL');
+                          if (!CEMIG_BT_CONVENTIONAL_CABLES.includes(spanCableBt as (typeof CEMIG_BT_CONVENTIONAL_CABLES)[number])) {
+                            setSpanCableBt(CEMIG_BT_CONVENTIONAL_CABLES[0]);
+                          }
+                        }}
+                        className={`px-2 py-1 ${
+                          spanBtTopology === 'CONVENCIONAL'
+                            ? 'bg-cyan-500 text-slate-950'
+                            : 'bg-slate-900 text-slate-300'
+                        }`}
+                        title="Rede Convencional de Baixa Tensão (Roldana / Armação Secundária)"
+                      >
+                        Conv. (Roldana)
+                      </button>
+                    </div>
+                  )}
+                  <select
+                    value={spanCableBt}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSpanCableBt(val);
+                      if (CEMIG_BT_CONVENTIONAL_CABLES.includes(val as (typeof CEMIG_BT_CONVENTIONAL_CABLES)[number])) {
+                        setSpanBtTopology('CONVENCIONAL');
+                      } else if (CEMIG_BT_MULTIPLEXED_CABLES.includes(val as (typeof CEMIG_BT_MULTIPLEXED_CABLES)[number])) {
+                        setSpanBtTopology('MULTIPLEXADA');
+                      }
+                    }}
+                    className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs"
+                    title="Cabo BT"
+                  >
+                    <optgroup label="BT Multiplexada">
+                      {CEMIG_BT_MULTIPLEXED_CABLES.map((c) => (
+                        <option key={c} value={c}>
+                          BT: {c}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="BT Convencional (Roldana / Nu)">
+                      {CEMIG_BT_CONVENTIONAL_CABLES.map((c) => (
+                        <option key={c} value={c}>
+                          BT Conv: {c}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Subterrâneo / IP / Sem BT">
+                      {CEMIG_SUBTERRANEAN_CABLES.map((c) => (
+                        <option key={c} value={c}>
+                          BT: {c}
+                        </option>
+                      ))}
+                      <option value="Sem BT">BT: Sem BT</option>
+                    </optgroup>
+                  </select>
+                </>
               )}
               <input
                 type="number"
@@ -6645,8 +6721,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                             : '';
                         const noteLine = pt.notes?.trim() ? pt.notes.trim() : '';
                         const extraLines: string[] = [];
+                        const mtLbl = formatPointMtStructureLabel(pt);
+                        const btLbl = formatPointBtStructureLabel(pt);
                         if (pt.status === 'IMPLANTAR') {
-                          extraLines.push(`${pt.structureMt ?? 'N1'} ${pt.structureBt ?? ''}`.trim());
+                          extraLines.push(`${mtLbl || 'N1'} ${btLbl}`.trim());
                         } else if (pt.status === 'RETIRAR') {
                           extraLines.push(resolveRemovalAnnotation(pt).slice(0, 22));
                         }
@@ -6657,7 +6735,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                         const line1 =
                           pt.status === 'IMPLANTAR'
                             ? `E=${pt.easting.toFixed(1)} N=${pt.northing.toFixed(1)}`
-                            : `${pt.structureMt ?? '-'} ${pt.structureBt ?? ''}`.trim();
+                            : `${mtLbl || '-'} ${btLbl}`.trim();
                         const longest = Math.max(
                           line0.length,
                           line1.length,
@@ -8235,11 +8313,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                           <text x={4} y={19.2} fontSize={7.6} fontWeight="700" fill="#0F172A">
                             {pt.status === 'IMPLANTAR'
                               ? `E=${pt.easting.toFixed(1)} N=${pt.northing.toFixed(1)}`
-                              : `${pt.structureMt ?? '-'} ${pt.structureBt ?? ''}`.trim()}
+                              : `${formatPointMtStructureLabel(pt) || '-'} ${formatPointBtStructureLabel(pt)}`.trim()}
                           </text>
                           {pt.status === 'IMPLANTAR' && (
                             <text x={4} y={28} fontSize={7.4} fontWeight="800" fill={col}>
-                              {pt.structureMt ?? 'N1'} {pt.structureBt ?? ''}
+                              {`${formatPointMtStructureLabel(pt) || 'N1'} ${formatPointBtStructureLabel(pt)}`.trim()}
                             </text>
                           )}
                           {pt.status === 'RETIRAR' && (
@@ -8824,21 +8902,68 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               )}
 
               {editSpanNet !== 'MT' && (
-                <HybridComboInput
-                  label={
-                    editSpanInstallType === 'SUBTERRANEO'
-                      ? 'Cabo Subterrâneo (XLPE / EPR)'
-                      : 'Cabo BT (Baixa Tensão)'
-                  }
-                  value={editSpanBt}
-                  onChange={setEditSpanBt}
-                  options={
-                    editSpanInstallType === 'SUBTERRANEO'
-                      ? [...CEMIG_SUBTERRANEAN_CABLES]
-                      : [...CEMIG_BT_CABLE_PRESETS]
-                  }
-                  placeholder="Digite ou escolha cabo..."
-                />
+                <div className="space-y-1.5">
+                  {editSpanInstallType !== 'SUBTERRANEO' && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-bold uppercase text-slate-400">
+                        Topologia BT:
+                      </span>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditSpanBtTopology('MULTIPLEXADA');
+                            if (!CEMIG_BT_MULTIPLEXED_CABLES.includes(editSpanBt as (typeof CEMIG_BT_MULTIPLEXED_CABLES)[number])) {
+                              setEditSpanBt(CEMIG_BT_MULTIPLEXED_CABLES[0]);
+                            }
+                          }}
+                          className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                            editSpanBtTopology === 'MULTIPLEXADA'
+                              ? 'bg-sky-500 text-slate-950 border-sky-300'
+                              : 'border-slate-700 bg-slate-950/60 text-slate-300'
+                          }`}
+                        >
+                          Multiplexada
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditSpanBtTopology('CONVENCIONAL');
+                            if (!CEMIG_BT_CONVENTIONAL_CABLES.includes(editSpanBt as (typeof CEMIG_BT_CONVENTIONAL_CABLES)[number])) {
+                              setEditSpanBt(CEMIG_BT_CONVENTIONAL_CABLES[0]);
+                            }
+                          }}
+                          className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                            editSpanBtTopology === 'CONVENCIONAL'
+                              ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                              : 'border-slate-700 bg-slate-950/60 text-slate-300'
+                          }`}
+                        >
+                          Convencional (Roldana)
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  <HybridComboInput
+                    label={
+                      editSpanInstallType === 'SUBTERRANEO'
+                        ? 'Cabo Subterrâneo (XLPE / EPR)'
+                        : editSpanBtTopology === 'CONVENCIONAL'
+                          ? 'Cabo BT Convencional (Roldana / CA / Nu)'
+                          : 'Cabo BT (Baixa Tensão)'
+                    }
+                    value={editSpanBt}
+                    onChange={setEditSpanBt}
+                    options={
+                      editSpanInstallType === 'SUBTERRANEO'
+                        ? [...CEMIG_SUBTERRANEAN_CABLES]
+                        : editSpanBtTopology === 'CONVENCIONAL'
+                          ? [...CEMIG_BT_CONVENTIONAL_CABLES, ...CEMIG_BT_MULTIPLEXED_CABLES]
+                          : [...CEMIG_BT_CABLE_PRESETS]
+                    }
+                    placeholder="Digite ou escolha cabo..."
+                  />
+                </div>
               )}
 
               {/* Travessia e Interferência Vegetal */}

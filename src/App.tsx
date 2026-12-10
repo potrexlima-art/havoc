@@ -197,6 +197,7 @@ export function App() {
     baseLayer: 'SATELLITE',
     satelliteProvider: 'GOOGLE_HYBRID',
     voiceTtsEnabled: true,
+    gpsEnabled: true,
   });
   const [servicesModalOpen, setServicesModalOpen] = useState(false);
   const [localSyncOpen, setLocalSyncOpen] = useState(false);
@@ -359,6 +360,9 @@ export function App() {
 
   const activeProject = projects.find((p) => p.id === settings.activeProjectId);
   activeProjectIdRef.current = activeProject?.id ?? settings.activeProjectId ?? '';
+  const gpsEnabled = settings.gpsEnabled !== false;
+  const gpsEnabledRef = useRef<boolean>(gpsEnabled);
+  gpsEnabledRef.current = gpsEnabled;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -562,6 +566,9 @@ export function App() {
   const lastGpsUiUpdateRef = useRef<number>(0);
 
   const applyDeviceGpsSample = useCallback((sample: GpsFixSample, forceImmediate = false) => {
+    if (!gpsEnabledRef.current && !forceImmediate) {
+      return;
+    }
     const now = Date.now();
     if (
       !forceImmediate &&
@@ -613,15 +620,15 @@ export function App() {
     }
   }, []);
 
-  // Internal Geolocation watcher (Capacitor native + Web fallback when RTK simulator & BLE are off)
+  // Internal Geolocation watcher (Capacitor native + Web fallback when RTK simulator, BLE & Office Mode are off)
   useEffect(() => {
-    if (rtkSimulatorOn || bleConn) return;
+    if (!gpsEnabled || rtkSimulatorOn || bleConn) return;
     let stopFn: (() => void) | null = null;
     let cancelled = false;
 
     void startGpsWatch(
       (sample) => {
-        if (!cancelled) applyDeviceGpsSample(sample);
+        if (!cancelled && gpsEnabledRef.current) applyDeviceGpsSample(sample);
       },
       (errMsg) => {
         if (!cancelled) showToast(errMsg);
@@ -635,9 +642,15 @@ export function App() {
       cancelled = true;
       stopFn?.();
     };
-  }, [rtkSimulatorOn, bleConn, applyDeviceGpsSample]);
+  }, [gpsEnabled, rtkSimulatorOn, bleConn, applyDeviceGpsSample]);
 
   const handleLocateGps = useCallback(async () => {
+    if (!gpsEnabledRef.current) {
+      showToast(
+        'GPS INATIVO (Modo Escritório). Clique em "GPS: INATIVO" no topo para reativar.',
+      );
+      return;
+    }
     if (rtkSimulatorOn) {
       setRtkSimulatorOn(false);
     }
@@ -703,7 +716,7 @@ export function App() {
 
   // RTK Simulator tick
   useEffect(() => {
-    if (!rtkSimulatorOn || bleConn) return;
+    if (!gpsEnabled || !rtkSimulatorOn || bleConn) return;
     let step = 0;
     const id = setInterval(() => {
       step += 1;
@@ -716,7 +729,7 @@ export function App() {
       handleNmeaSentence(gga);
     }, 2500);
     return () => clearInterval(id);
-  }, [rtkSimulatorOn, bleConn, activeProject, handleNmeaSentence]);
+  }, [gpsEnabled, rtkSimulatorOn, bleConn, activeProject, handleNmeaSentence]);
 
   // Append active track point when recording
   useEffect(() => {
@@ -2825,6 +2838,7 @@ export function App() {
           telemetry={telemetry}
           isOnline={isOnline}
           sunlightMode={settings.sunlightMode}
+          gpsEnabled={gpsEnabled}
           syncRole={syncRole}
           onSelectProject={handleSelectProject}
           onCreateProject={handleCreateProject}
@@ -2834,6 +2848,27 @@ export function App() {
           onToggleSunlight={() =>
             updateSettings({ sunlightMode: !settings.sunlightMode })
           }
+          onToggleGpsEnabled={() => {
+            const next = !gpsEnabled;
+            void updateSettings({ gpsEnabled: next });
+            if (!next) {
+              if (rtkSimulatorOn) setRtkSimulatorOn(false);
+              hasAutoCenteredGpsRef.current = true;
+              setTelemetry((prev) => ({
+                ...prev,
+                sourceLabel: 'Modo Escritório (GPS Inativo)',
+              }));
+              showToast(
+                'Modo Escritório ativado: GPS pausado, mapa destravado para edição livre.',
+              );
+            } else {
+              setTelemetry((prev) => ({
+                ...prev,
+                sourceLabel: 'GPS Celular',
+              }));
+              showToast('GPS ATIVO: rastreamento de localização retomado.');
+            }
+          }}
           onOpenRtkConfig={() => {
             setFieldSubTab('RTK_CONFIG');
             setActiveTab('FIELD');

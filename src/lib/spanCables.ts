@@ -5,19 +5,22 @@ import type {
   SurveyPoint,
 } from '../types/models';
 
-export const CEMIG_BT_CABLE_PRESETS = [
+export const CEMIG_BT_MULTIPLEXED_CABLES = [
   '3x35+54,6 mm² Al Mux',
   '3x70+54,6 mm² Al Mux',
   '3x120+70 mm² Al Mux',
   '2x16+16 mm² Al Mux',
+] as const;
+
+export const CEMIG_BT_CONVENTIONAL_CABLES = [
+  '2#4 AWG CA (Conv. BT Roldana)',
+  '3#4 AWG CA (Conv. BT Roldana)',
+  '3#2 AWG CA (Conv. BT Roldana)',
+  '3#1/0 AWG CA (Conv. BT Roldana)',
+  '4#2 AWG CA (Conv. BT Roldana)',
+  '4#1/0 AWG CA (Conv. BT Roldana)',
   '3#1/0 CAA + 1#2 CAA (Nu)',
   '3#2 CAA + 1#4 CAA (Nu)',
-  '2x10mm² Cobre XLPE/EPR (Subt./IP)',
-  '3x10mm² Cobre XLPE/EPR (Subt./IP)',
-  '4x16mm² Cobre XLPE/EPR (Subt./IP)',
-  '4x25mm² Cobre XLPE/EPR (Subt./IP)',
-  '4x35mm² Cobre XLPE/EPR (Subt./IP)',
-  'Sem BT',
 ] as const;
 
 export const CEMIG_SUBTERRANEAN_CABLES = [
@@ -27,6 +30,33 @@ export const CEMIG_SUBTERRANEAN_CABLES = [
   '4x25mm² Cobre XLPE/EPR (Subt./IP)',
   '4x35mm² Cobre XLPE/EPR (Subt./IP)',
 ] as const;
+
+export const CEMIG_BT_CABLE_PRESETS = [
+  ...CEMIG_BT_MULTIPLEXED_CABLES,
+  ...CEMIG_BT_CONVENTIONAL_CABLES,
+  ...CEMIG_SUBTERRANEAN_CABLES,
+  'Sem BT',
+] as const;
+
+export function isConventionalBtCable(cable?: string): boolean {
+  if (!cable) return false;
+  const c = cable.trim();
+  if (!c || /mux|subt\./i.test(c)) return false;
+  return /conv\.|roldana|\(nu\)|awg\s+ca\b|caa\b/i.test(c);
+}
+
+export function resolveSpanBtTopology(
+  span: Pick<NetworkSpan, 'btTopology' | 'cableBt' | 'cableType' | 'networkType'>,
+): 'CONVENCIONAL' | 'MULTIPLEXADA' | undefined {
+  if (span.networkType === 'MT' || span.networkType === 'IP') return undefined;
+  if (span.btTopology === 'CONVENCIONAL' || span.btTopology === 'MULTIPLEXADA') {
+    return span.btTopology;
+  }
+  const probe = `${span.cableBt ?? ''} ${span.cableType ?? ''}`.trim();
+  if (isConventionalBtCable(probe)) return 'CONVENCIONAL';
+  if (/mux/i.test(probe)) return 'MULTIPLEXADA';
+  return undefined;
+}
 
 export const CEMIG_MT_CABLE_PRESETS = [
   '3#1/0 AWG CAA',
@@ -138,10 +168,18 @@ export function formatSpanCroquiLabel(span: NetworkSpan): string {
     return `VR = ${formatSpanLengthM(effectiveLen)}${subtSuffix}`;
   }
   const { mt, bt } = resolveSpanCables(span);
+  const btTopology = resolveSpanBtTopology(span);
   const lenText = `${effectiveLen.toFixed(1)}m${subtSuffix}`;
   const parts = [lenText];
   if (mt) parts.push(`MT: ${shortenCableForCroqui(mt)}`);
-  if (bt) parts.push(`BT: ${shortenCableForCroqui(bt)}`);
+  if (bt) {
+    const shortBt = shortenCableForCroqui(bt);
+    const btPrefix =
+      btTopology === 'CONVENCIONAL' && !/conv\.|roldana|\(nu\)/i.test(shortBt)
+        ? 'BT Conv'
+        : 'BT';
+    parts.push(`${btPrefix}: ${shortBt}`);
+  }
   if (!mt && !bt) {
     parts.push(span.networkType === 'IP' ? 'IP' : span.cableType || span.networkType);
   }
@@ -207,9 +245,16 @@ export function computeDeduplicatedSpanLabelModes(
 
 export function formatSpanFullCableSummary(span: NetworkSpan): string {
   const { mt, bt } = resolveSpanCables(span);
+  const btTopology = resolveSpanBtTopology(span);
   const parts: string[] = [];
   if (mt) parts.push(`MT: ${mt}`);
-  if (bt) parts.push(`BT: ${bt}`);
+  if (bt) {
+    const btPrefix =
+      btTopology === 'CONVENCIONAL' && !/conv\.|roldana|\(nu\)/i.test(bt)
+        ? 'BT Conv'
+        : 'BT';
+    parts.push(`${btPrefix}: ${bt}`);
+  }
   if (parts.length === 0) return span.cableType || span.networkType;
   return parts.join(' | ');
 }

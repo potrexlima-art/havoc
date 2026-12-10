@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import {
+  Building2,
   CheckCircle2,
   Compass,
   FolderPlus,
+  Navigation,
   Radio,
   Satellite,
   Sun,
@@ -19,6 +21,7 @@ interface TopTelemetryBarProps {
   telemetry: LiveTelemetry;
   isOnline: boolean;
   sunlightMode: boolean;
+  gpsEnabled: boolean;
   syncRole?: 'NONE' | 'HOST' | 'CLIENT';
   onSelectProject: (projectId: string) => void;
   onCreateProject: (name: string, municipality: string) => void;
@@ -26,6 +29,7 @@ interface TopTelemetryBarProps {
   onCompleteService?: () => void;
   onOpenLocalSync?: () => void;
   onToggleSunlight: () => void;
+  onToggleGpsEnabled: () => void;
   onOpenRtkConfig: () => void;
 }
 
@@ -35,6 +39,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
   telemetry,
   isOnline,
   sunlightMode,
+  gpsEnabled,
   syncRole = 'NONE',
   onSelectProject,
   onCreateProject,
@@ -42,6 +47,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
   onCompleteService,
   onOpenLocalSync,
   onToggleSunlight,
+  onToggleGpsEnabled,
   onOpenRtkConfig,
 }) => {
   const isClientControlledByHost = syncRole === 'CLIENT';
@@ -190,11 +196,40 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
         </div>
 
         {/* Status Pills com scroll horizontal suave em telas estreitas */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap flex-shrink-0 max-w-[44vw] sm:max-w-none">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap flex-shrink-0 max-w-[48vw] sm:max-w-none">
+          <button
+            type="button"
+            aria-pressed={gpsEnabled}
+            onClick={onToggleGpsEnabled}
+            className={`flex items-center gap-1 px-2 py-0.5 sm:py-1 rounded-full border text-[10px] sm:text-[11px] font-black flex-shrink-0 transition ${
+              gpsEnabled
+                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/60 hover:bg-emerald-500/30'
+                : 'bg-amber-500/25 text-amber-300 border-amber-400/70 hover:bg-amber-500/35'
+            }`}
+            title={
+              gpsEnabled
+                ? 'GPS ativo em campo. Clique para desativar e entrar no Modo Escritório'
+                : 'Modo Escritório ativo (GPS desligado). Clique para reativar o rastreamento GPS'
+            }
+          >
+            {gpsEnabled ? (
+              <Navigation className="w-3 h-3" />
+            ) : (
+              <Building2 className="w-3 h-3" />
+            )}
+            <span>
+              {gpsEnabled ? 'GPS: ATIVO' : 'GPS: INATIVO (Modo Escritório)'}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={onOpenRtkConfig}
-            className={`flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border text-[10px] sm:text-[11px] font-bold flex-shrink-0 ${fixColor}`}
+            className={`flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border text-[10px] sm:text-[11px] font-bold flex-shrink-0 ${
+              !gpsEnabled
+                ? 'bg-slate-800/80 text-slate-400 border-slate-700'
+                : fixColor
+            }`}
             title="Configurar GNSS / RTK Bluetooth"
           >
             {telemetry.fixQuality === 'RTK_FIXED' ? (
@@ -202,8 +237,8 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             ) : (
               <Satellite className="w-3 h-3" />
             )}
-            <span>{fixLabel}</span>
-            {telemetry.fixQuality !== 'NONE' && (
+            <span>{gpsEnabled ? fixLabel : 'ESCRITÓRIO'}</span>
+            {gpsEnabled && telemetry.fixQuality !== 'NONE' && (
               <span className="font-mono">±{telemetry.accuracyM.toFixed(1)}m</span>
             )}
           </button>
