@@ -48,7 +48,10 @@ import {
   type SheetPaginationPlan,
   type SheetTransitionLink,
 } from '../sheetPagination';
-import { formatSpanCroquiLabel } from '../spanCables';
+import {
+  formatParallelMtBtTrackLabels,
+  formatSpanCroquiLabel,
+} from '../spanCables';
 import { formatWeatherReportSummary } from '../weather';
 import { SHEET_MM } from './croquiA4Exporter';
 import type { ExportBundle } from './types';
@@ -574,10 +577,11 @@ function drawGuyWirePdf(
   rgb: [number, number, number],
   status?: PoleStatus,
   symbolScale = 1,
+  poleEdgeMm?: number,
 ): void {
   const rad = (angleDeg * Math.PI) / 180;
   const sc = Math.max(0.75, Math.min(1.5, lengthScale)) * Math.max(0.5, Math.min(2.5, symbolScale));
-  const rStart = 1.65 * Math.max(0.5, Math.min(2.5, symbolScale));
+  const rStart = poleEdgeMm ?? 1.95 * Math.max(0.5, Math.min(2.5, symbolScale));
   doc.setDrawColor(...rgb);
   doc.setLineWidth(0.34);
 
@@ -647,10 +651,11 @@ function drawAxialTrafoGroundingMtPdf(
   transformerPhase?: 'MONOFASICO' | 'TRIFASICO',
   status?: PoleStatus,
   symbolScale = 1,
+  poleEdgeMm?: number,
 ): void {
   const sc = Math.max(0.5, Math.min(2.5, symbolScale));
   const rad = (trafoAxisDeg * Math.PI) / 180;
-  const stemStart = 1.75 * sc;
+  const stemStart = poleEdgeMm ?? 1.95 * sc;
   const stemEnd = (hasTrafo ? 7.8 : 4.8) * sc;
   const isImplantar = status ? status === 'IMPLANTAR' : isSolidImplantar;
   const isRetirar = status === 'RETIRAR';
@@ -836,34 +841,37 @@ function drawPrBtSymbolPdf(
   cy: number,
   angleDeg: number,
   rgb: [number, number, number],
+  poleEdgeMm = 1.95,
+  symbolScale = 1,
 ): void {
+  const sc = Math.max(0.5, Math.min(2.5, symbolScale));
   const rad = (angleDeg * Math.PI) / 180;
   doc.setDrawColor(...rgb);
   doc.setLineWidth(0.28);
-  const p0 = rotPt(cx, cy, 1.6, 0, rad);
-  const p1 = rotPt(cx, cy, 2.7, 0, rad);
+  const p0 = rotPt(cx, cy, poleEdgeMm, 0, rad);
+  const p1 = rotPt(cx, cy, poleEdgeMm + 1.1 * sc, 0, rad);
   doc.line(p0.x, p0.y, p1.x, p1.y);
   const zPts = [
     p1,
-    rotPt(cx, cy, 3.05, -0.5, rad),
-    rotPt(cx, cy, 3.45, 0.5, rad),
-    rotPt(cx, cy, 3.85, -0.5, rad),
-    rotPt(cx, cy, 4.2, 0, rad),
-    rotPt(cx, cy, 4.7, 0, rad),
+    rotPt(cx, cy, poleEdgeMm + 1.45 * sc, -0.5 * sc, rad),
+    rotPt(cx, cy, poleEdgeMm + 1.85 * sc, 0.5 * sc, rad),
+    rotPt(cx, cy, poleEdgeMm + 2.25 * sc, -0.5 * sc, rad),
+    rotPt(cx, cy, poleEdgeMm + 2.6 * sc, 0, rad),
+    rotPt(cx, cy, poleEdgeMm + 3.1 * sc, 0, rad),
   ];
   for (let i = 0; i < zPts.length - 1; i++) {
     doc.line(zPts[i].x, zPts[i].y, zPts[i + 1].x, zPts[i + 1].y);
   }
   for (const [d, hw] of [
-    [4.7, 1.05],
-    [5.2, 0.68],
-    [5.7, 0.34],
+    [poleEdgeMm + 3.1 * sc, 1.05 * sc],
+    [poleEdgeMm + 3.6 * sc, 0.68 * sc],
+    [poleEdgeMm + 4.1 * sc, 0.34 * sc],
   ] as const) {
     const ba = rotPt(cx, cy, d, -hw, rad);
     const bb = rotPt(cx, cy, d, hw, rad);
     doc.line(ba.x, ba.y, bb.x, bb.y);
   }
-  const pLbl = rotPt(cx, cy, 7.1, 0, rad);
+  const pLbl = rotPt(cx, cy, poleEdgeMm + 5.5 * sc, 0, rad);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(4.7);
   doc.setTextColor(...rgb);
@@ -2281,20 +2289,67 @@ function renderCroquiPdfPages(
         occupiedBoxes.push(bestBox);
       }
 
-      drawRotatedSpanLabelPdf(
-        doc,
-        cx,
-        cy,
-        boxW,
-        boxH,
-        spanTxt,
-        fontPt,
-        angleRad,
-        boxFill,
-        boxFillOpacity,
-        spanColorRgb,
-        sp.status === 'IMPLANTAR',
-      );
+      const isParallelDualLabel =
+        sp.networkType === 'MT_BT' &&
+        sp.installationType !== 'SUBTERRANEO' &&
+        (!sp.labelMode || sp.labelMode === 'FULL');
+
+      if (isParallelDualLabel) {
+        const { mtLabel, btLabel } = formatParallelMtBtTrackLabels(sp);
+        const mtFontPt = Number(Math.max(4.6, Math.min(6.4, 5.2 * labelScale)).toFixed(1));
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(mtFontPt);
+        const mtW = Math.max(14, doc.getTextWidth(mtLabel) + 3.0);
+        const btW = Math.max(14, doc.getTextWidth(btLabel) + 3.0);
+        const trackH = Math.max(3.2, mtFontPt * 0.352778 * 1.65);
+        const mtSideSign = sp.invertParallelOrder ? 1 : -1;
+        const mtOff = 2.6 * mtSideSign;
+        const btOff = -2.6 * mtSideSign;
+
+        drawRotatedSpanLabelPdf(
+          doc,
+          cx + upNx * mtOff,
+          cy + upNy * mtOff,
+          mtW,
+          trackH,
+          mtLabel,
+          mtFontPt,
+          angleRad,
+          boxFill,
+          boxFillOpacity,
+          spanColorRgb,
+          sp.status === 'IMPLANTAR',
+        );
+        drawRotatedSpanLabelPdf(
+          doc,
+          cx + upNx * btOff,
+          cy + upNy * btOff,
+          btW,
+          trackH,
+          btLabel,
+          mtFontPt,
+          angleRad,
+          boxFill,
+          boxFillOpacity,
+          spanColorRgb,
+          sp.status === 'IMPLANTAR',
+        );
+      } else {
+        drawRotatedSpanLabelPdf(
+          doc,
+          cx,
+          cy,
+          boxW,
+          boxH,
+          spanTxt,
+          fontPt,
+          angleRad,
+          boxFill,
+          boxFillOpacity,
+          spanColorRgb,
+          sp.status === 'IMPLANTAR',
+        );
+      }
     }
 
     // Ligações de Contraposte
@@ -2423,13 +2478,17 @@ function renderCroquiPdfPages(
         );
       }
 
+      const isAssemblyLocked = pt.assemblyLocked !== false;
+      const poleClearanceMm = (pt.isConcreted ? 2.85 : 1.95) * symbolScale;
+
       // 2.4. Estais (Âncora / Subsolo)
       const guyingAnchors = resolvePointGuyingAnchors(pt);
       for (const anc of guyingAnchors) {
-        const guyAng =
-          anc.id === 'legacy-guy-1' && !pt.guyingAnchors?.length
+        const guyAng = isAssemblyLocked
+          ? anc.id === 'legacy-guy-1' && !pt.guyingAnchors?.length
             ? anc.angleDeg + rotDeg
-            : anc.angleDeg;
+            : anc.angleDeg
+          : anc.angleDeg;
         const lenScale = Math.max(0.75, Math.min(1.5, (anc.lengthM ?? 6) / 6));
         drawGuyWirePdf(
           doc,
@@ -2441,6 +2500,7 @@ function renderCroquiPdfPages(
           ptRgb,
           pt.status,
           symbolScale,
+          poleClearanceMm,
         );
       }
 
@@ -2464,6 +2524,7 @@ function renderCroquiPdfPages(
           pt.transformerPhase,
           pt.status,
           symbolScale,
+          poleClearanceMm,
         );
       }
 
@@ -2479,7 +2540,7 @@ function renderCroquiPdfPages(
           pt.switchType === 'CHAVE_CAMARA_EXTINCAO' ? 'CHAVE_CAMARA_EXTINCAO' : 'CHAVE_FUSIVEL';
         const fuseDeg = resolveEquipmentSideAngleDeg(
           pt.ladoChaveFusivel,
-          rotDeg,
+          isAssemblyLocked ? rotDeg : primarySpanDeg,
           primarySpanDeg,
         );
         drawSwitchSymbolPdf(
@@ -2496,7 +2557,7 @@ function renderCroquiPdfPages(
       if (hasKnifeSwitch) {
         const knifeDeg = resolveEquipmentSideAngleDeg(
           pt.ladoChaveFaca,
-          rotDeg,
+          isAssemblyLocked ? rotDeg : primarySpanDeg,
           primarySpanDeg,
         );
         drawSwitchSymbolPdf(
@@ -2513,7 +2574,10 @@ function renderCroquiPdfPages(
 
       // 2.7. Para-raios BT (PR-BT) na geometria do aterramento
       if (pt.hasSurgeArresterBt) {
-        drawPrBtSymbolPdf(doc, c.x, c.y, resolvePrBtAngleDeg(pt), ptRgb);
+        const prBtDeg = isAssemblyLocked
+          ? resolvePrBtAngleDeg(pt)
+          : resolvePrBtAngleDeg({ ...pt, rotationDeg: 0, blockRotationDeg: 0 });
+        drawPrBtSymbolPdf(doc, c.x, c.y, prBtDeg, ptRgb, poleClearanceMm, symbolScale);
       }
 
       // 2.8. Equipamentos especiais (Religador RA / Medição BIT)

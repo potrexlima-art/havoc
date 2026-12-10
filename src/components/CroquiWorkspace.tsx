@@ -191,6 +191,7 @@ import {
   CEMIG_SUBTERRANEAN_CABLES,
   buildCombinedCableType,
   computeDeduplicatedSpanLabelModes,
+  formatParallelMtBtTrackLabels,
   formatSpanCroquiLabel,
   resolveSpanBtTopology,
   resolveSpanCables,
@@ -5059,7 +5060,27 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                 />
                 <button
                   type="button"
-                  onClick={() => applyDeg(curDeg + 180)}
+                  onClick={() => {
+                    const nextDeg = ((Math.round(curDeg + 180) % 360) + 360) % 360;
+                    if (
+                      !isManual &&
+                      polePt &&
+                      polePt.assemblyLocked !== false &&
+                      polePt.guyingAnchors?.length &&
+                      onUpdatePointBlockTransform
+                    ) {
+                      void onUpdatePointBlockTransform(polePt.id, {
+                        blockRotationDeg: nextDeg,
+                        rotationDeg: nextDeg,
+                        guyingAnchors: polePt.guyingAnchors.map((anc) => ({
+                          ...anc,
+                          angleDeg: ((Math.round(anc.angleDeg + 180) % 360) + 360) % 360,
+                        })),
+                      });
+                    } else {
+                      applyDeg(curDeg + 180);
+                    }
+                  }}
                   className="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/60 text-cyan-300 font-bold text-[10px]"
                   title="Espelhar/girar todo o conjunto em 180° para o lado oposto da via"
                 >
@@ -6346,48 +6367,131 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                           : 'cursor-pointer'
                       }
                     >
-                      {sp.status === 'IMPLANTAR' || isEditingThis ? (
-                        <rect
-                          x={-boxW / 2}
-                          y={-10}
-                          width={boxW}
-                          height={20}
-                          rx={4}
-                          fill={isSatView ? 'rgba(9, 13, 24, 0.90)' : 'rgba(255, 255, 255, 0.96)'}
-                          stroke={isEditingThis ? '#F59E0B' : color}
-                          strokeWidth={isEditingThis ? 1.8 : 1.2}
-                        />
-                      ) : (
-                        <rect
-                          x={-boxW / 2}
-                          y={-10}
-                          width={boxW}
-                          height={20}
-                          rx={4}
-                          fill="transparent"
-                          stroke="none"
-                        />
-                      )}
-                      <text
-                        x={0}
-                        y={3.5}
-                        textAnchor="middle"
-                        fontSize={10.5}
-                        fontWeight="800"
-                        fill={color}
-                        stroke={
-                          sp.status === 'IMPLANTAR' || isEditingThis
-                            ? 'none'
-                            : isSatView
-                              ? 'rgba(9, 13, 24, 0.92)'
-                              : 'rgba(255, 255, 255, 0.96)'
+                      {(() => {
+                        const isParallelDualLabel =
+                          sp.networkType === 'MT_BT' &&
+                          sp.installationType !== 'SUBTERRANEO' &&
+                          (!sp.labelMode || sp.labelMode === 'FULL');
+                        if (isParallelDualLabel) {
+                          const { mtLabel, btLabel } = formatParallelMtBtTrackLabels({
+                            ...sp,
+                            lengthM: liveLengthM,
+                          });
+                          const dualW = Math.max(
+                            92,
+                            Math.min(280, Math.max(mtLabel.length, btLabel.length) * 6.3 + 18),
+                          );
+                          const mtY = sp.invertParallelOrder ? 10.5 : -6.5;
+                          const btY = sp.invertParallelOrder ? -6.5 : 10.5;
+                          const haloStroke =
+                            sp.status === 'IMPLANTAR' || isEditingThis
+                              ? 'none'
+                              : isSatView
+                                ? 'rgba(9, 13, 24, 0.92)'
+                                : 'rgba(255, 255, 255, 0.96)';
+                          return (
+                            <>
+                              {sp.status === 'IMPLANTAR' || isEditingThis ? (
+                                <rect
+                                  x={-dualW / 2}
+                                  y={-17}
+                                  width={dualW}
+                                  height={34}
+                                  rx={4}
+                                  fill={isSatView ? 'rgba(9, 13, 24, 0.90)' : 'rgba(255, 255, 255, 0.96)'}
+                                  stroke={isEditingThis ? '#F59E0B' : color}
+                                  strokeWidth={isEditingThis ? 1.8 : 1.2}
+                                />
+                              ) : (
+                                <rect
+                                  x={-dualW / 2}
+                                  y={-17}
+                                  width={dualW}
+                                  height={34}
+                                  rx={4}
+                                  fill="transparent"
+                                  stroke="none"
+                                />
+                              )}
+                              <text
+                                x={0}
+                                y={mtY}
+                                textAnchor="middle"
+                                fontSize={9.6}
+                                fontWeight="800"
+                                fill={color}
+                                stroke={haloStroke}
+                                strokeWidth={sp.status === 'IMPLANTAR' || isEditingThis ? 0 : 3.0}
+                                strokeLinejoin="round"
+                                paintOrder="stroke"
+                              >
+                                {mtLabel}
+                              </text>
+                              <text
+                                x={0}
+                                y={btY}
+                                textAnchor="middle"
+                                fontSize={9.2}
+                                fontWeight="700"
+                                fill={color}
+                                stroke={haloStroke}
+                                strokeWidth={sp.status === 'IMPLANTAR' || isEditingThis ? 0 : 3.0}
+                                strokeLinejoin="round"
+                                paintOrder="stroke"
+                              >
+                                {btLabel}
+                              </text>
+                            </>
+                          );
                         }
-                        strokeWidth={sp.status === 'IMPLANTAR' || isEditingThis ? 0 : 3.2}
-                        strokeLinejoin="round"
-                        paintOrder="stroke"
-                      >
-                        {labelText}
-                      </text>
+
+                        return (
+                          <>
+                            {sp.status === 'IMPLANTAR' || isEditingThis ? (
+                              <rect
+                                x={-boxW / 2}
+                                y={-10}
+                                width={boxW}
+                                height={20}
+                                rx={4}
+                                fill={isSatView ? 'rgba(9, 13, 24, 0.90)' : 'rgba(255, 255, 255, 0.96)'}
+                                stroke={isEditingThis ? '#F59E0B' : color}
+                                strokeWidth={isEditingThis ? 1.8 : 1.2}
+                              />
+                            ) : (
+                              <rect
+                                x={-boxW / 2}
+                                y={-10}
+                                width={boxW}
+                                height={20}
+                                rx={4}
+                                fill="transparent"
+                                stroke="none"
+                              />
+                            )}
+                            <text
+                              x={0}
+                              y={3.5}
+                              textAnchor="middle"
+                              fontSize={10.5}
+                              fontWeight="800"
+                              fill={color}
+                              stroke={
+                                sp.status === 'IMPLANTAR' || isEditingThis
+                                  ? 'none'
+                                  : isSatView
+                                    ? 'rgba(9, 13, 24, 0.92)'
+                                    : 'rgba(255, 255, 255, 0.96)'
+                              }
+                              strokeWidth={sp.status === 'IMPLANTAR' || isEditingThis ? 0 : 3.2}
+                              strokeLinejoin="round"
+                              paintOrder="stroke"
+                            >
+                              {labelText}
+                            </text>
+                          </>
+                        );
+                      })()}
                     </g>
                   </g>
                 </g>
@@ -9266,7 +9370,14 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                 <div>
                   <label className="text-[11px] font-bold opacity-75">Categoria da Rede</label>
                   <div className="mt-1 grid grid-cols-4 gap-1">
-                    {(['BT', 'MT', 'MT_BT', 'IP'] as const).map((nt) => (
+                    {(
+                      [
+                        ['BT', 'Só BT'],
+                        ['MT', 'Só MT'],
+                        ['MT_BT', 'MT+BT'],
+                        ['IP', 'IP'],
+                      ] as const
+                    ).map(([nt, ntLbl]) => (
                       <button
                         key={nt}
                         type="button"
@@ -9277,7 +9388,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                             : 'border-slate-700 bg-slate-950/60'
                         }`}
                       >
-                        {nt}
+                        {ntLbl}
                       </button>
                     ))}
                   </div>
@@ -9320,7 +9431,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                               : 'border-slate-700 bg-slate-950/60'
                           }`}
                         >
-                          {de === 'NONE' ? 'Nenhum' : de === 'BOTH' ? 'Ambas' : de}
+                          {de === 'NONE' ? 'Nenhuma' : de === 'MT' ? 'Só MT' : de === 'BT' ? 'Só BT' : 'Ambas'}
                         </button>
                       ))}
                     </div>
@@ -9339,7 +9450,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                               : 'border-slate-700 bg-slate-950/60'
                           }`}
                         >
-                          {de === 'NONE' ? 'Nenhum' : de === 'BOTH' ? 'Ambas' : de}
+                          {de === 'NONE' ? 'Nenhuma' : de === 'MT' ? 'Só MT' : de === 'BT' ? 'Só BT' : 'Ambas'}
                         </button>
                       ))}
                     </div>

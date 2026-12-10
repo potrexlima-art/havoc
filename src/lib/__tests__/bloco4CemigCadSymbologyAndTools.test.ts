@@ -23,6 +23,7 @@ import {
   drawPoleSymbolPdf,
   generateCroquiMultipagePdfSync,
 } from '../exporters/croquiPdfGenerator';
+import { formatParallelMtBtTrackLabels } from '../spanCables';
 import type { ExportBundle } from '../exporters/types';
 import type {
   NetworkSpan,
@@ -366,5 +367,10 @@ describe('Bloco 4 — Simbologia CAD CEMIG, Traçado Duplo/Curvo e Caneta Livre'
     });
     expect(circleSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
     expect(linesSpy.mock.calls.length).toBeGreaterThanOrEqual(4); // 4 pétalas S4 + meias-luas
+
+    const trackLabels = formatParallelMtBtTrackLabels(spans[0]);
+    expect(trackLabels.mtLabel).toContain('35.0m | MT:');
+    expect(trackLabels.btLabel).toContain('BT:');
+    expect(trackLabels.btLabel).toContain('H(N):6.8m');
   });
 });

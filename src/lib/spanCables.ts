@@ -187,6 +187,41 @@ export function formatSpanCroquiLabel(span: NetworkSpan): string {
 }
 
 /**
+ * Formata rótulos separados por lado para vãos Mista (MT Tracejada + BT Contínua):
+ * - `mtLabel`: distância efetiva + condutor MT
+ * - `btLabel`: condutor BT + altura do neutro `H(N):XXm` quando informada
+ */
+export function formatParallelMtBtTrackLabels(span: NetworkSpan): {
+  mtLabel: string;
+  btLabel: string;
+} {
+  const effectiveLen =
+    typeof span.manualLengthM === 'number' &&
+    Number.isFinite(span.manualLengthM) &&
+    span.manualLengthM > 0
+      ? span.manualLengthM
+      : span.lengthM;
+  const { mt, bt } = resolveSpanCables(span);
+  const btTopology = resolveSpanBtTopology(span);
+  const shortMt = mt ? shortenCableForCroqui(mt) : 'MT';
+  const shortBt = bt ? shortenCableForCroqui(bt) : 'BT';
+  const btPrefix =
+    btTopology === 'CONVENCIONAL' && !/conv\.|roldana|\(nu\)/i.test(shortBt)
+      ? 'BT Conv'
+      : 'BT';
+  const hNSuffix =
+    typeof span.neutralHeightM === 'number' &&
+    Number.isFinite(span.neutralHeightM) &&
+    span.neutralHeightM > 0
+      ? ` | H(N):${span.neutralHeightM}m`
+      : '';
+  return {
+    mtLabel: `${effectiveLen.toFixed(1)}m | MT: ${shortMt}`,
+    btLabel: `${btPrefix}: ${shortBt}${hNSuffix}`,
+  };
+}
+
+/**
  * Deduplicates repeated conductor labels across consecutive identical spans (Remo standard):
  * keeps 'FULL' on the first span of each circuit/cable run or whenever cable/status changes,
  * and sets 'LENGTH_ONLY' on identical consecutive spans (preserving 'VR' if already set).

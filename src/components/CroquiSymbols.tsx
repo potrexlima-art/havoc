@@ -1579,23 +1579,23 @@ export const CompositePoleAttachments: React.FC<{
         </g>
       )}
 
-      {/* Para-raios de Baixa Tensão (PR-BT) na mesma geometria/escala técnica do Aterramento, no lado oposto ao Terra */}
+      {/* Para-raios de Baixa Tensão (PR-BT) na mesma geometria/escala técnica do Aterramento, ancorado fora da borda do poste */}
       {pt.hasSurgeArresterBt && (
         <g transform={`rotate(${prBtAngleDeg})`}>
-          <line x1={9} y1={0} x2={16} y2={0} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
+          <line x1={calibratedEdgeR} y1={0} x2={calibratedEdgeR + 6.5} y2={0} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
           <path
-            d="M 16 0 L 18 -2.3 L 20.5 2.3 L 23 -2.3 L 25 0"
+            d={`M ${calibratedEdgeR + 6.5} 0 L ${calibratedEdgeR + 8.5} -2.3 L ${calibratedEdgeR + 11} 2.3 L ${calibratedEdgeR + 13.5} -2.3 L ${calibratedEdgeR + 15.5} 0`}
             fill="none"
             stroke={statusCol}
             strokeWidth={1.4}
             strokeLinejoin="round"
           />
-          <line x1={25} y1={0} x2={28.5} y2={0} stroke={statusCol} strokeWidth={1.45} />
+          <line x1={calibratedEdgeR + 15.5} y1={0} x2={calibratedEdgeR + 19} y2={0} stroke={statusCol} strokeWidth={1.45} />
           {/* 3 barras decrescentes de descarga à terra idênticas ao Aterramento */}
-          <line x1={28.5} y1={-5} x2={28.5} y2={5} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
-          <line x1={31} y1={-3.3} x2={31} y2={3.3} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
-          <line x1={33.5} y1={-1.6} x2={33.5} y2={1.6} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
-          <g transform="translate(38, 0)">
+          <line x1={calibratedEdgeR + 19} y1={-5} x2={calibratedEdgeR + 19} y2={5} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
+          <line x1={calibratedEdgeR + 21.5} y1={-3.3} x2={calibratedEdgeR + 21.5} y2={3.3} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
+          <line x1={calibratedEdgeR + 24} y1={-1.6} x2={calibratedEdgeR + 24} y2={1.6} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
+          <g transform={`translate(${calibratedEdgeR + 28.5}, 0)`}>
             <text
               x={0}
               y={0}
