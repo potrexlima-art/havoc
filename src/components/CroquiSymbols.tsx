@@ -122,7 +122,23 @@ export function resolvePoleSymbolKind(
   return 'CIRCULAR_EXISTENTE';
 }
 
-export function resolvePoleSymbolColor(kind: CroquiSymbolKind): string {
+export function resolvePoleSymbolColor(
+  kind: CroquiSymbolKind,
+  status?: PoleStatus,
+): string {
+  if (
+    status === 'IMPLANTAR' &&
+    kind !== 'PONTO_TOPOGRAFICO' &&
+    kind !== 'ARVORE'
+  ) {
+    return CAD_COLORS.RED;
+  }
+  if (status === 'RETIRAR' && kind !== 'PONTO_TOPOGRAFICO') {
+    return CAD_COLORS.GREEN;
+  }
+  if (status === 'DESLOCAR' && kind !== 'PONTO_TOPOGRAFICO') {
+    return CAD_COLORS.ORANGE;
+  }
   switch (kind) {
     case 'POSTE_NOVO':
       return CAD_COLORS.RED;
@@ -151,12 +167,14 @@ interface CroquiSymbolProps {
   kind: CroquiSymbolKind;
   scale?: number;
   rotationDeg?: number;
+  status?: PoleStatus;
 }
 
 export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({
   kind,
   scale = 1,
   rotationDeg = 0,
+  status,
 }) => {
   const transform = scale !== 1 ? `scale(${scale})` : undefined;
   const rotTransform =
@@ -291,44 +309,72 @@ export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({
         </g>
       );
 
-    case 'ACO_IP':
+    case 'ACO_IP': {
+      const col =
+        status && status !== 'EXISTENTE' ? resolveCadStatusColor(status) : '#06B6D4';
+      const fillCol =
+        status === 'IMPLANTAR'
+          ? 'rgba(255,0,0,0.22)'
+          : status === 'DESLOCAR'
+            ? 'rgba(245,158,11,0.2)'
+            : 'rgba(6,182,212,0.18)';
       return (
         <g transform={transform}>
-          <circle r={8} fill="rgba(6,182,212,0.18)" stroke="#06B6D4" strokeWidth={2} />
-          <line x1={-5.5} y1={0} x2={5.5} y2={0} stroke="#06B6D4" strokeWidth={1.6} />
-          <line x1={0} y1={-5.5} x2={0} y2={5.5} stroke="#06B6D4" strokeWidth={1.6} />
+          <circle r={8} fill={fillCol} stroke={col} strokeWidth={2} />
+          <line x1={-5.5} y1={0} x2={5.5} y2={0} stroke={col} strokeWidth={1.6} />
+          <line x1={0} y1={-5.5} x2={0} y2={5.5} stroke={col} strokeWidth={1.6} />
         </g>
       );
+    }
 
-    case 'ORNAMENTAL_IP':
+    case 'ORNAMENTAL_IP': {
+      const col =
+        status && status !== 'EXISTENTE' ? resolveCadStatusColor(status) : '#06B6D4';
+      const fillCol =
+        status === 'IMPLANTAR'
+          ? 'rgba(255,0,0,0.22)'
+          : status === 'DESLOCAR'
+            ? 'rgba(245,158,11,0.2)'
+            : 'rgba(6,182,212,0.22)';
       return (
         <g transform={transform}>
           <polygon
             points="0,-9 8,-4 8,4 0,9 -8,4 -8,-4"
-            fill="rgba(6,182,212,0.22)"
-            stroke="#06B6D4"
+            fill={fillCol}
+            stroke={col}
             strokeWidth={1.8}
           />
           <circle r={3} fill="#FACC15" />
         </g>
       );
+    }
 
-    case 'PADRAO_QM':
+    case 'PADRAO_QM': {
+      const col =
+        status && status !== 'EXISTENTE' ? resolveCadStatusColor(status) : '#F59E0B';
+      const fillCol =
+        status === 'IMPLANTAR' ? 'rgba(255,0,0,0.22)' : 'rgba(245,158,11,0.2)';
       return (
         <g transform={transform}>
-          <rect x={-8} y={-8} width={16} height={16} fill="rgba(245,158,11,0.2)" stroke="#F59E0B" strokeWidth={1.8} />
-          <text x={0} y={3} textAnchor="middle" fontSize={7.5} fontWeight="900" fill="#F59E0B">QM</text>
+          <rect x={-8} y={-8} width={16} height={16} fill={fillCol} stroke={col} strokeWidth={1.8} />
+          <text x={0} y={3} textAnchor="middle" fontSize={7.5} fontWeight="900" fill={col}>QM</text>
         </g>
       );
+    }
 
-    case 'CAIXA_CP':
+    case 'CAIXA_CP': {
+      const col =
+        status && status !== 'EXISTENTE' ? resolveCadStatusColor(status) : '#A855F7';
+      const fillCol =
+        status === 'IMPLANTAR' ? 'rgba(255,0,0,0.22)' : 'rgba(168,85,247,0.2)';
       return (
         <g transform={transform}>
-          <rect x={-8} y={-6} width={16} height={12} fill="rgba(168,85,247,0.2)" stroke="#A855F7" strokeWidth={1.8} />
-          <line x1={-8} y1={-6} x2={8} y2={6} stroke="#A855F7" strokeWidth={1.2} />
-          <line x1={8} y1={-6} x2={-8} y2={6} stroke="#A855F7" strokeWidth={1.2} />
+          <rect x={-8} y={-6} width={16} height={12} fill={fillCol} stroke={col} strokeWidth={1.8} />
+          <line x1={-8} y1={-6} x2={8} y2={6} stroke={col} strokeWidth={1.2} />
+          <line x1={8} y1={-6} x2={-8} y2={6} stroke={col} strokeWidth={1.2} />
         </g>
       );
+    }
 
     case 'PONTO_TOPOGRAFICO':
       // Ponto Topográfico / Interferência: marcador discreto (cruzeta + pequeno triângulo de referência, sem bloco de poste)

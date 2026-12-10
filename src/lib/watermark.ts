@@ -350,34 +350,53 @@ function drawPruningOverlay(
 export async function renderPruningWatermarkedPhoto(
   imageSource: string,
   meta: PruningWatermarkMeta,
+  options?: RenderWatermarkedPhotoOptions,
 ): Promise<{ dataUrl: string; thumbnailDataUrl: string }> {
   const img = await loadImage(imageSource);
-  // Preserva resolução nativa real da foto (naturalWidth x naturalHeight)
-  const w = Math.max(640, img.naturalWidth || img.width);
-  const h = Math.max(480, img.naturalHeight || img.height);
+  const rawW = Math.max(1, img.naturalWidth || img.width || 640);
+  const rawH = Math.max(1, img.naturalHeight || img.height || 480);
+  const maxDim = options?.maxDimension ?? 1600;
+  const scale =
+    maxDim > 0 && Math.max(rawW, rawH) > maxDim
+      ? maxDim / Math.max(rawW, rawH)
+      : 1;
+  const w = Math.max(1, Math.round(rawW * scale));
+  const h = Math.max(1, Math.round(rawH * scale));
 
   const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Canvas 2D indisponível.');
-
-  ctx.drawImage(img, 0, 0, w, h);
-  drawPruningOverlay(ctx, w, h, meta);
-
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
-  const thumbW = 360;
-  const thumbH = Math.round((h / w) * thumbW);
   const thumbCanvas = document.createElement('canvas');
-  thumbCanvas.width = thumbW;
-  thumbCanvas.height = thumbH;
-  const tCtx = thumbCanvas.getContext('2d');
-  tCtx?.drawImage(canvas, 0, 0, thumbW, thumbH);
+  let ctx: CanvasRenderingContext2D | null = null;
+  let tCtx: CanvasRenderingContext2D | null = null;
+  try {
+    canvas.width = w;
+    canvas.height = h;
+    ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D indisponível.');
 
-  return {
-    dataUrl,
-    thumbnailDataUrl: thumbCanvas.toDataURL('image/jpeg', 0.8),
-  };
+    ctx.drawImage(img, 0, 0, w, h);
+    drawPruningOverlay(ctx, w, h, meta);
+
+    const dataUrl = canvas.toDataURL('image/jpeg', options?.jpegQuality ?? 0.80);
+    const thumbScale = Math.min(1, 240 / Math.max(w, h));
+    const thumbW = Math.max(1, Math.round(w * thumbScale));
+    const thumbH = Math.max(1, Math.round(h * thumbScale));
+    thumbCanvas.width = thumbW;
+    thumbCanvas.height = thumbH;
+    tCtx = thumbCanvas.getContext('2d');
+    tCtx?.drawImage(canvas, 0, 0, thumbW, thumbH);
+
+    return {
+      dataUrl,
+      thumbnailDataUrl: thumbCanvas.toDataURL('image/jpeg', 0.78),
+    };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+    ctx = null;
+    thumbCanvas.width = 0;
+    thumbCanvas.height = 0;
+    tCtx = null;
+  }
 }
 
 export function generateSimulatedTreePhoto(): string {

@@ -1,4 +1,5 @@
 import { utmDistanceM } from './coords';
+import { resolveSpanEndpoints } from './fieldReplication';
 import { formatRemoLuminaireTag, resolvePointGuyingAnchors } from './remoCemigFormatting';
 import type {
   NetworkSpan,
@@ -104,8 +105,171 @@ export function computeVertexDeflections(
   return result;
 }
 
+export interface StructureAngleValidation {
+  pointId: string;
+  pointCode: string;
+  measuredAngleDeg: number;
+  maxAllowedDeg: number;
+  structureLabel: string;
+  isDerivationBranch: boolean;
+  exceedsLimit: boolean;
+  severity: 'OK' | 'WARNING' | 'CRITICAL';
+  suggestedStructure: string;
+  message: string;
+  recommendation: string;
+}
+
+/**
+ * Retorna o limite angular padrão da estrutura CEMIG selecionada (MT prioritária, ou BT).
+ */
+export function resolveStructureMaxAngleDeg(
+  structureMt?: string,
+  structureBt?: string,
+): { maxDeg: number; label: string } {
+  const mt = (structureMt ?? '').trim().toUpperCase();
+  const bt = (structureBt ?? '').trim().toUpperCase();
+  const code = mt || bt || 'N1 (Tangente)';
+
+  if (
+    /BECO/.test(mt) ||
+    /^(N|CE|CEN|U|B|M)[34]\b/.test(mt) ||
+    /^SI-?[34]\b/.test(bt)
+  ) {
+    return { maxDeg: 90, label: code };
+  }
+  if (/^(N|CE|CEN|U|B|M)2\b/.test(mt) || /^SI-?2\b/.test(bt)) {
+    return { maxDeg: 30, label: code };
+  }
+  return { maxDeg: 5, label: code };
+}
+
+/**
+ * Valida deflexões e ângulos de derivação em todos os postes conectados a vãos
+ * (incluindo vãos em ponta aberta com `endCoord`/`startCoord`).
+ */
+export function validateAllPoleAngles(
+  points: SurveyPoint[],
+  spans: NetworkSpan[],
+): Map<string, StructureAngleValidation> {
+  const result = new Map<string, StructureAngleValidation>();
+  const pointMap = new Map(points.map((p) => [p.id, p]));
+  const vectorsByPole = new Map<string, Array<{ vx: number; vy: number }>>();
+
+  for (const sp of spans) {
+    const resolved = resolveSpanEndpoints(sp, pointMap);
+    if (!resolved) continue;
+    const dx = resolved.end.easting - resolved.start.easting;
+    const dy = resolved.end.northing - resolved.start.northing;
+    const len = Math.hypot(dx, dy);
+    if (len < 0.05) continue;
+
+    if (resolved.start.point) {
+      const arr = vectorsByPole.get(resolved.start.point.id) ?? [];
+      arr.push({ vx: dx / len, vy: dy / len });
+      vectorsByPole.set(resolved.start.point.id, arr);
+    }
+    if (resolved.end.point) {
+      const arr = vectorsByPole.get(resolved.end.point.id) ?? [];
+      arr.push({ vx: -dx / len, vy: -dy / len });
+      vectorsByPole.set(resolved.end.point.id, arr);
+    }
+  }
+
+  for (const pt of points) {
+    const dirs = vectorsByPole.get(pt.id);
+    if (!dirs || dirs.length < 2) continue;
+
+    let measuredAngleDeg = 0;
+    const isDerivationBranch = dirs.length >= 3;
+
+    if (dirs.length === 2) {
+      // Deflexão entre direção de chegada (-dirs[0]) e saída (dirs[1])
+      const cosTheta = Math.max(
+        -1,
+        Math.min(1, -dirs[0].vx * dirs[1].vx + -dirs[0].vy * dirs[1].vy),
+      );
+      measuredAngleDeg = Number(
+        ((Math.acos(cosTheta) * 180) / Math.PI).toFixed(1),
+      );
+    } else {
+      // Derivação (3+ ramos): pega a maior deflexão/abertura de derivação em relação ao eixo principal
+      let maxBranchDeg = 0;
+      for (let i = 0; i < dirs.length; i++) {
+        for (let j = i + 1; j < dirs.length; j++) {
+          const rawAngle =
+            (Math.acos(
+              Math.max(
+                -1,
+                Math.min(1, dirs[i].vx * dirs[j].vx + dirs[i].vy * dirs[j].vy),
+              ),
+            ) *
+              180) /
+            Math.PI;
+          const deflFromLine = Math.abs(180 - rawAngle);
+          const candidate = Math.min(rawAngle, deflFromLine);
+          if (candidate > maxBranchDeg) maxBranchDeg = candidate;
+        }
+      }
+      measuredAngleDeg = Number(maxBranchDeg.toFixed(1));
+    }
+
+    const { maxDeg, label } = resolveStructureMaxAngleDeg(
+      pt.structureMt,
+      pt.structureBt,
+    );
+    const exceedsLimit =
+      measuredAngleDeg > maxDeg || (isDerivationBranch && maxDeg <= 5);
+    const hasGuy = resolvePointGuyingAnchors(pt).length > 0;
+    const suggestedStructure =
+      measuredAngleDeg > 30 || isDerivationBranch
+        ? 'N4 / CE4 / N3 + Estai'
+        : measuredAngleDeg > 5
+          ? 'N2 / CE2 / SI-2'
+          : 'N1 / CE1';
+
+    let severity: StructureAngleValidation['severity'] = 'OK';
+    if (exceedsLimit) {
+      severity =
+        measuredAngleDeg > 30 && !hasGuy ? 'CRITICAL' : 'WARNING';
+    }
+
+    const kindLabel = isDerivationBranch ? 'Derivação' : 'Deflexão';
+    const message = exceedsLimit
+      ? `${pt.code}: ${kindLabel} de ${measuredAngleDeg.toFixed(1)}° excede o limite de ${maxDeg}° (${label}).`
+      : `${pt.code}: ${kindLabel} ${measuredAngleDeg.toFixed(1)}° compatível com ${label}.`;
+    const recommendation = exceedsLimit
+      ? `Sugerido reforço/amarração (${suggestedStructure})${hasGuy ? '' : ' + estaiamento'}.`
+      : 'Estrutura compatível.';
+
+    result.set(pt.id, {
+      pointId: pt.id,
+      pointCode: pt.code,
+      measuredAngleDeg,
+      maxAllowedDeg: maxDeg,
+      structureLabel: label,
+      isDerivationBranch,
+      exceedsLimit,
+      severity,
+      suggestedStructure,
+      message,
+      recommendation,
+    });
+  }
+
+  return result;
+}
+
 export function resolveEffectiveSpanLengthM(
-  span: Pick<NetworkSpan, 'lengthM' | 'manualLengthM' | 'fromPointId' | 'toPointId'>,
+  span: Pick<
+    NetworkSpan,
+    | 'lengthM'
+    | 'manualLengthM'
+    | 'fromPointId'
+    | 'toPointId'
+    | 'startCoord'
+    | 'endCoord'
+    | 'isOpenEnded'
+  >,
   pointMap?: Map<string, SurveyPoint>,
 ): number {
   if (
@@ -119,9 +283,10 @@ export function resolveEffectiveSpanLengthM(
     return Number(span.lengthM.toFixed(2));
   }
   if (pointMap) {
-    const a = pointMap.get(span.fromPointId);
-    const b = pointMap.get(span.toPointId);
-    if (a && b) return Number(utmDistanceM(a, b).toFixed(2));
+    const endpoints = resolveSpanEndpoints(span, pointMap);
+    if (endpoints) {
+      return Number(utmDistanceM(endpoints.start, endpoints.end).toFixed(2));
+    }
   }
   return 0;
 }
@@ -181,7 +346,9 @@ export function buildQuantitativeSummary(bundle: ExportBundle): QuantitativeSumm
       const hasLoad = typeof pt.poleLoadDaN === 'number' && Number.isFinite(pt.poleLoadDaN) && pt.poleLoadDaN > 0;
       const loadStr = hasLoad ? `/${pt.poleLoadDaN}daN` : '';
       const baseNote =
-        (pt.poleType === 'ACO' || pt.poleType === 'ORNAMENTAL') && pt.steelPoleBase
+        (pt.poleType === 'ACO' || pt.poleType === 'ORNAMENTAL') &&
+        pt.steelPoleBase &&
+        pt.steelPoleBase !== 'NAO_SE_APLICA'
           ? ` (${pt.steelPoleBase === 'FLANGEADA' ? 'Flangeada' : 'Engastada'})`
           : '';
       const lbl = `${baseName} ${heightStr}${loadStr}${baseNote}`.trim();

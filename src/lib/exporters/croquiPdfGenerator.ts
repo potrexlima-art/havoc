@@ -16,6 +16,7 @@ import {
 } from '../../components/CroquiSymbols';
 import { computeClearanceFootprintUtm } from '../clearanceTemplates';
 import { latLngToUtm } from '../coords';
+import { resolveSpanEndpoints } from '../fieldReplication';
 import { computeSatelliteTileGrid, fetchTileAsDataUrl } from '../croquiGeo';
 import { resolveLabelWorldOffset } from '../croquiViewport';
 import { resolveEffectiveSpanLengthM } from '../deflectionAndSummary';
@@ -1368,11 +1369,13 @@ function renderCroquiPdfPages(
     let btAngle: number | undefined;
     for (const sp of bundle.spans) {
       if (sp.fromPointId !== pt.id && sp.toPointId !== pt.id) continue;
-      const otherId = sp.fromPointId === pt.id ? sp.toPointId : sp.fromPointId;
-      const other = ptMap.get(otherId);
-      if (!other) continue;
+      const otherCoord =
+        sp.fromPointId === pt.id
+          ? ptMap.get(sp.toPointId) ?? sp.endCoord
+          : ptMap.get(sp.fromPointId) ?? sp.startCoord;
+      if (!otherCoord) continue;
       const degPdf =
-        (Math.atan2(-(other.northing - pt.northing), other.easting - pt.easting) * 180) /
+        (Math.atan2(-(otherCoord.northing - pt.northing), otherCoord.easting - pt.easting) * 180) /
         Math.PI;
       angles.push(degPdf);
       if (pt.btSectioningSpanId && pt.btSectioningSpanId === sp.id) {
@@ -1694,7 +1697,7 @@ function renderCroquiPdfPages(
       }
 
       const symKind = resolvePoleSymbolKind(pt.status, pt.poleType);
-      const poleColorHex = resolvePoleSymbolColor(symKind);
+      const poleColorHex = resolvePoleSymbolColor(symKind, pt.status);
       const ptRgb = hexToRgb(poleColorHex);
       const blockLines = buildCroquiPoleBlockLines(pt).map((line) => ({
         ...line,
@@ -1747,17 +1750,18 @@ function renderCroquiPdfPages(
     // ========================================================================
     const spansToLabel: Array<{
       sp: (typeof bundle.spans)[number];
-      a: NonNullable<ReturnType<typeof ptMap.get>>;
-      b: NonNullable<ReturnType<typeof ptMap.get>>;
+      a: { easting: number; northing: number };
+      b: { easting: number; northing: number };
       p1: { x: number; y: number };
       p2: { x: number; y: number };
       spanColorRgb: [number, number, number];
     }> = [];
 
     for (const sp of bundle.spans) {
-      const a = ptMap.get(sp.fromPointId);
-      const b = ptMap.get(sp.toPointId);
-      if (!a || !b) continue;
+      const endpoints = resolveSpanEndpoints(sp, ptMap);
+      if (!endpoints) continue;
+      const a = endpoints.start;
+      const b = endpoints.end;
       const p1 = toMm(a.easting, a.northing);
       const p2 = toMm(b.easting, b.northing);
       const seg = clipSegmentToRect(
@@ -1785,7 +1789,7 @@ function renderCroquiPdfPages(
           doc.setLineDashPattern([2.4, 1.1, 0.7, 1.1], 0);
         } else if (sp.status === 'RETIRAR' || sp.spanStyle === 'MT_RETIRAR') {
           doc.setLineDashPattern([2.0, 1.3], 0);
-        } else if (sp.spanStyle === 'MT_PROJ') {
+        } else if (sp.spanStyle === 'MT_PROJ' || sp.isOpenEnded) {
           doc.setLineDashPattern([2.8, 1.1, 0.6, 1.1], 0);
         } else {
           doc.setLineDashPattern([], 0);
@@ -1794,6 +1798,19 @@ function renderCroquiPdfPages(
       doc.line(seg[0], seg[1], seg[2], seg[3]);
       if (typeof doc.setLineDashPattern === 'function') {
         doc.setLineDashPattern([], 0);
+      }
+
+      if (endpoints.isOpenEnd && inDraw(p2.x, p2.y, 0.5)) {
+        doc.setFillColor(...boxFill);
+        doc.setDrawColor(...cableStrokeRgb);
+        doc.setLineWidth(0.35);
+        doc.circle(p2.x, p2.y, 0.9, 'FD');
+      }
+      if (endpoints.isOpenStart && inDraw(p1.x, p1.y, 0.5)) {
+        doc.setFillColor(...boxFill);
+        doc.setDrawColor(...cableStrokeRgb);
+        doc.setLineWidth(0.35);
+        doc.circle(p1.x, p1.y, 0.9, 'FD');
       }
 
       if (sp.status === 'RETIRAR' || sp.spanStyle === 'MT_RETIRAR') {
@@ -2616,11 +2633,10 @@ function renderCroquiPdfPages(
       doc.setDrawColor(37, 99, 235);
       doc.setLineWidth(0.32);
       for (const sp of bundle.spans) {
-        const a = ptMap.get(sp.fromPointId);
-        const b = ptMap.get(sp.toPointId);
-        if (!a || !b) continue;
-        const ka = toKey(a.easting, a.northing);
-        const kb = toKey(b.easting, b.northing);
+        const ep = resolveSpanEndpoints(sp, ptMap);
+        if (!ep) continue;
+        const ka = toKey(ep.start.easting, ep.start.northing);
+        const kb = toKey(ep.end.easting, ep.end.northing);
         doc.line(ka.x, ka.y, kb.x, kb.y);
       }
 

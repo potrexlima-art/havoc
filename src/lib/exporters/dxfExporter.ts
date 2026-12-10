@@ -1055,7 +1055,9 @@ export function generateDxfString(bundle: ExportBundle): string {
     const spanAnglesDxf: Array<{ spanId: string; deg: number }> = [];
     for (const sp of connectedSpansForPt) {
       const otherId = sp.fromPointId === pt.id ? sp.toPointId : sp.fromPointId;
-      const otherCoords = safeCoordsByPointId.get(otherId);
+      const otherCoords =
+        safeCoordsByPointId.get(otherId) ??
+        (sp.fromPointId === pt.id ? sp.endCoord : sp.startCoord);
       if (!otherCoords) continue;
       const deg =
         (Math.atan2(
@@ -1816,10 +1818,20 @@ export function generateDxfString(bundle: ExportBundle): string {
     }
   }
 
-  // Network Spans (3D LINE + MT/BT cable specs on dedicated layers)
+  // Network Spans (3D LINE + MT/BT cable specs on dedicated layers, including open-ended spans)
   for (const sp of spans) {
-    const a = safeCoordsByPointId.get(sp.fromPointId);
-    const b = safeCoordsByPointId.get(sp.toPointId);
+    const pFrom = safeCoordsByPointId.get(sp.fromPointId);
+    const pTo = safeCoordsByPointId.get(sp.toPointId);
+    const a =
+      pFrom ??
+      (sp.startCoord
+        ? { easting: sp.startCoord.easting, northing: sp.startCoord.northing, elevation: 0 }
+        : undefined);
+    const b =
+      pTo ??
+      (sp.endCoord
+        ? { easting: sp.endCoord.easting, northing: sp.endCoord.northing, elevation: a?.elevation ?? 0 }
+        : undefined);
     if (!a || !b) continue;
     const spanLayer = resolveSpanDxfLayer(sp);
     const aci = CEMIG_COLORS[safeStatus(sp.status)].dxfAci;

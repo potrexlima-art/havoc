@@ -14,6 +14,7 @@ import {
   resolveEffectiveSpanLengthM,
 } from '../deflectionAndSummary';
 import { CROSSING_TYPES } from '../cemigNormsCatalog';
+import { readPhotoDataUrlFromDisk } from '../nativeCameraService';
 import { sanitizeFilename } from './downloadHelper';
 import {
   generateCroquiMultipagePdf,
@@ -1096,25 +1097,58 @@ export async function generatePruningsDossierZipBlob(
   return zip.generateAsync({ type: 'blob' });
 }
 
+async function hydrateBundlePhotosFromDisk(
+  bundle: ExportBundle,
+): Promise<ExportBundle> {
+  if (!bundle.photos || bundle.photos.length === 0) return bundle;
+  let changed = false;
+  const hydratedPhotos = await Promise.all(
+    bundle.photos.map(async (ph) => {
+      if (ph.dataUrl && ph.dataUrl.startsWith('data:image/')) return ph;
+      const diskDataUrl = await readPhotoDataUrlFromDisk(ph);
+      if (diskDataUrl && diskDataUrl.startsWith('data:image/')) {
+        changed = true;
+        return {
+          ...ph,
+          dataUrl: diskDataUrl,
+          thumbnailDataUrl: ph.thumbnailDataUrl || diskDataUrl,
+        };
+      }
+      return ph;
+    }),
+  );
+  return changed ? { ...bundle, photos: hydratedPhotos } : bundle;
+}
+
 /**
- * Gera .ZIP exclusivo com pastas fotos/Postes/ e fotos/Podas/.
+ * Gera .ZIP exclusivo com pastas Fotos/, fotos/Postes/ e fotos/Podas/.
  */
 export async function generatePhotosOnlyZipBlob(
   bundle: ExportBundle,
   _opts?: { includeWatermark?: boolean },
 ): Promise<Blob> {
+  const hydrated = await hydrateBundlePhotosFromDisk(bundle);
   const zip = new JSZip();
+  const rootFotosFolder = zip.folder('Fotos');
   const polesFolder = zip.folder('fotos/Postes');
   const pruningsFolder = zip.folder('fotos/Podas');
+  const usedRootNames = new Set<string>();
 
-  for (const ph of collectAllProjectPhotos(bundle)) {
+  for (const ph of collectAllProjectPhotos(hydrated)) {
     if (ph.category !== 'POSTE') continue;
     const src = ph.dataUrl || ph.thumbnailDataUrl;
     if (src && src.startsWith('data:image/')) {
-      polesFolder?.file(ph.filename, dataUrlToUint8Array(src));
+      const bytes = dataUrlToUint8Array(src);
+      polesFolder?.file(ph.filename, bytes);
+      let uniqueName = ph.filename;
+      if (usedRootNames.has(uniqueName.toLowerCase())) {
+        uniqueName = `${ph.folderName}_${ph.filename}`;
+      }
+      usedRootNames.add(uniqueName.toLowerCase());
+      rootFotosFolder?.file(uniqueName, bytes);
     }
   }
-  appendPruningPhotosToFolder(pruningsFolder, bundle);
+  appendPruningPhotosToFolder(pruningsFolder, hydrated);
 
   return zip.generateAsync({ type: 'blob' });
 }
@@ -1145,24 +1179,26 @@ export async function generateCompleteProjectZipBlob(
     whiteCroquiPdfBlob?: Blob;
   },
 ): Promise<Blob> {
+  const hydratedBundle = await hydrateBundlePhotosFromDisk(bundle);
   const zip = new JSZip();
   const includeKml = opts?.includeKmlInPdf ?? true;
-  const safeName = sanitizeFilename(bundle.project.name) || 'Servico';
+  const safeName = sanitizeFilename(hydratedBundle.project.name) || 'Servico';
   const scaleDenom = opts?.scaleDenom ?? 1000;
   const preferredScale =
     scaleDenom === 500 || scaleDenom === 1000 || scaleDenom === 2000
       ? scaleDenom
       : undefined;
 
-  const sheetFormatRule = bundle.project.croquiSettings?.exportFormatRule ?? 'AUTO';
+  const sheetFormatRule =
+    hydratedBundle.project.croquiSettings?.exportFormatRule ?? 'AUTO';
   const gridStylePref =
-    bundle.project.croquiSettings?.gridStyle ??
-    (bundle.project.croquiSettings?.showGrid === false ? 'OFF' : 'SUBTLE');
+    hydratedBundle.project.croquiSettings?.gridStyle ??
+    (hydratedBundle.project.croquiSettings?.showGrid === false ? 'OFF' : 'SUBTLE');
 
   const satPdf =
     opts?.satCroquiPdfBlob ??
     (
-      await generateCroquiMultipagePdf(bundle, {
+      await generateCroquiMultipagePdf(hydratedBundle, {
         mode: 'SATELLITE',
         includeKmlInPdf: includeKml,
         scaleDenom: preferredScale,
@@ -1174,7 +1210,7 @@ export async function generateCompleteProjectZipBlob(
   const whitePdf =
     opts?.whiteCroquiPdfBlob ??
     (
-      await generateCroquiMultipagePdf(bundle, {
+      await generateCroquiMultipagePdf(hydratedBundle, {
         mode: 'WHITE_CAD',
         includeKmlInPdf: includeKml,
         scaleDenom: preferredScale,
@@ -1187,51 +1223,66 @@ export async function generateCompleteProjectZipBlob(
   zip.file(`02_Croqui_Fundo_Branco_1_${scaleDenom}.pdf`, whitePdf);
   zip.file(
     '03_Relatorio_Tecnico_e_Quantitativo.pdf',
-    generateTechnicalQuantitativePdfBlob(bundle),
+    generateTechnicalQuantitativePdfBlob(hydratedBundle),
   );
   zip.file(
     '04_Relatorio_Fotografico_Postes.pdf',
-    generatePolesPhotoBookPdfBlob(bundle, opts),
+    generatePolesPhotoBookPdfBlob(hydratedBundle, opts),
   );
   zip.file(
     '05_Relatorio_Tecnico_e_Fotografico_Podas.pdf',
-    generatePruningsReportAndPhotoPdfBlob(bundle, opts),
+    generatePruningsReportAndPhotoPdfBlob(hydratedBundle, opts),
   );
   zip.file(
     '06_Relatorio_e_Croquis_Afastamento_Predial.pdf',
-    generateBuildingClearancePdfBlob(bundle),
+    generateBuildingClearancePdfBlob(hydratedBundle),
   );
-  if (hasAnyProjectRamais(bundle)) {
+  if (hasAnyProjectRamais(hydratedBundle)) {
     zip.file(
       '09_Relatorio_e_Croquis_Ramais.pdf',
-      generateRamaisReportPdfBlob(bundle),
+      generateRamaisReportPdfBlob(hydratedBundle),
     );
   }
   zip.file(
     `07_Levantamento_Completo_${safeName}.kml`,
-    generateKmlString(bundle),
+    generateKmlString(hydratedBundle),
   );
-  zip.file(`08_Podas_${safeName}.kml`, generatePruningsOnlyKmlString(bundle));
-  zip.file(`09_Levantamento_${safeName}_UTM23S.dxf`, generateDxfString(bundle));
+  zip.file(
+    `08_Podas_${safeName}.kml`,
+    generatePruningsOnlyKmlString(hydratedBundle),
+  );
+  zip.file(
+    `09_Levantamento_${safeName}_UTM23S.dxf`,
+    generateDxfString(hydratedBundle),
+  );
   zip.file(
     `10_Coordenadas_Altimetria_${safeName}.csv`,
-    generateCsvString(bundle),
+    generateCsvString(hydratedBundle),
   );
   zip.file(
     `11_Backup_Projeto_${safeName}.json`,
-    JSON.stringify(bundle, null, 2),
+    JSON.stringify(hydratedBundle, null, 2),
   );
 
+  const rootFotosFolder = zip.folder('Fotos');
   const polesFolder = zip.folder('fotos/Postes');
   const pruningsFolder = zip.folder('fotos/Podas');
-  for (const ph of collectAllProjectPhotos(bundle)) {
+  const usedRootNames = new Set<string>();
+  for (const ph of collectAllProjectPhotos(hydratedBundle)) {
     if (ph.category !== 'POSTE') continue;
     const src = ph.dataUrl || ph.thumbnailDataUrl;
     if (src && src.startsWith('data:image/')) {
-      polesFolder?.file(ph.filename, dataUrlToUint8Array(src));
+      const bytes = dataUrlToUint8Array(src);
+      polesFolder?.file(ph.filename, bytes);
+      let uniqueName = ph.filename;
+      if (usedRootNames.has(uniqueName.toLowerCase())) {
+        uniqueName = `${ph.folderName}_${ph.filename}`;
+      }
+      usedRootNames.add(uniqueName.toLowerCase());
+      rootFotosFolder?.file(uniqueName, bytes);
     }
   }
-  appendPruningPhotosToFolder(pruningsFolder, bundle);
+  appendPruningPhotosToFolder(pruningsFolder, hydratedBundle);
 
   return zip.generateAsync({ type: 'blob' });
 }

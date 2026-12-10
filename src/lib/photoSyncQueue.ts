@@ -144,13 +144,29 @@ export class PhotoSyncQueue {
     }
   }
 
-  async readPhotoFromLocalDisk(photoId: string): Promise<string | null> {
+  async readPhotoFromLocalDisk(
+    photoId: string,
+    relativePath?: string,
+  ): Promise<string | null> {
     if (isElectronDesktop()) {
       const desktopData = await readPhotoFromDesktopStorage(photoId);
       if (desktopData) return desktopData;
     }
 
     if (Capacitor.isNativePlatform()) {
+      if (relativePath) {
+        try {
+          const res = await Filesystem.readFile({
+            path: relativePath,
+            directory: Directory.Data,
+          });
+          if (typeof res.data === 'string' && res.data.length > 0) {
+            return toJpegDataUrl(res.data);
+          }
+        } catch {
+          // Try legacy path below
+        }
+      }
       try {
         const res = await Filesystem.readFile({
           path: `havoc_photos/${photoId}.jpg`,
@@ -239,10 +255,44 @@ export class PhotoSyncQueue {
           if (existing) {
             await db.photos.put({
               ...existing,
-              dataUrl,
+              dataUrl: Capacitor.isNativePlatform() && localFileUri ? '' : dataUrl,
               thumbnailDataUrl,
-              localFileUri,
+              localFileUri: localFileUri ?? existing.localFileUri,
             });
+          } else {
+            const linkedPoint = item.pointId
+              ? await db.points.get(item.pointId)
+              : undefined;
+            if (linkedPoint) {
+              await db.photos.put({
+                id: item.photoId,
+                projectId: linkedPoint.projectId,
+                pointId: item.pointId,
+                dataUrl: Capacitor.isNativePlatform() && localFileUri ? '' : dataUrl,
+                thumbnailDataUrl,
+                localFileUri,
+                fileName: `${linkedPoint.code}_${item.photoId.slice(-6)}.jpg`,
+                relativePath: localFileUri ? `havoc_photos/${item.photoId}.jpg` : undefined,
+                watermark: {
+                  projectName: '',
+                  pointCode: linkedPoint.code,
+                  status: linkedPoint.status,
+                  easting: linkedPoint.easting,
+                  northing: linkedPoint.northing,
+                  utmZone: linkedPoint.utmZone,
+                  utmHemisphere: linkedPoint.utmHemisphere,
+                  elevation: linkedPoint.elevation,
+                  elevationSource: linkedPoint.elevationSource,
+                  lat: linkedPoint.lat,
+                  lng: linkedPoint.lng,
+                  accuracyM: linkedPoint.accuracyM,
+                  azimuthDeg: linkedPoint.azimuthDeg ?? 0,
+                  capturedAt: new Date().toISOString(),
+                  notes: '',
+                },
+                createdAt: new Date().toISOString(),
+              });
+            }
           }
           this.onPhotoSynced?.(item.photoId, item.pointId);
         } catch {
@@ -431,8 +481,8 @@ export async function downloadMediaFromPeer(
   }
 
   const existing = await db.photos.get(photoId);
+  const thumb = await createThumb200(base64DataUrl);
   if (!existing) {
-    const thumb = await createThumb200(base64DataUrl);
     await db.photos.put({
       id: photoId,
       projectId: serviceId,
@@ -461,6 +511,15 @@ export async function downloadMediaFromPeer(
       },
       createdAt: new Date().toISOString(),
     });
+  } else if (!existing.localFileUri || !existing.dataUrl) {
+    await db.photos.put({
+      ...existing,
+      dataUrl: Capacitor.isNativePlatform() ? existing.dataUrl : existing.dataUrl || base64DataUrl,
+      thumbnailDataUrl: existing.thumbnailDataUrl || thumb,
+      localFileUri: localFileUri ?? existing.localFileUri,
+      fileName: existing.fileName || safeFile,
+      relativePath: existing.relativePath || relativePath,
+    });
   }
 
   return { localFileUri, relativePath };
@@ -476,7 +535,11 @@ export async function uploadSinglePhotoAndSignal(
   photo: FieldPhoto,
 ): Promise<void> {
   const dataUrl =
-    photo.dataUrl || (await globalPhotoSyncQueue.readPhotoFromLocalDisk(photo.id));
+    photo.dataUrl ||
+    (await globalPhotoSyncQueue.readPhotoFromLocalDisk(
+      photo.id,
+      photo.relativePath,
+    ));
   if (!dataUrl) return;
 
   await fetch(

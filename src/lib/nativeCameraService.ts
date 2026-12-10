@@ -5,7 +5,53 @@ import type { PointPhotoRef } from '../types/models';
 import {
   isElectronDesktop,
   persistPhotoToDesktopStorage,
+  readPhotoFromDesktopStorage,
 } from '../utils/nativePlatform';
+
+export const PHOTO_KIND_TAGS = [
+  'Geral',
+  'Placa',
+  'Topo',
+  'Base',
+  'Detalhe',
+] as const;
+
+export type PhotoKindTag = (typeof PHOTO_KIND_TAGS)[number];
+
+function sanitizePathSegment(raw: string, fallback = 'item'): string {
+  const clean = raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+  return clean || fallback;
+}
+
+/**
+ * Gera nome padronizado de arquivo físico `.jpg` (ex.: `PT-001_Geral.jpg`, `PT-001_Placa.jpg`),
+ * evitando colisão caso já exista uma foto com a mesma tag para aquele ponto.
+ */
+export function buildStandardizedPhotoFileName(
+  pointCode: string,
+  photoTag = 'Geral',
+  existingFileNames: string[] = [],
+): string {
+  const safeCode = sanitizePathSegment(pointCode || 'PONTO', 'PONTO').toUpperCase();
+  const safeTag = sanitizePathSegment(photoTag || 'Geral', 'Geral');
+  const existingSet = new Set(existingFileNames.map((n) => n.toLowerCase()));
+  const baseName = `${safeCode}_${safeTag}.jpg`;
+  if (!existingSet.has(baseName.toLowerCase())) {
+    return baseName;
+  }
+  for (let i = 2; i < 999; i++) {
+    const candidate = `${safeCode}_${safeTag}_${String(i).padStart(2, '0')}.jpg`;
+    if (!existingSet.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+  }
+  return `${safeCode}_${safeTag}_${Date.now()}.jpg`;
+}
 
 const CAMERA_CHECKPOINT_PATH = 'checkpoints/pending_camera_context.json';
 const CAMERA_CHECKPOINT_STORAGE_KEY = 'havoc_pending_camera_checkpoint';
@@ -98,8 +144,206 @@ export async function clearPreCameraCheckpoint(): Promise<void> {
 }
 
 /**
+ * Grava uma cópia física da foto `.jpg` na pasta pública do projeto no dispositivo
+ * (`Directory.Documents/Havoc_Fotos/<Projeto>/<fileName>`), mantendo resiliência se falhar.
+ */
+export async function persistPhotoToProjectDocumentsFolder(
+  projectName: string,
+  fileName: string,
+  dataUrlOrBase64OrPath: string,
+): Promise<string | undefined> {
+  if (!Capacitor.isNativePlatform() || !dataUrlOrBase64OrPath) {
+    return undefined;
+  }
+  const safeProj = sanitizePathSegment(projectName || 'Havoc_Projeto', 'Havoc_Projeto');
+  const safeFile = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const docDir = `Havoc_Fotos/${safeProj}`;
+  const docPath = `${docDir}/${safeFile}`;
+
+  try {
+    try {
+      await Filesystem.mkdir({
+        path: docDir,
+        directory: Directory.Documents,
+        recursive: true,
+      });
+    } catch {
+      // Diretório já pode existir
+    }
+
+    if (
+      dataUrlOrBase64OrPath.startsWith('file://') ||
+      dataUrlOrBase64OrPath.startsWith('/') ||
+      dataUrlOrBase64OrPath.startsWith('content://')
+    ) {
+      const copyRes = await Filesystem.copy({
+        from: dataUrlOrBase64OrPath,
+        to: docPath,
+        toDirectory: Directory.Documents,
+      });
+      return copyRes.uri;
+    }
+
+    const base64 = dataUrlOrBase64OrPath.includes(',')
+      ? dataUrlOrBase64OrPath.split(',')[1] ?? ''
+      : dataUrlOrBase64OrPath;
+    if (!base64) return undefined;
+    const res = await Filesystem.writeFile({
+      path: docPath,
+      data: base64,
+      directory: Directory.Documents,
+      recursive: true,
+    });
+    return res.uri;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Grava foto JPEG processada em `Directory.Data/havoc_media/<serviceId>/<fileName>`
+ * (para sync LAN / ZIP / offline) e espelha em `Documents/Havoc_Fotos/<Projeto>/`.
+ */
+export async function persistPhotoBytesToMediaDir(
+  serviceId: string,
+  projectName: string,
+  fileName: string,
+  jpegDataUrl: string,
+  photoIdForDesktop?: string,
+): Promise<{
+  localFileUri?: string;
+  relativePath: string;
+  fileName: string;
+  documentsUri?: string;
+}> {
+  const safeServiceId = sanitizePathSegment(serviceId || 'srv', 'srv');
+  const safeFile = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const dirPath = `havoc_media/${safeServiceId}`;
+  const relativePath = `${dirPath}/${safeFile}`;
+
+  if (isElectronDesktop()) {
+    const uri = await persistPhotoToDesktopStorage(
+      photoIdForDesktop || safeFile.replace(/\.jpg$/i, ''),
+      jpegDataUrl,
+    );
+    return { localFileUri: uri, relativePath, fileName: safeFile };
+  }
+
+  if (!Capacitor.isNativePlatform()) {
+    return { relativePath, fileName: safeFile };
+  }
+
+  let localFileUri: string | undefined;
+  try {
+    try {
+      await Filesystem.mkdir({
+        path: dirPath,
+        directory: Directory.Data,
+        recursive: true,
+      });
+    } catch {
+      // Diretório já pode existir
+    }
+    const base64 = jpegDataUrl.includes(',')
+      ? jpegDataUrl.split(',')[1] ?? ''
+      : jpegDataUrl;
+    if (base64) {
+      const writeRes = await Filesystem.writeFile({
+        path: relativePath,
+        data: base64,
+        directory: Directory.Data,
+        recursive: true,
+      });
+      localFileUri = writeRes.uri;
+    }
+  } catch {
+    // Fallback não-bloqueante
+  }
+
+  const documentsUri = await persistPhotoToProjectDocumentsFolder(
+    projectName,
+    safeFile,
+    jpegDataUrl,
+  );
+
+  return {
+    localFileUri,
+    relativePath,
+    fileName: safeFile,
+    documentsUri,
+  };
+}
+
+/**
+ * Resolve o JPEG DataURL completo de uma foto lendo do disco quando `dataUrl`
+ * tiver sido omitido da RAM (modo Android nativo anti-OOM).
+ */
+export async function readPhotoDataUrlFromDisk(photo: {
+  id: string;
+  dataUrl?: string;
+  relativePath?: string;
+  localFileUri?: string;
+  fileName?: string;
+  projectId?: string;
+}): Promise<string | null> {
+  if (photo.dataUrl && photo.dataUrl.startsWith('data:image/')) {
+    return photo.dataUrl;
+  }
+
+  if (isElectronDesktop()) {
+    const desk = await readPhotoFromDesktopStorage(photo.id);
+    if (desk) return desk;
+  }
+
+  if (Capacitor.isNativePlatform()) {
+    const candidateDataPaths: string[] = [];
+    if (photo.relativePath) candidateDataPaths.push(photo.relativePath);
+    if (photo.projectId && photo.fileName) {
+      const safeService = sanitizePathSegment(photo.projectId, 'srv');
+      const safeFile = photo.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const constructed = `havoc_media/${safeService}/${safeFile}`;
+      if (!candidateDataPaths.includes(constructed)) {
+        candidateDataPaths.push(constructed);
+      }
+    }
+    candidateDataPaths.push(`havoc_photos/${photo.id}.jpg`);
+
+    for (const path of candidateDataPaths) {
+      try {
+        const res = await Filesystem.readFile({
+          path,
+          directory: Directory.Data,
+        });
+        if (typeof res.data === 'string' && res.data.length > 0) {
+          return res.data.startsWith('data:')
+            ? res.data
+            : `data:image/jpeg;base64,${res.data}`;
+        }
+      } catch {
+        // tenta próximo caminho
+      }
+    }
+
+    if (photo.localFileUri) {
+      try {
+        const res = await Filesystem.readFile({ path: photo.localFileUri });
+        if (typeof res.data === 'string' && res.data.length > 0) {
+          return res.data.startsWith('data:')
+            ? res.data
+            : `data:image/jpeg;base64,${res.data}`;
+        }
+      } catch {
+        // ignora se inacessível diretamente
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
  * Copia diretamente a imagem nativa retornada pela câmera para
- * `Directory.Data/havoc_media/${serviceId}/${pointId}_${Date.now()}.jpg`
+ * `Directory.Data/havoc_media/${serviceId}/${fileName}`
  * usando `Filesystem.copy`, sem passar por Base64/FileReader/fetch na RAM.
  */
 export async function copyCapturedUriToMediaDir(
@@ -109,11 +353,23 @@ export async function copyCapturedUriToMediaDir(
   lat: number,
   lng: number,
   altitude?: number,
+  options?: {
+    projectName?: string;
+    pointCode?: string;
+    photoTag?: string;
+    existingFileNames?: string[];
+  },
 ): Promise<CopiedNativeMediaResult> {
   const timestampMs = Date.now();
-  const safePointId = pointId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const safeServiceId = serviceId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const fileName = `${safePointId}_${timestampMs}.jpg`;
+  const safePointId = sanitizePathSegment(pointId, 'PT');
+  const safeServiceId = sanitizePathSegment(serviceId, 'srv');
+  const fileName = options?.pointCode
+    ? buildStandardizedPhotoFileName(
+        options.pointCode,
+        options.photoTag || 'Geral',
+        options.existingFileNames ?? [],
+      )
+    : `${safePointId}_${timestampMs}.jpg`;
   const dirPath = `havoc_media/${safeServiceId}`;
   const relativePath = `${dirPath}/${fileName}`;
   const photoId = `ph-${timestampMs}-${Math.random().toString(36).slice(2, 6)}`;
@@ -147,6 +403,14 @@ export async function copyCapturedUriToMediaDir(
     localFileUri = copyRes.uri;
   }
 
+  if (options?.projectName) {
+    void persistPhotoToProjectDocumentsFolder(
+      options.projectName,
+      fileName,
+      localFileUri || sourcePath,
+    );
+  }
+
   const previewSrc = Capacitor.isNativePlatform()
     ? Capacitor.convertFileSrc(localFileUri)
     : localFileUri;
@@ -178,6 +442,12 @@ export async function captureNativePhotoToMediaDir(
   lat: number,
   lng: number,
   altitude?: number,
+  options?: {
+    projectName?: string;
+    pointCode?: string;
+    photoTag?: string;
+    existingFileNames?: string[];
+  },
 ): Promise<CopiedNativeMediaResult | null> {
   if (!Capacitor.isNativePlatform()) {
     return null;
@@ -199,7 +469,15 @@ export async function captureNativePhotoToMediaDir(
     throw new Error('A câmera nativa não retornou o caminho da imagem capturada.');
   }
 
-  return copyCapturedUriToMediaDir(sourceUri, serviceId, pointId, lat, lng, altitude);
+  return copyCapturedUriToMediaDir(
+    sourceUri,
+    serviceId,
+    pointId,
+    lat,
+    lng,
+    altitude,
+    options,
+  );
 }
 
 /**

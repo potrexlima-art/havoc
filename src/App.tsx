@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
+import { Directory, Filesystem } from '@capacitor/filesystem';
 import {
   Bot,
   Compass,
@@ -237,9 +238,43 @@ export function App() {
     lng: number;
   } | null>(null);
 
-  // Point Capture Modal
+  // Point Capture Modal & Quick Field Replication Flags
   const [captureModalOpen, setCaptureModalOpen] = useState(false);
   const [editingPoint, setEditingPoint] = useState<SurveyPoint | null>(null);
+  const [repeatLastPoleContinuous, setRepeatLastPoleContinuous] = useState<boolean>(() => {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem('havoc_repeat_last_pole') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [repeatLastSpanContinuous, setRepeatLastSpanContinuous] = useState<boolean>(() => {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem('havoc_repeat_last_span') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleRepeatLastPoleContinuous = useCallback((next: boolean) => {
+    setRepeatLastPoleContinuous(next);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('havoc_repeat_last_pole', next ? '1' : '0');
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+  const toggleRepeatLastSpanContinuous = useCallback((next: boolean) => {
+    setRepeatLastSpanContinuous(next);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('havoc_repeat_last_span', next ? '1' : '0');
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
   const [captureLatLng, setCaptureLatLng] = useState<{
     lat: number;
     lng: number;
@@ -1093,6 +1128,45 @@ export function App() {
     const mSub = subscribeHostMediaReceived((info) => {
       const pid = activeProjectIdRef.current;
       if (pid && info.serviceId === pid) {
+        void (async () => {
+          try {
+            const phs = await db.photos.where('projectId').equals(pid).toArray();
+            const matched = phs.find(
+              (p) =>
+                p.fileName === info.fileName ||
+                p.relativePath === info.relativePath,
+            );
+            if (matched && Capacitor.isNativePlatform()) {
+              let localUri = matched.localFileUri;
+              try {
+                const stat = await Filesystem.stat({
+                  path: info.relativePath,
+                  directory: Directory.Data,
+                });
+                if (stat.uri) localUri = stat.uri;
+              } catch {
+                // fallback
+              }
+              if (localUri) {
+                const preview = Capacitor.convertFileSrc(localUri);
+                await db.photos.put({
+                  ...matched,
+                  localFileUri: localUri,
+                  relativePath: info.relativePath,
+                  fileName: info.fileName,
+                  thumbnailDataUrl: matched.thumbnailDataUrl || preview,
+                });
+                const fresh = await db.photos
+                  .where('projectId')
+                  .equals(pid)
+                  .toArray();
+                setPhotos(fresh.filter((x) => x.projectId === pid));
+              }
+            }
+          } catch {
+            // ignore background sync refresh error
+          }
+        })();
         scheduleDiskBackup(pid);
         scheduleHostPackageRefresh(pid);
       }
@@ -2835,6 +2909,25 @@ export function App() {
               onCapturePruningAt={handleCapturePruningAt}
               onCaptureClearanceVertices={handleCaptureClearanceVertices}
               onLocateGps={handleLocateGps}
+              onAddSpan={async (sp) => {
+                await db.spans.put(sp);
+                setSpans((prev) => [...prev, sp]);
+                emitLocalDelta(
+                  'CANVAS_UPDATE',
+                  {
+                    entity: 'span',
+                    op: 'upsert',
+                    item: sp,
+                    updatedAt: Date.now(),
+                  } satisfies CanvasUpdatePayload,
+                  sp.projectId,
+                );
+              }}
+              lastSpanTemplate={spans.length > 0 ? spans[spans.length - 1] : null}
+              repeatLastPoleContinuous={repeatLastPoleContinuous}
+              onToggleRepeatLastPoleContinuous={toggleRepeatLastPoleContinuous}
+              repeatLastSpanContinuous={repeatLastSpanContinuous}
+              onToggleRepeatLastSpanContinuous={toggleRepeatLastSpanContinuous}
               onSelectPoint={(pt) => {
                 setEditingPoint(pt);
                 setCaptureLatLng(null);
@@ -2904,6 +2997,9 @@ export function App() {
               void handleUpdateProjectCroquiSettings(patch)
             }
             onQuickVoiceCapture={() => void handleOpenQuickVoice()}
+            lastSpanTemplate={spans.length > 0 ? spans[spans.length - 1] : null}
+            repeatLastSpanContinuous={repeatLastSpanContinuous}
+            onToggleRepeatLastSpanContinuous={toggleRepeatLastSpanContinuous}
             onAddSpan={async (sp) => {
               await db.spans.put(sp);
               setSpans((prev) => [...prev, sp]);
@@ -3635,6 +3731,15 @@ export function App() {
           geminiApiKey={settings.geminiApiKey}
           sunlightMode={settings.sunlightMode}
           tabletRamSaverMode={settings.tabletRamSaverMode ?? false}
+          lastPointTemplate={
+            points.length > 0
+              ? [...points].sort((a, b) => a.sequenceNumber - b.sequenceNumber)[
+                  points.length - 1
+                ]
+              : null
+          }
+          repeatLastPoleContinuous={repeatLastPoleContinuous}
+          onToggleRepeatLastPoleContinuous={toggleRepeatLastPoleContinuous}
           onClose={() => {
             setCaptureModalOpen(false);
             setVoiceDraft(null);

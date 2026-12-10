@@ -55,7 +55,7 @@ export type PolePathology =
   | 'CRUZETA_DETERIORADA'
   | 'FORA_MEIO_FIO';
 
-export type CrossarmCondition = 'BOA' | 'DETERIORADA';
+export type CrossarmCondition = 'BOA' | 'DETERIORADA' | 'NAO_SE_APLICA';
 
 export type CurbAlignment = 'ALINHADO' | 'FORA_ALINHAMENTO' | 'SEM_MEIO_FIO';
 
@@ -377,7 +377,7 @@ export interface SurveyPoint {
   luminaireStatus?: PoleStatus;
   luminaireArm?: string; // e.g. "Braço Curto (C)", "Braço Médio (M)", "Braço Longo (L)"
   luminaireArmSize?: 'C' | 'M' | 'L';
-  steelPoleBase?: 'ENGASTADA' | 'FLANGEADA';
+  steelPoleBase?: 'ENGASTADA' | 'FLANGEADA' | 'NAO_SE_APLICA';
   ornamentalModel?: string;
   ipSupportType?: IpSupportType;
   ipLuminaireQty?: number;
@@ -474,6 +474,21 @@ export interface NetworkSpan {
   pavementCutType?: PavementCutType;
   crossingType?: string;
   lowestCableHeightM?: number;
+  neutralHeightM?: number;
+  isOpenEnded?: boolean;
+  startCoord?: {
+    lat: number;
+    lng: number;
+    easting: number;
+    northing: number;
+  };
+  endCoord?: {
+    lat: number;
+    lng: number;
+    easting: number;
+    northing: number;
+  };
+  openEndLabel?: string;
   vegetationInterference?: 'SEM_INTERFERENCIA' | 'PODA_LEVE' | 'PODA_PESADA_SUPRESSAO';
   buildingClearance?: BuildingClearanceAssessment;
   notes?: string;

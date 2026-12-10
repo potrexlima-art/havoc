@@ -11,6 +11,7 @@ import {
   Crosshair,
   Eraser,
   FileImage,
+  GitBranch,
   Grid,
   Layers,
   Link2,
@@ -25,6 +26,7 @@ import {
   Printer,
   Redo2,
   RefreshCw,
+  Repeat,
   RotateCw,
   Ruler,
   Satellite,
@@ -185,7 +187,12 @@ import {
   buildQuantitativeSummary,
   PAVEMENT_CUT_LABELS,
   POLE_TYPE_LABELS,
+  validateAllPoleAngles,
 } from '../lib/deflectionAndSummary';
+import {
+  extractSpanReplicationTemplate,
+  resolveSpanEndpoints,
+} from '../lib/fieldReplication';
 import { HybridComboInput } from './HybridComboInput';
 import {
   BuildingClearanceFormSection,
@@ -285,12 +292,17 @@ interface CroquiWorkspaceProps {
     },
   ) => Promise<void>;
   onOpenClearance?: () => void;
+  lastSpanTemplate?: NetworkSpan | null;
+  repeatLastSpanContinuous?: boolean;
+  onToggleRepeatLastSpanContinuous?: (enabled: boolean) => void;
 }
 
 type ToolMode =
   | 'SELECT'
   | 'MANUAL_CROSSHAIR'
   | 'ADD_SPAN'
+  | 'PULL_NETWORK'
+  | 'FREE_TRACE'
   | 'ADD_FENCE'
   | 'ADD_DIMENSION'
   | 'ADD_TEXT'
@@ -354,6 +366,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   onDeleteCemigBlock,
   onUpdatePointBlockTransform,
   onOpenClearance,
+  lastSpanTemplate = null,
+  repeatLastSpanContinuous = false,
+  onToggleRepeatLastSpanContinuous,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const cameraLayerRef = useRef<SVGGElement | null>(null);
@@ -583,6 +598,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   const [spanLabelModeDraft, setSpanLabelModeDraft] = useState<SpanLabelMode>('FULL');
   const [spanCableMt, setSpanCableMt] = useState<string>(CEMIG_MT_CABLE_PRESETS[0]);
   const [spanCableBt, setSpanCableBt] = useState<string>(CEMIG_BT_CABLE_PRESETS[0]);
+  const [spanNeutralHeightDraft, setSpanNeutralHeightDraft] = useState<string>('');
+  const [freeTraceAnchor, setFreeTraceAnchor] = useState<{
+    easting: number;
+    northing: number;
+    lat: number;
+    lng: number;
+    pointId?: string;
+  } | null>(null);
+  const [angleAlertBanner, setAngleAlertBanner] = useState<string | null>(null);
   const [fenceTypeDraft, setFenceTypeDraft] = useState<FenceType>('FAF');
   const [fenceWiresDraft, setFenceWiresDraft] = useState<number>(5);
   const [fenceStatusDraft, setFenceStatusDraft] = useState<PoleStatus>('EXISTENTE');
@@ -638,6 +662,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   );
   const [editSpanCrossing, setEditSpanCrossing] = useState('');
   const [editSpanLowestHeight, setEditSpanLowestHeight] = useState('');
+  const [editSpanNeutralHeight, setEditSpanNeutralHeight] = useState('');
   const [editSpanVegInterference, setEditSpanVegInterference] = useState<
     'SEM_INTERFERENCIA' | 'PODA_LEVE' | 'PODA_PESADA_SUPRESSAO'
   >('SEM_INTERFERENCIA');
@@ -741,13 +766,43 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     tool === 'PLACE_BLOCK' ||
     tool === 'ADD_TEXT';
   const isDrawingOrPlacingTool =
-    isFreeDrawingTool || tool === 'ADD_FENCE' || tool === 'MANUAL_CROSSHAIR';
+    isFreeDrawingTool ||
+    tool === 'ADD_FENCE' ||
+    tool === 'MANUAL_CROSSHAIR' ||
+    tool === 'PULL_NETWORK' ||
+    tool === 'FREE_TRACE';
 
   useEffect(() => {
     setHoverSvgPos(null);
     setActiveSnap(null);
     setDimensionStartPt(null);
+    setFreeTraceAnchor(null);
   }, [tool]);
+
+  const poleAngleValidations = useMemo(
+    () => validateAllPoleAngles(points, spans),
+    [points, spans],
+  );
+
+  const applyLastSpanTemplate = useCallback(() => {
+    if (!lastSpanTemplate) return;
+    const tpl = extractSpanReplicationTemplate(lastSpanTemplate);
+    if (tpl.spanStyle) setSpanStyleDraft(tpl.spanStyle);
+    setSpanStatus(tpl.status);
+    setSpanNet(tpl.networkType);
+    if (tpl.labelMode) setSpanLabelModeDraft(tpl.labelMode);
+    if (tpl.cableMt) setSpanCableMt(tpl.cableMt);
+    if (tpl.cableBt) setSpanCableBt(tpl.cableBt);
+    setSpanNeutralHeightDraft(
+      tpl.neutralHeightM !== undefined ? String(tpl.neutralHeightM) : '',
+    );
+  }, [lastSpanTemplate]);
+
+  useEffect(() => {
+    if (repeatLastSpanContinuous && lastSpanTemplate) {
+      applyLastSpanTemplate();
+    }
+  }, [repeatLastSpanContinuous, lastSpanTemplate, applyLastSpanTemplate]);
 
   // Clearance footprints projected to UTM SIRGAS 2000
   const clearanceFootprints = useMemo(
@@ -1055,10 +1110,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       let btAngle: number | undefined;
       for (const sp of spans) {
         if (sp.fromPointId !== pt.id && sp.toPointId !== pt.id) continue;
-        const otherId = sp.fromPointId === pt.id ? sp.toPointId : sp.fromPointId;
-        const other = pointMap.get(otherId);
-        if (!other) continue;
-        const oPos = getPos(other);
+        const otherCoord =
+          sp.fromPointId === pt.id
+            ? pointMap.get(sp.toPointId) ?? sp.endCoord
+            : pointMap.get(sp.fromPointId) ?? sp.startCoord;
+        if (!otherCoord) continue;
+        const oPos = proj.toSvg(otherCoord.easting, otherCoord.northing);
         const deg = (Math.atan2(oPos.y - pPos.y, oPos.x - pPos.x) * 180) / Math.PI;
         angles.push(deg);
         if (pt.btSectioningSpanId && pt.btSectioningSpanId === sp.id) {
@@ -1085,11 +1142,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 
     const spanInputs = spans
       .map((sp) => {
-        const a = pointMap.get(sp.fromPointId);
-        const b = pointMap.get(sp.toPointId);
-        if (!a || !b) return null;
-        const p1 = proj.toSvg(a.easting, a.northing);
-        const p2 = proj.toSvg(b.easting, b.northing);
+        const ep = resolveSpanEndpoints(sp, pointMap);
+        if (!ep) return null;
+        const p1 = proj.toSvg(ep.start.easting, ep.start.northing);
+        const p2 = proj.toSvg(ep.end.easting, ep.end.northing);
         const labelText = formatSpanCroquiLabel(sp);
         const labelWidth = Math.max(76, Math.min(230, labelText.length * 4.9 + 12));
         return {
@@ -1309,6 +1365,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     setEditSpanLowestHeight(
       sp.lowestCableHeightM !== undefined ? String(sp.lowestCableHeightM) : '',
     );
+    setEditSpanNeutralHeight(
+      sp.neutralHeightM !== undefined ? String(sp.neutralHeightM) : '',
+    );
     setEditSpanVegInterference(sp.vegetationInterference ?? 'SEM_INTERFERENCIA');
     setEditSpanBuildingClearance(
       sp.buildingClearance ?? createDefaultBuildingClearance(),
@@ -1320,6 +1379,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     if (!editingSpan) return;
     const parsedManual = Number(editSpanManualLen);
     const parsedLowest = Number(editSpanLowestHeight);
+    const parsedNeutral = Number(editSpanNeutralHeight);
     const updated: NetworkSpan = {
       ...editingSpan,
       status: editSpanStatus,
@@ -1342,6 +1402,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       lowestCableHeightM:
         editSpanLowestHeight.trim() && Number.isFinite(parsedLowest) && parsedLowest > 0
           ? Number(parsedLowest.toFixed(2))
+          : undefined,
+      neutralHeightM:
+        editSpanNeutralHeight.trim() && Number.isFinite(parsedNeutral) && parsedNeutral > 0
+          ? Number(parsedNeutral.toFixed(2))
           : undefined,
       vegetationInterference:
         editSpanVegInterference === 'SEM_INTERFERENCIA'
@@ -1375,6 +1439,63 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     setTimeout(() => setSnapshotStatus(''), 3000);
   };
 
+  const createSpanWithValidation = async (
+    start: { easting: number; northing: number; lat: number; lng: number; pointId?: string },
+    end: { easting: number; northing: number; lat: number; lng: number; pointId?: string },
+  ) => {
+    const len = Number(utmDistanceM(start, end).toFixed(2));
+    if (len < 0.2) return;
+    const isOpen = !start.pointId || !end.pointId;
+    const parsedNeutral = Number(spanNeutralHeightDraft);
+    const newSpan: NetworkSpan = {
+      id: `span-${Date.now()}-${Math.round(Math.random() * 999)}`,
+      projectId: project.id,
+      fromPointId: start.pointId ?? `open-s-${Date.now()}`,
+      toPointId: end.pointId ?? `open-e-${Date.now()}`,
+      status: spanStatus,
+      networkType: spanNet,
+      spanStyle: spanStyleDraft,
+      labelMode: spanLabelModeDraft,
+      cableMt: spanNet === 'BT' || spanNet === 'IP' ? 'Sem MT' : spanCableMt,
+      cableBt: spanNet === 'MT' ? 'Sem BT' : spanCableBt,
+      cableType: buildCombinedCableType(spanNet, spanCableMt, spanCableBt),
+      lengthM: len,
+      neutralHeightM:
+        spanNeutralHeightDraft.trim() && Number.isFinite(parsedNeutral) && parsedNeutral > 0
+          ? Number(parsedNeutral.toFixed(2))
+          : undefined,
+      isOpenEnded: isOpen || undefined,
+      startCoord: !start.pointId
+        ? {
+            lat: Number(start.lat.toFixed(7)),
+            lng: Number(start.lng.toFixed(7)),
+            easting: Number(start.easting.toFixed(3)),
+            northing: Number(start.northing.toFixed(3)),
+          }
+        : undefined,
+      endCoord: !end.pointId
+        ? {
+            lat: Number(end.lat.toFixed(7)),
+            lng: Number(end.lng.toFixed(7)),
+            easting: Number(end.easting.toFixed(3)),
+            northing: Number(end.northing.toFixed(3)),
+          }
+        : undefined,
+      createdAt: new Date().toISOString(),
+    };
+    await onAddSpan(newSpan);
+    historyRef.current.push({ type: 'ADD_SPAN', span: newSpan });
+    bumpHistory();
+    const validations = validateAllPoleAngles(points, [...spans, newSpan]);
+    const touchedIds = [start.pointId, end.pointId].filter((id): id is string => Boolean(id));
+    const breached = touchedIds.map((id) => validations.get(id)).find((v) => v?.exceedsLimit);
+    if (breached) {
+      setAngleAlertBanner(`${breached.message} ${breached.recommendation}`);
+    } else {
+      setAngleAlertBanner(null);
+    }
+  };
+
   const handlePoleClick = async (pt: SurveyPoint) => {
     if (tool === 'SELECT') {
       setSelectedBlock({ type: 'POLE', id: pt.id });
@@ -1390,26 +1511,45 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         setFirstPoint(null);
         return;
       }
-      const len = Number(utmDistanceM(firstPoint, pt).toFixed(2));
-      const newSpan: NetworkSpan = {
-        id: `span-${Date.now()}`,
-        projectId: project.id,
-        fromPointId: firstPoint.id,
-        toPointId: pt.id,
-        status: spanStatus,
-        networkType: spanNet,
-        spanStyle: spanStyleDraft,
-        labelMode: spanLabelModeDraft,
-        cableMt: spanNet === 'BT' || spanNet === 'IP' ? 'Sem MT' : spanCableMt,
-        cableBt: spanNet === 'MT' ? 'Sem BT' : spanCableBt,
-        cableType: buildCombinedCableType(spanNet, spanCableMt, spanCableBt),
-        lengthM: len,
-        createdAt: new Date().toISOString(),
-      };
-      await onAddSpan(newSpan);
-      historyRef.current.push({ type: 'ADD_SPAN', span: newSpan });
-      bumpHistory();
+      await createSpanWithValidation(
+        { ...firstPoint, pointId: firstPoint.id },
+        { ...pt, pointId: pt.id },
+      );
       setFirstPoint(null);
+      return;
+    }
+
+    if (tool === 'PULL_NETWORK') {
+      if (!firstPoint) {
+        setFirstPoint(pt);
+        return;
+      }
+      if (firstPoint.id === pt.id) {
+        return;
+      }
+      await createSpanWithValidation(
+        { ...firstPoint, pointId: firstPoint.id },
+        { ...pt, pointId: pt.id },
+      );
+      setFirstPoint(pt);
+      return;
+    }
+
+    if (tool === 'FREE_TRACE') {
+      const ptAnchor = {
+        easting: pt.easting,
+        northing: pt.northing,
+        lat: pt.lat,
+        lng: pt.lng,
+        pointId: pt.id,
+      };
+      if (!freeTraceAnchor) {
+        setFreeTraceAnchor(ptAnchor);
+        return;
+      }
+      if (freeTraceAnchor.pointId === pt.id) return;
+      await createSpanWithValidation(freeTraceAnchor, ptAnchor);
+      setFreeTraceAnchor(ptAnchor);
       return;
     }
 
@@ -2226,6 +2366,33 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 
     if (tool === 'SELECT') {
       setSelectedBlock(null);
+    }
+
+    if (tool === 'PULL_NETWORK' && firstPoint) {
+      const ll = utmToLatLng(utm.easting, utm.northing, project.utmZone, project.utmHemisphere);
+      await createSpanWithValidation(
+        { ...firstPoint, pointId: firstPoint.id },
+        { easting: utm.easting, northing: utm.northing, lat: ll.lat, lng: ll.lng },
+      );
+      setFirstPoint(null);
+      return;
+    }
+
+    if (tool === 'FREE_TRACE') {
+      const ll = utmToLatLng(utm.easting, utm.northing, project.utmZone, project.utmHemisphere);
+      const nextPt = {
+        easting: utm.easting,
+        northing: utm.northing,
+        lat: ll.lat,
+        lng: ll.lng,
+      };
+      if (!freeTraceAnchor) {
+        setFreeTraceAnchor(nextPt);
+      } else {
+        await createSpanWithValidation(freeTraceAnchor, nextPt);
+        setFreeTraceAnchor(nextPt);
+      }
+      return;
     }
 
     if (tool === 'ADD_FENCE') {
@@ -3156,6 +3323,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               ['SELECT', MousePointer, 'Mover / Selecionar'],
               ['MANUAL_CROSSHAIR', Crosshair, 'Mira Satélite'],
               ['ADD_SPAN', Link2, 'Ligar Vão / Rede'],
+              ['PULL_NETWORK', Repeat, 'Puxar Rede'],
+              ['FREE_TRACE', GitBranch, 'Traçado Livre'],
               ['ADD_FENCE', Minus, 'Cerca FAF/FAL'],
               ['DRAW_POLYLINE', PenTool, 'Meio-Fio / Rua'],
               ['DRAW_FREEHAND', Sparkles, 'Caneta Livre'],
@@ -3842,6 +4011,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 
       {/* Contextual sub-bar for span / fence / draw / section / block / text / crosshair */}
       {(tool === 'ADD_SPAN' ||
+        tool === 'PULL_NETWORK' ||
+        tool === 'FREE_TRACE' ||
         tool === 'ADD_FENCE' ||
         tool === 'ADD_DIMENSION' ||
         tool === 'ADD_TEXT' ||
@@ -3854,13 +4025,60 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         tool === 'PLACE_BLOCK' ||
         tool === 'MANUAL_CROSSHAIR') && (
         <div className="px-3 py-1.5 bg-amber-500/10 border-b border-amber-500/30 flex flex-wrap items-center gap-2 text-xs">
-          {tool === 'ADD_SPAN' && (
+          {(tool === 'ADD_SPAN' ||
+            tool === 'PULL_NETWORK' ||
+            tool === 'FREE_TRACE') && (
             <>
               <span className="font-bold text-amber-400">
-                {firstPoint
-                  ? `Origem: ${firstPoint.code} → Clique no poste destino (Δ UTM auto)`
-                  : 'Clique no Poste A e depois no Poste B'}
+                {tool === 'PULL_NETWORK'
+                  ? firstPoint
+                    ? `Puxando de ${firstPoint.code} → Clique no próximo poste ou no mapa (Ponta Aberta)`
+                    : 'Puxar Rede: Clique em um poste inicial'
+                  : tool === 'FREE_TRACE'
+                    ? freeTraceAnchor
+                      ? 'Traçado Livre ativo → Clique no próximo vértice ou poste'
+                      : 'Traçado Livre (Ponta Aberta): Clique em qualquer poste ou espaço livre'
+                    : firstPoint
+                      ? `Origem: ${firstPoint.code} → Clique no poste destino (Δ UTM auto)`
+                      : 'Clique no Poste A e depois no Poste B'}
               </span>
+              {lastSpanTemplate && (
+                <button
+                  type="button"
+                  onClick={applyLastSpanTemplate}
+                  className="px-2 py-0.5 rounded bg-sky-500 text-slate-950 font-black text-[10px]"
+                  title="Copiar tipo de rede, bitola, status e altura do neutro do último vão lançado"
+                >
+                  Repetir Última Rede
+                </button>
+              )}
+              {onToggleRepeatLastSpanContinuous && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onToggleRepeatLastSpanContinuous(!repeatLastSpanContinuous)
+                  }
+                  className={`px-2 py-0.5 rounded border text-[10px] font-black ${
+                    repeatLastSpanContinuous
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                      : 'border-slate-700 bg-slate-900 opacity-85'
+                  }`}
+                >
+                  Auto-Rede: {repeatLastSpanContinuous ? 'ON' : 'OFF'}
+                </button>
+              )}
+              {(firstPoint || freeTraceAnchor) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFirstPoint(null);
+                    setFreeTraceAnchor(null);
+                  }}
+                  className="px-2 py-0.5 rounded bg-rose-600 text-white font-bold text-[10px]"
+                >
+                  Finalizar Ponta Aberta
+                </button>
+              )}
               <div className="flex flex-wrap items-center gap-1">
                 {(Object.keys(SPAN_PRESETS) as SpanTracePreset[]).map((presetKey) => (
                   <button
@@ -3934,6 +4152,16 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   ))}
                 </select>
               )}
+              <input
+                type="number"
+                step="0.1"
+                min={0}
+                value={spanNeutralHeightDraft}
+                onChange={(e) => setSpanNeutralHeightDraft(e.target.value)}
+                placeholder="Neutro (m)"
+                title="Altura do neutro (m)"
+                className="w-20 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs font-mono"
+              />
             </>
           )}
           {tool === 'ADD_FENCE' && (
@@ -4476,6 +4704,21 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {angleAlertBanner && (
+        <div className="px-3 py-1.5 bg-amber-500/20 border-b border-amber-500/50 flex items-center justify-between gap-2 text-[11px] text-amber-200">
+          <span className="font-bold">
+            ⚠ {angleAlertBanner}
+          </span>
+          <button
+            type="button"
+            onClick={() => setAngleAlertBanner(null)}
+            className="px-2 py-0.5 rounded border border-amber-400/50 text-[10px] font-bold text-amber-100 shrink-0"
+          >
+            Fechar
+          </button>
         </div>
       )}
 
@@ -5323,7 +5566,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     ? fenceVertices[fenceVertices.length - 1]
                     : tool === 'ADD_SECTION' && sectionVertices.length > 0
                       ? sectionVertices[sectionVertices.length - 1]
-                      : null;
+                      : tool === 'PULL_NETWORK' && firstPoint
+                        ? firstPoint
+                        : tool === 'FREE_TRACE' && freeTraceAnchor
+                          ? freeTraceAnchor
+                          : null;
               const anchorSvg = anchorUtm ? proj.toSvg(anchorUtm.easting, anchorUtm.northing) : null;
               const hoverUtm = anchorUtm ? proj.toUtm(hoverSvgPos.x, hoverSvgPos.y) : null;
               const segDistM =
@@ -5477,31 +5724,31 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               );
             })}
 
-            {/* Network Spans + Anti-Overlap Cable Labels (Clickable to Edit) */}
+            {/* Network Spans + Anti-Overlap Cable Labels (Clickable to Edit, supports Open-Ended) */}
             {layerVisibility.network &&
               spans
               .filter((sp) => {
-                const pA = pointMap.get(sp.fromPointId);
-                const pB = pointMap.get(sp.toPointId);
-                if (!pA || !pB) return false;
+                const ep = resolveSpanEndpoints(sp, pointMap);
+                if (!ep) return false;
                 return isSegmentInBounds(
-                  pA.easting,
-                  pA.northing,
-                  pB.easting,
-                  pB.northing,
+                  ep.start.easting,
+                  ep.start.northing,
+                  ep.end.easting,
+                  ep.end.northing,
                   proj.culledBounds,
                 );
               })
               .map((sp) => {
-              const a = pointMap.get(sp.fromPointId);
-              const b = pointMap.get(sp.toPointId);
-              if (!a || !b) return null;
+              const ep = resolveSpanEndpoints(sp, pointMap);
+              if (!ep) return null;
+              const a = ep.start;
+              const b = ep.end;
               const effA =
-                draggingPolePos?.id === a.id
+                a.point && draggingPolePos?.id === a.point.id
                   ? { easting: draggingPolePos.easting, northing: draggingPolePos.northing }
                   : a;
               const effB =
-                draggingPolePos?.id === b.id
+                b.point && draggingPolePos?.id === b.point.id
                   ? { easting: draggingPolePos.easting, northing: draggingPolePos.northing }
                   : b;
               const p1 = proj.toSvg(effA.easting, effA.northing);
@@ -5514,7 +5761,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     : CAD_COLORS.BLUE;
               const layout = labelLayouts.spanLayouts.get(sp.id);
               const isMovingSpan =
-                draggingPolePos?.id === a.id || draggingPolePos?.id === b.id;
+                (a.point && draggingPolePos?.id === a.point.id) ||
+                (b.point && draggingPolePos?.id === b.point.id);
               const midWorldE = (effA.easting + effB.easting) / 2;
               const midWorldN = (effA.northing + effB.northing) / 2;
               const defaultSpanDx =
@@ -5615,6 +5863,26 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                           strokeWidth={strokeW}
                           strokeDasharray={dashPattern}
                         />
+                        {ep.isOpenEnd && (
+                          <circle
+                            cx={p2.x}
+                            cy={p2.y}
+                            r={4.2}
+                            fill="#FFFFFF"
+                            stroke={strokeColor}
+                            strokeWidth={2}
+                          />
+                        )}
+                        {ep.isOpenStart && (
+                          <circle
+                            cx={p1.x}
+                            cy={p1.y}
+                            r={4.2}
+                            fill="#FFFFFF"
+                            stroke={strokeColor}
+                            strokeWidth={2}
+                          />
+                        )}
                         {xMarks.map((xm, xi) => (
                           <g
                             key={`xm-${sp.id}-${xi}`}
@@ -6015,7 +6283,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               const effN = isDraggingThis ? draggingPolePos.northing : pt.northing;
               const { x, y } = proj.toSvg(effE, effN);
               const symKind = resolvePoleSymbolKind(pt.status, pt.poleType);
-              const color = resolvePoleSymbolColor(symKind);
+              const color = resolvePoleSymbolColor(symKind, pt.status);
+              const angleVal = poleAngleValidations.get(pt.id);
               const isSelected = firstPoint?.id === pt.id;
               const layout = labelLayouts.poleLayouts.get(pt.id);
               const defaultPoleDx = layout?.dx ?? 13;
@@ -6200,6 +6469,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   <g transform={visualZoomScale !== 1 ? `scale(${visualZoomScale})` : undefined}>
                     <CroquiSymbol
                       kind={symKind}
+                      status={pt.status}
                       rotationDeg={
                         rotatingPreviewDeg?.type === 'POLE' && rotatingPreviewDeg.id === pt.id
                           ? rotatingPreviewDeg.deg
@@ -6253,6 +6523,40 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                           fill="#FFFFFF"
                         >
                           {formatPoleNumberBalloon(pt.sequenceNumber)}
+                        </text>
+                      </g>
+                    )}
+
+                    {/* Discrete Derivation/Deflection Angle Validator Alert Badge */}
+                    {angleVal?.exceedsLimit && (
+                      <g
+                        data-havoc-ui-only="true"
+                        transform="translate(12, -16)"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          setAngleAlertBanner(`${angleVal.message} ${angleVal.recommendation}`);
+                        }}
+                        className="cursor-pointer"
+                      >
+                        <rect
+                          x={-16}
+                          y={-6}
+                          width={34}
+                          height={12}
+                          rx={3}
+                          fill="#F59E0B"
+                          stroke="#0F172A"
+                          strokeWidth={0.9}
+                        />
+                        <text
+                          x={1}
+                          y={2.5}
+                          textAnchor="middle"
+                          fontSize={7.2}
+                          fontWeight="900"
+                          fill="#0F172A"
+                        >
+                          ⚠ {Math.round(angleVal.measuredAngleDeg)}°
                         </text>
                       </g>
                     )}
@@ -7672,21 +7976,21 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 
                 {layerVisibility.network && spans
               .filter((sp) => {
-                const pA = pointMap.get(sp.fromPointId);
-                const pB = pointMap.get(sp.toPointId);
-                if (!pA || !pB) return false;
+                const ep = resolveSpanEndpoints(sp, pointMap);
+                if (!ep) return false;
                 return isSegmentInBounds(
-                  pA.easting,
-                  pA.northing,
-                  pB.easting,
-                  pB.northing,
+                  ep.start.easting,
+                  ep.start.northing,
+                  ep.end.easting,
+                  ep.end.northing,
                   proj.culledBounds,
                 );
               })
               .map((sp) => {
-                  const a = pointMap.get(sp.fromPointId);
-                  const b = pointMap.get(sp.toPointId);
-                  if (!a || !b) return null;
+                  const ep = resolveSpanEndpoints(sp, pointMap);
+                  if (!ep) return null;
+                  const a = ep.start;
+                  const b = ep.end;
                   const p1 = proj.toSvg(a.easting, a.northing);
                   const p2 = proj.toSvg(b.easting, b.northing);
                   const col = resolveCadStatusColor(sp.status);
@@ -7823,7 +8127,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                 {points.map((pt) => {
                   const { x, y } = proj.toSvg(pt.easting, pt.northing);
                   const symKind = resolvePoleSymbolKind(pt.status, pt.poleType);
-                  const col = resolvePoleSymbolColor(symKind);
+                  const col = resolvePoleSymbolColor(symKind, pt.status);
                   const layout = labelLayouts.poleLayouts.get(pt.id);
                   const poleLbl = resolveLabelPosition(
                     pt.easting,
@@ -7849,6 +8153,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                       <g transform={visualZoomScale !== 1 ? `scale(${visualZoomScale})` : undefined}>
                         <CroquiSymbol
                           kind={symKind}
+                          status={pt.status}
                           rotationDeg={
                             pt.rotationDeg ??
                             pt.blockRotationDeg ??
@@ -8562,6 +8867,19 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                       className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs"
                     />
                   </div>
+                  <div>
+                    <label className="text-[10px] font-bold uppercase text-slate-400">
+                      Altura do Neutro (m)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={editSpanNeutralHeight}
+                      onChange={(e) => setEditSpanNeutralHeight(e.target.value)}
+                      placeholder="Ex: 6.5"
+                      className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 font-mono text-xs"
+                    />
+                  </div>
                 </div>
                 {(() => {
                   const foundCross = CROSSING_TYPES.find(
@@ -9075,23 +9393,21 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                       >
                         {spans
               .filter((sp) => {
-                const pA = pointMap.get(sp.fromPointId);
-                const pB = pointMap.get(sp.toPointId);
-                if (!pA || !pB) return false;
+                const ep = resolveSpanEndpoints(sp, pointMap);
+                if (!ep) return false;
                 return isSegmentInBounds(
-                  pA.easting,
-                  pA.northing,
-                  pB.easting,
-                  pB.northing,
+                  ep.start.easting,
+                  ep.start.northing,
+                  ep.end.easting,
+                  ep.end.northing,
                   proj.culledBounds,
                 );
               })
               .map((sp) => {
-                          const a = pointMap.get(sp.fromPointId);
-                          const b = pointMap.get(sp.toPointId);
-                          if (!a || !b) return null;
-                          const p1 = toMm(a.easting, a.northing);
-                          const p2 = toMm(b.easting, b.northing);
+                          const ep = resolveSpanEndpoints(sp, pointMap);
+                          if (!ep) return null;
+                          const p1 = toMm(ep.start.easting, ep.start.northing);
+                          const p2 = toMm(ep.end.easting, ep.end.northing);
                           return (
                             <line
                               key={`mm-sp-${sp.id}`}

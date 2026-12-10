@@ -64,7 +64,11 @@ import {
   resolvePointGuyingAnchors,
 } from '../lib/remoCemigFormatting';
 import { latLngToUtm, utmDistanceM, utmToLatLng } from '../lib/coords';
-import { computeVertexDeflections } from '../lib/deflectionAndSummary';
+import {
+  computeVertexDeflections,
+  validateAllPoleAngles,
+} from '../lib/deflectionAndSummary';
+import { extractPoleReplicationTemplate } from '../lib/fieldReplication';
 import { HybridComboInput } from './HybridComboInput';
 import {
   BuildingClearanceFormSection,
@@ -81,11 +85,14 @@ import {
 } from '../lib/voiceParser';
 import { startHybridSpeechRecognition } from '../lib/voiceRecognitionService';
 import {
+  PHOTO_KIND_TAGS,
+  type PhotoKindTag,
+  buildStandardizedPhotoFileName,
   captureHighResFromStream,
   captureNativePhotoToMediaDir,
   enqueuePhotoProcessing,
   openMaxResCameraStream,
-  persistStampedPhotoToDevice,
+  persistPhotoBytesToMediaDir,
 } from '../lib/nativeCameraService';
 import { SurveyorProfileTab } from './SurveyorProfileTab';
 import {
@@ -127,6 +134,9 @@ interface PointCaptureModalProps {
   geminiApiKey?: string;
   tabletRamSaverMode?: boolean;
   sunlightMode: boolean;
+  lastPointTemplate?: SurveyPoint | null;
+  repeatLastPoleContinuous?: boolean;
+  onToggleRepeatLastPoleContinuous?: (enabled: boolean) => void;
   linkedServiceDrops?: ServiceDropRecord[];
   onManageRamais?: (pointId: string) => void;
   onClose: () => void;
@@ -184,6 +194,9 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   geminiApiKey,
   tabletRamSaverMode = false,
   sunlightMode,
+  lastPointTemplate = null,
+  repeatLastPoleContinuous = false,
+  onToggleRepeatLastPoleContinuous,
   linkedServiceDrops = [],
   onManageRamais,
   onClose,
@@ -197,6 +210,17 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   );
   const defaultCode =
     existingPoint?.code ?? `PT-${String(seq).padStart(3, '0')}`;
+  const initialTemplate = useMemo(
+    () =>
+      !existingPoint &&
+      !initialVoiceDraft &&
+      repeatLastPoleContinuous &&
+      lastPointTemplate
+        ? extractPoleReplicationTemplate(lastPointTemplate)
+        : null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
 
   const initLat = existingPoint?.lat ?? initialLatLng?.lat ?? telemetry.lat;
   const initLng = existingPoint?.lng ?? initialLatLng?.lng ?? telemetry.lng;
@@ -229,16 +253,25 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
         : defaultCode),
   );
   const [status, setStatus] = useState<PoleStatus>(
-    existingPoint?.status ?? initialVoiceDraft?.status ?? 'IMPLANTAR',
+    existingPoint?.status ??
+      initialVoiceDraft?.status ??
+      initialTemplate?.status ??
+      'IMPLANTAR',
   );
   const [poleType, setPoleType] = useState<PoleType>(
-    existingPoint?.poleType ?? initialVoiceDraft?.poleType ?? 'CIRCULAR',
+    existingPoint?.poleType ??
+      initialVoiceDraft?.poleType ??
+      initialTemplate?.poleType ??
+      'CIRCULAR',
   );
   const [poleHeightM, setPoleHeightM] = useState<number | ''>(() => {
     const initType =
-      existingPoint?.poleType ?? initialVoiceDraft?.poleType ?? 'CIRCULAR';
+      existingPoint?.poleType ??
+      initialVoiceDraft?.poleType ??
+      initialTemplate?.poleType ??
+      'CIRCULAR';
     if (initType === 'NAO_DEFINIDO' || initType === 'PONTO_TOPOGRAFICO') {
-      return existingPoint?.poleHeightM ?? '';
+      return existingPoint?.poleHeightM ?? initialTemplate?.poleHeightM ?? '';
     }
     if (existingPoint) {
       return typeof existingPoint.poleHeightM === 'number' &&
@@ -246,23 +279,41 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
         ? existingPoint.poleHeightM
         : '';
     }
+    if (initialTemplate) {
+      return initialTemplate.poleHeightM ?? '';
+    }
     return initialVoiceDraft?.poleHeightM ?? 11;
   });
   const [poleLoadDaN, setPoleLoadDaN] = useState<number | ''>(() => {
-    const initType = existingPoint?.poleType ?? initialVoiceDraft?.poleType ?? 'CIRCULAR';
+    const initType =
+      existingPoint?.poleType ??
+      initialVoiceDraft?.poleType ??
+      initialTemplate?.poleType ??
+      'CIRCULAR';
     if (
       initType === 'NAO_DEFINIDO' ||
       initType === 'PONTO_TOPOGRAFICO' ||
-      initType === 'ACO' ||
       initType === 'ORNAMENTAL' ||
       initType === 'PADRAO_ENTRADA' ||
       initType === 'CAIXA_PASSAGEM'
     ) {
       return '';
     }
+    if (initType === 'ACO') {
+      return typeof existingPoint?.poleLoadDaN === 'number' && existingPoint.poleLoadDaN > 0
+        ? existingPoint.poleLoadDaN
+        : initialTemplate?.poleLoadDaN && initialTemplate.poleLoadDaN > 0
+          ? initialTemplate.poleLoadDaN
+          : '';
+    }
     if (existingPoint) {
       return typeof existingPoint.poleLoadDaN === 'number' && existingPoint.poleLoadDaN > 0
         ? existingPoint.poleLoadDaN
+        : '';
+    }
+    if (initialTemplate) {
+      return initialTemplate.poleLoadDaN && initialTemplate.poleLoadDaN > 0
+        ? initialTemplate.poleLoadDaN
         : '';
     }
     return initialVoiceDraft?.poleLoadDaN ?? 300;
@@ -271,10 +322,16 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     existingPoint?.buildingClearance ?? createDefaultBuildingClearance(),
   );
   const [structureMt, setStructureMt] = useState(
-    existingPoint?.structureMt ?? initialVoiceDraft?.structureMt ?? 'N1',
+    existingPoint?.structureMt ??
+      initialVoiceDraft?.structureMt ??
+      initialTemplate?.structureMt ??
+      'N1',
   );
   const [structureBt, setStructureBt] = useState(
-    existingPoint?.structureBt ?? initialVoiceDraft?.structureBt ?? 'SI-1',
+    existingPoint?.structureBt ??
+      initialVoiceDraft?.structureBt ??
+      initialTemplate?.structureBt ??
+      'SI-1',
   );
   const [transformerKva, setTransformerKva] = useState<string>(
     existingPoint?.transformerKva
@@ -284,7 +341,10 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
         : '',
   );
   const [luminaireType, setLuminaireType] = useState(
-    existingPoint?.luminaireType ?? initialVoiceDraft?.luminaireType ?? 'LED 150W',
+    existingPoint?.luminaireType ??
+      initialVoiceDraft?.luminaireType ??
+      initialTemplate?.luminaireType ??
+      'LED 150W',
   );
   const [luminaireCode, setLuminaireCode] = useState(
     existingPoint?.luminaireCode ?? '',
@@ -293,21 +353,31 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     existingPoint?.luminairePhase ?? '',
   );
   const [luminaireModel, setLuminaireModel] = useState(
-    existingPoint?.luminaireModel ?? 'LED Viária',
+    existingPoint?.luminaireModel ??
+      initialTemplate?.luminaireModel ??
+      'LED Viária',
   );
   const [luminaireStatus, setLuminaireStatus] = useState<PoleStatus>(
-    existingPoint?.luminaireStatus ?? initialVoiceDraft?.status ?? 'IMPLANTAR',
+    existingPoint?.luminaireStatus ??
+      initialVoiceDraft?.status ??
+      initialTemplate?.luminaireStatus ??
+      'IMPLANTAR',
   );
   const [luminairePowerW, setLuminairePowerW] = useState<number>(
     existingPoint?.luminairePowerW ??
       initialVoiceDraft?.luminairePowerW ??
+      initialTemplate?.luminairePowerW ??
       150,
   );
   const [luminaireArmSize, setLuminaireArmSize] = useState<'C' | 'M' | 'L'>(() =>
-    existingPoint ? resolveLuminaireArmCode(existingPoint) : 'C',
+    existingPoint
+      ? resolveLuminaireArmCode(existingPoint)
+      : initialTemplate?.luminaireArmSize ?? 'C',
   );
   const [luminaireArm, setLuminaireArm] = useState(
-    existingPoint?.luminaireArm ?? 'Braço Curto (C)',
+    existingPoint?.luminaireArm ??
+      initialTemplate?.luminaireArm ??
+      'Braço Curto (C)',
   );
   const [structureSearch, setStructureSearch] = useState('');
   const [structureCategoryFilter, setStructureCategoryFilter] = useState<
@@ -396,28 +466,33 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   const [heightLoadLegible, setHeightLoadLegible] = useState<boolean>(
     existingPoint?.heightLoadLegible ??
       initialVoiceDraft?.heightLoadLegible ??
+      initialTemplate?.heightLoadLegible ??
       true,
   );
   const [structureConfig, setStructureConfig] = useState<StructureConfig>(
     existingPoint?.structureConfig ??
       initialVoiceDraft?.structureConfig ??
+      initialTemplate?.structureConfig ??
       'PASSANTE',
   );
   const [physicalCondition, setPhysicalCondition] =
     useState<PolePhysicalCondition>(
       existingPoint?.physicalCondition ??
         initialVoiceDraft?.physicalCondition ??
+        initialTemplate?.physicalCondition ??
         'BOM_ESTADO',
     );
   const [crossarmCondition, setCrossarmCondition] =
     useState<CrossarmCondition>(
       existingPoint?.crossarmCondition ??
         initialVoiceDraft?.crossarmCondition ??
+        initialTemplate?.crossarmCondition ??
         'BOA',
     );
   const [curbAlignment, setCurbAlignment] = useState<CurbAlignment>(
     existingPoint?.curbAlignment ??
       initialVoiceDraft?.curbAlignment ??
+      initialTemplate?.curbAlignment ??
       'ALINHADO',
   );
   const [curbOffsetM, setCurbOffsetM] = useState<string>(
@@ -470,7 +545,9 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     'NONE' | 'SECCIONAMENTO BT' | 'CONECTAR BT'
   >(existingPoint?.btSectioningLabel ?? 'NONE');
   const [hasDeadEndArrows, setHasDeadEndArrows] = useState<boolean>(
-    existingPoint?.hasDeadEndArrows ?? false,
+    existingPoint?.hasDeadEndArrows ??
+      initialTemplate?.hasDeadEndArrows ??
+      false,
   );
   const [elevation, setElevation] = useState<number>(initElev);
   const [coordLat, setCoordLat] = useState<number>(initLat);
@@ -480,21 +557,64 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   const [showManualCoordPanel, setShowManualCoordPanel] = useState<boolean>(
     resolvedFixQuality === 'MANUAL_SATELITE' && resolvedElevSource === 'MANUAL',
   );
-  const [steelPoleBase, setSteelPoleBase] = useState<'ENGASTADA' | 'FLANGEADA'>(
-    existingPoint?.steelPoleBase ?? 'ENGASTADA',
+  const [steelPoleBase, setSteelPoleBase] = useState<
+    'ENGASTADA' | 'FLANGEADA' | 'NAO_SE_APLICA'
+  >(
+    existingPoint?.steelPoleBase ??
+      initialTemplate?.steelPoleBase ??
+      'ENGASTADA',
   );
   const [ornamentalModel, setOrnamentalModel] = useState<string>(
-    existingPoint?.ornamentalModel ?? '',
+    existingPoint?.ornamentalModel ??
+      initialTemplate?.ornamentalModel ??
+      '',
   );
   const [ipSupportType, setIpSupportType] = useState<IpSupportType | ''>(
-    existingPoint?.ipSupportType ?? '',
+    existingPoint?.ipSupportType ?? initialTemplate?.ipSupportType ?? '',
   );
   const [ipLuminaireQty, setIpLuminaireQty] = useState<number>(
-    existingPoint?.ipLuminaireQty ?? 1,
+    existingPoint?.ipLuminaireQty ?? initialTemplate?.ipLuminaireQty ?? 1,
   );
+  const [selectedPhotoTag, setSelectedPhotoTag] = useState<PhotoKindTag>('Geral');
+  const shootingLockRef = useRef(false);
   const [inspectionTags, setInspectionTags] = useState<string[]>(
     existingPoint?.inspectionTags ?? [],
   );
+
+  const applyLastPoleTemplate = () => {
+    if (!lastPointTemplate) return;
+    const tpl = extractPoleReplicationTemplate(lastPointTemplate);
+    setStatus(tpl.status);
+    setPoleType(tpl.poleType);
+    setPoleHeightM(tpl.poleHeightM ?? '');
+    setPoleLoadDaN(
+      tpl.poleLoadDaN && tpl.poleLoadDaN > 0 ? tpl.poleLoadDaN : '',
+    );
+    if (tpl.heightLoadLegible !== undefined) {
+      setHeightLoadLegible(tpl.heightLoadLegible);
+    }
+    if (tpl.steelPoleBase) setSteelPoleBase(tpl.steelPoleBase);
+    if (tpl.ornamentalModel !== undefined) {
+      setOrnamentalModel(tpl.ornamentalModel);
+    }
+    if (tpl.structureMt !== undefined) setStructureMt(tpl.structureMt);
+    if (tpl.structureBt !== undefined) setStructureBt(tpl.structureBt);
+    if (tpl.structureConfig) setStructureConfig(tpl.structureConfig);
+    if (tpl.hasDeadEndArrows !== undefined) {
+      setHasDeadEndArrows(tpl.hasDeadEndArrows);
+    }
+    setIpSupportType(tpl.ipSupportType ?? '');
+    if (tpl.luminaireType !== undefined) setLuminaireType(tpl.luminaireType);
+    if (tpl.luminaireModel !== undefined) setLuminaireModel(tpl.luminaireModel);
+    if (tpl.luminairePowerW !== undefined) setLuminairePowerW(tpl.luminairePowerW);
+    if (tpl.luminaireArm !== undefined) setLuminaireArm(tpl.luminaireArm);
+    if (tpl.luminaireArmSize) setLuminaireArmSize(tpl.luminaireArmSize);
+    if (tpl.luminaireStatus) setLuminaireStatus(tpl.luminaireStatus);
+    if (tpl.ipLuminaireQty !== undefined) setIpLuminaireQty(tpl.ipLuminaireQty);
+    if (tpl.physicalCondition) setPhysicalCondition(tpl.physicalCondition);
+    if (tpl.crossarmCondition) setCrossarmCondition(tpl.crossarmCondition);
+    if (tpl.curbAlignment) setCurbAlignment(tpl.curbAlignment);
+  };
 
   const deflectionInfo = useMemo(() => {
     if (!existingPoint || allPoints.length === 0 || allSpans.length === 0) {
@@ -502,6 +622,31 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     }
     return computeVertexDeflections(allPoints, allSpans).get(pointId);
   }, [existingPoint, allPoints, allSpans, pointId]);
+
+  const angleValidation = useMemo(() => {
+    if (!existingPoint || allPoints.length === 0 || allSpans.length === 0) {
+      return undefined;
+    }
+    const simulatedPoints = allPoints.map((p) =>
+      p.id === pointId
+        ? {
+            ...p,
+            structureMt: structureMt.trim() || undefined,
+            structureBt: structureBt.trim() || undefined,
+            guyingAnchors,
+          }
+        : p,
+    );
+    return validateAllPoleAngles(simulatedPoints, allSpans).get(pointId);
+  }, [
+    existingPoint,
+    allPoints,
+    allSpans,
+    pointId,
+    structureMt,
+    structureBt,
+    guyingAnchors,
+  ]);
 
   const handleEditLatLng = (nextLat: number, nextLng: number) => {
     setCoordLat(nextLat);
@@ -776,7 +921,6 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       poleLoadDaN:
         poleType === 'NAO_DEFINIDO' ||
         poleType === 'PONTO_TOPOGRAFICO' ||
-        poleType === 'ACO' ||
         poleType === 'ORNAMENTAL' ||
         poleType === 'PADRAO_ENTRADA' ||
         poleType === 'CAIXA_PASSAGEM' ||
@@ -888,14 +1032,26 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   };
 
   const shootNativeBurstShot = async () => {
+    if (shootingLockRef.current) return;
+    shootingLockRef.current = true;
     setCameraError('');
     try {
       await onBeforeNativeCamera?.(pointId, initLat, initLng);
+      const existingFileNames = latestPhotosRef.current
+        .map((p) => p.fileName)
+        .filter((f): f is string => Boolean(f));
       const copied = await captureNativePhotoToMediaDir(
         project.id,
         pointId,
         initLat,
         initLng,
+        undefined,
+        {
+          projectName: project.name,
+          pointCode: code,
+          photoTag: selectedPhotoTag,
+          existingFileNames,
+        },
       );
       if (copied) {
         const currentCount = latestPhotosRef.current.length;
@@ -923,6 +1079,8 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       setCameraError(
         'Não foi possível capturar foto nativa. Verifique as permissões de câmera.',
       );
+    } finally {
+      shootingLockRef.current = false;
     }
   };
 
@@ -1006,17 +1164,34 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       const { dataUrl, thumbnailDataUrl } = await renderWatermarkedPhoto(
         imageSource,
         meta,
-        { maxDimension: 1024, jpegQuality: 0.72 },
+        { maxDimension: 1280, jpegQuality: 0.74 },
       );
       const newId = `ph-${Date.now()}-${indexOffset}-${Math.random().toString(36).slice(2, 6)}`;
-      const localFileUri = await persistStampedPhotoToDevice(newId, dataUrl);
+      const existingFileNames = latestPhotosRef.current
+        .map((p) => p.fileName)
+        .filter((f): f is string => Boolean(f));
+      const standardizedName = buildStandardizedPhotoFileName(
+        code,
+        selectedPhotoTag,
+        existingFileNames,
+      );
+      const persisted = await persistPhotoBytesToMediaDir(
+        project.id,
+        project.name,
+        standardizedName,
+        dataUrl,
+        newId,
+      );
+      const isNative = Capacitor.isNativePlatform();
       const newPhoto: FieldPhoto = {
         id: newId,
         projectId: project.id,
         pointId,
-        dataUrl,
+        dataUrl: isNative && persisted.localFileUri ? '' : dataUrl,
         thumbnailDataUrl,
-        localFileUri,
+        localFileUri: persisted.localFileUri,
+        fileName: persisted.fileName,
+        relativePath: persisted.relativePath,
         watermark: meta,
         caption: '',
         createdAt: meta.capturedAt,
@@ -1264,6 +1439,44 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
           onSubmit={handleSave}
           className="overflow-y-auto havoc-scroll p-4 space-y-4 flex-1"
         >
+          {/* Replicação Rápida do Último Poste */}
+          {!existingPoint && lastPointTemplate && (
+            <div className="rounded-xl border border-sky-500/40 bg-sky-500/10 p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="space-y-0.5">
+                <div className="font-black text-sky-300">
+                  Replicação Rápida ({lastPointTemplate.code})
+                </div>
+                <div className="text-[10px] opacity-80">
+                  Copia material, altura/esforço, estrutura MT/BT, situação e IP mantendo o próximo ID ({code}).
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={applyLastPoleTemplate}
+                  className="px-2.5 py-1 rounded-lg bg-sky-500 text-slate-950 font-black text-[11px]"
+                >
+                  Repetir Último Poste ({lastPointTemplate.code})
+                </button>
+                {onToggleRepeatLastPoleContinuous && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onToggleRepeatLastPoleContinuous(!repeatLastPoleContinuous)
+                    }
+                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-black ${
+                      repeatLastPoleContinuous
+                        ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                        : 'border-slate-600 text-slate-300'
+                    }`}
+                  >
+                    Repetir Contínuo: {repeatLastPoleContinuous ? 'ON' : 'OFF'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Voice Quick-Fill Bar */}
           <div className="rounded-xl border border-purple-500/30 bg-purple-500/10 p-2.5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1541,6 +1754,9 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                     ) {
                       if (poleHeightM === '') setPoleHeightM(11);
                       setPoleLoadDaN('');
+                      if (nextType === 'ACO') {
+                        setCrossarmCondition('NAO_SE_APLICA');
+                      }
                     } else {
                       if (poleHeightM === '') setPoleHeightM(11);
                       if (poleLoadDaN === '') setPoleLoadDaN(300);
@@ -1586,7 +1802,6 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
               )}
               {poleType !== 'NAO_DEFINIDO' &&
                 poleType !== 'PONTO_TOPOGRAFICO' &&
-                poleType !== 'ACO' &&
                 poleType !== 'ORNAMENTAL' &&
                 poleType !== 'PADRAO_ENTRADA' &&
                 poleType !== 'CAIXA_PASSAGEM' && (
@@ -1601,7 +1816,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                       }
                       className={`mt-1 w-full rounded-lg border px-2 py-2 text-xs font-mono ${inputBg}`}
                     >
-                      <option value="">Nenhum / Não se aplica</option>
+                      <option value="">Não se aplica</option>
                       {[150, 200, 300, 400, 600, 800, 1000, 1500, 2000].map((l) => (
                         <option key={l} value={l}>
                           {l} daN
@@ -1619,7 +1834,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                     Fixação do Poste de Aço / Ornamental
                   </label>
                   <div className="mt-1 flex gap-1.5">
-                    {(['ENGASTADA', 'FLANGEADA'] as const).map((b) => (
+                    {(['ENGASTADA', 'FLANGEADA', 'NAO_SE_APLICA'] as const).map((b) => (
                       <button
                         key={b}
                         type="button"
@@ -1630,7 +1845,11 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                             : 'border-slate-700 text-slate-300'
                         }`}
                       >
-                        {b === 'ENGASTADA' ? 'Engastada' : 'Flangeada'}
+                        {b === 'ENGASTADA'
+                          ? 'Engastada'
+                          : b === 'FLANGEADA'
+                            ? 'Flangeada'
+                            : 'Não se aplica'}
                       </button>
                     ))}
                   </div>
@@ -1784,6 +2003,29 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 </button>
               </div>
             </div>
+
+            {angleValidation?.exceedsLimit && (
+              <div className="rounded-lg border border-amber-500/60 bg-amber-500/15 p-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200">
+                <div>
+                  <b>⚠ Alerta de Ângulo:</b> {angleValidation.message}{' '}
+                  <span className="opacity-90">{angleValidation.recommendation}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStructureMt(angleValidation.measuredAngleDeg > 30 ? 'N4' : 'N2');
+                    setStructureBt(angleValidation.measuredAngleDeg > 30 ? 'SI-4' : 'SI-2');
+                    if (angleValidation.measuredAngleDeg > 30) {
+                      setStructureConfig('ENCABECADA');
+                      setHasDeadEndArrows(true);
+                    }
+                  }}
+                  className="px-2 py-0.5 rounded bg-amber-500 text-slate-950 font-black text-[10px]"
+                >
+                  Aplicar Reforço ({angleValidation.measuredAngleDeg > 30 ? 'N4/SI-4' : 'N2/SI-2'})
+                </button>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <div>
@@ -2136,6 +2378,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                     [
                       ['BOA', 'Boa'],
                       ['DETERIORADA', 'Deteriorada'],
+                      ['NAO_SE_APLICA', 'Não se aplica'],
                     ] as const
                   ).map(([val, lbl]) => (
                     <button
@@ -2159,7 +2402,9 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                         crossarmCondition === val
                           ? val === 'BOA'
                             ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
-                            : 'border-rose-500 bg-rose-500/25 text-rose-200'
+                            : val === 'DETERIORADA'
+                              ? 'border-rose-500 bg-rose-500/25 text-rose-200'
+                              : 'border-sky-500 bg-sky-500/20 text-sky-200'
                           : 'border-slate-700 opacity-75'
                       }`}
                     >
@@ -3084,6 +3329,22 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 <Camera className="w-4 h-4" />
                 Fotos Georreferenciadas ({photos.length})
               </span>
+              <div className="flex flex-wrap items-center gap-1">
+                {PHOTO_KIND_TAGS.map((tg) => (
+                  <button
+                    key={tg}
+                    type="button"
+                    onClick={() => setSelectedPhotoTag(tg)}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                      selectedPhotoTag === tg
+                        ? 'bg-sky-500 text-slate-950 border-sky-300'
+                        : 'border-slate-700 opacity-75'
+                    }`}
+                  >
+                    {tg}
+                  </button>
+                ))}
+              </div>
               <div className="flex flex-wrap gap-1.5">
                 <button
                   type="button"

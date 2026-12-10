@@ -2,11 +2,16 @@ import JSZip from 'jszip';
 import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { getFencePhotos, getPruningPhotos } from '../photoAttachments';
+import { readPhotoDataUrlFromDisk } from '../nativeCameraService';
 import { sanitizeFilename } from './downloadHelper';
 import { dataUrlToUint8Array, type ExportBundle } from './types';
 
 export interface UnifiedGalleryPhotoItem {
   id: string;
+  photoId?: string;
+  projectId?: string;
+  relativePath?: string;
+  localFileUri?: string;
   category: 'POSTE' | 'PODA' | 'AFASTAMENTO' | 'CERCA' | 'CROQUI_MANUAL';
   elementCode: string;
   folderName: string;
@@ -20,6 +25,26 @@ export interface UnifiedGalleryPhotoItem {
   elevation?: number;
   utmZone: number;
   utmHemisphere: 'S' | 'N';
+}
+
+export async function resolveUnifiedPhotoDataUrl(
+  item: UnifiedGalleryPhotoItem,
+): Promise<string | null> {
+  if (item.dataUrl && item.dataUrl.startsWith('data:image/')) {
+    return item.dataUrl;
+  }
+  const diskData = await readPhotoDataUrlFromDisk({
+    id: item.photoId || item.id,
+    dataUrl: item.dataUrl,
+    relativePath: item.relativePath,
+    localFileUri: item.localFileUri,
+    fileName: item.filename,
+    projectId: item.projectId,
+  });
+  if (diskData) return diskData;
+  return item.thumbnailDataUrl?.startsWith('data:image/')
+    ? item.thumbnailDataUrl
+    : null;
 }
 
 export function collectAllProjectPhotos(
@@ -40,13 +65,24 @@ export function collectAllProjectPhotos(
     const code = pt?.code || ptPhotos[0]?.watermark.pointCode || pointId;
     const safeCode = sanitizeFilename(code).toUpperCase() || 'PONTO';
     ptPhotos.forEach((ph, idx) => {
-      if (!ph.dataUrl && !ph.thumbnailDataUrl) return;
+      const hasDiskOrData = Boolean(
+        ph.dataUrl || ph.thumbnailDataUrl || ph.localFileUri || ph.relativePath,
+      );
+      if (!hasDiskOrData) return;
+      const standardizedName =
+        ph.fileName && ph.fileName.trim()
+          ? ph.fileName.trim()
+          : `${safeCode}_Foto_${idx + 1}_de_${ptPhotos.length}.jpg`;
       items.push({
         id: ph.id,
+        photoId: ph.id,
+        projectId: ph.projectId || bundle.project.id,
+        relativePath: ph.relativePath,
+        localFileUri: ph.localFileUri,
         category: 'POSTE',
         elementCode: code,
         folderName: safeCode,
-        filename: `${safeCode}_Foto_${idx + 1}_de_${ptPhotos.length}.jpg`,
+        filename: standardizedName,
         dataUrl: ph.dataUrl || ph.thumbnailDataUrl,
         thumbnailDataUrl: ph.thumbnailDataUrl || ph.dataUrl,
         caption:
@@ -178,9 +214,13 @@ export async function generatePhotosZipBlob(
   const jsonMeta: Array<Record<string, unknown>> = [];
 
   for (const item of items) {
-    if (item.dataUrl.startsWith('data:image/')) {
-      const bytes = dataUrlToUint8Array(item.dataUrl);
+    const resolvedSrc = await resolveUnifiedPhotoDataUrl(item);
+    if (resolvedSrc && resolvedSrc.startsWith('data:image/')) {
+      const bytes = dataUrlToUint8Array(resolvedSrc);
       zip.file(`${item.folderName}/${item.filename}`, bytes);
+      if (item.category === 'POSTE') {
+        zip.file(`Fotos/${item.filename}`, bytes);
+      }
     }
 
     const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
@@ -248,8 +288,9 @@ export async function savePhotosToDeviceGallery(
   if (Capacitor.isNativePlatform()) {
     let savedCount = 0;
     for (const item of items) {
-      if (!item.dataUrl.startsWith('data:image/')) continue;
-      const base64 = item.dataUrl.split(',')[1] ?? '';
+      const resolvedSrc = await resolveUnifiedPhotoDataUrl(item);
+      if (!resolvedSrc || !resolvedSrc.startsWith('data:image/')) continue;
+      const base64 = resolvedSrc.split(',')[1] ?? '';
       if (!base64) continue;
       const path = `Havoc_Fotos/${safeProj}/${item.folderName}/${item.filename}`;
       await Filesystem.writeFile({

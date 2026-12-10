@@ -6,6 +6,12 @@ import {
   type IsolatedProjectData,
 } from '../db/projectService';
 import { buildServiceExportFilename } from './exporters/exportFileHelper';
+import {
+  buildStandardizedPhotoFileName,
+  persistPhotoBytesToMediaDir,
+  readPhotoDataUrlFromDisk,
+} from './nativeCameraService';
+import { Capacitor } from '@capacitor/core';
 import type {
   ChatMessage,
   ClearanceRecord,
@@ -170,7 +176,24 @@ export async function exportProjectToHavocPackage(
     throw new Error('Serviço não encontrado para exportação.');
   }
   const data = await loadIsolatedProjectData(projectId);
-  const pkg = buildHavocPackageObject(project, data);
+  const hydratedPhotos: FieldPhoto[] = await Promise.all(
+    data.photos.map(async (ph) => {
+      if (ph.dataUrl && ph.dataUrl.startsWith('data:image/')) return ph;
+      const diskUrl = await readPhotoDataUrlFromDisk(ph);
+      if (diskUrl && diskUrl.startsWith('data:image/')) {
+        return {
+          ...ph,
+          dataUrl: diskUrl,
+          thumbnailDataUrl: ph.thumbnailDataUrl || diskUrl,
+        };
+      }
+      return ph;
+    }),
+  );
+  const pkg = buildHavocPackageObject(project, {
+    ...data,
+    photos: hydratedPhotos,
+  });
   const filename = buildServiceExportFilename(project.name, '', 'havoc');
   return {
     filename,
@@ -261,6 +284,51 @@ export async function findConflictingProject(
   return db.projects.get(pkg.project.id);
 }
 
+async function persistImportedPhotosLocally(
+  targetProjectId: string,
+  projectName: string,
+  incomingPhotos: FieldPhoto[],
+): Promise<FieldPhoto[]> {
+  const result: FieldPhoto[] = [];
+  for (const ph of incomingPhotos) {
+    const fileName =
+      ph.fileName && ph.fileName.trim()
+        ? ph.fileName.trim()
+        : buildStandardizedPhotoFileName(ph.watermark?.pointCode || ph.pointId, 'Geral');
+    if (ph.dataUrl && ph.dataUrl.startsWith('data:image/')) {
+      const stored = await persistPhotoBytesToMediaDir(
+        targetProjectId,
+        projectName,
+        fileName,
+        ph.dataUrl,
+        ph.id,
+      );
+      const isNative = Capacitor.isNativePlatform();
+      const previewThumb =
+        ph.thumbnailDataUrl ||
+        (stored.localFileUri && isNative
+          ? Capacitor.convertFileSrc(stored.localFileUri)
+          : ph.dataUrl);
+      result.push({
+        ...ph,
+        projectId: targetProjectId,
+        fileName: stored.fileName,
+        relativePath: stored.relativePath,
+        localFileUri: stored.localFileUri,
+        dataUrl: isNative && stored.localFileUri ? '' : ph.dataUrl,
+        thumbnailDataUrl: previewThumb,
+      });
+    } else {
+      result.push({
+        ...ph,
+        projectId: targetProjectId,
+        fileName,
+      });
+    }
+  }
+  return result;
+}
+
 export async function importHavocPackage(
   pkg: HavocProjectPackage,
   strategy: 'REPLACE' | 'NEW_COPY' = 'NEW_COPY',
@@ -283,7 +351,11 @@ export async function importHavocPackage(
       ...x,
       projectId: targetId,
     }));
-    const photos = pkg.data.photos.map((x) => ({ ...x, projectId: targetId }));
+    const photos = await persistImportedPhotosLocally(
+      targetId,
+      restoredProject.name,
+      pkg.data.photos.map((x) => ({ ...x, projectId: targetId })),
+    );
     const tracks = pkg.data.tracks.map((x) => ({ ...x, projectId: targetId }));
     const prunings = pkg.data.prunings.map((x) => ({
       ...x,
@@ -390,7 +462,7 @@ export async function importHavocPackage(
   };
 
   const pointIdMap = new Map<string, string>();
-  const points: SurveyPoint[] = pkg.data.points.map((pt, i) => {
+  const rawPoints: SurveyPoint[] = pkg.data.points.map((pt, i) => {
     const nextId = `pt-${suffix}-${i}`;
     pointIdMap.set(pt.id, nextId);
     return { ...pt, id: nextId, projectId: newProjectId };
@@ -418,12 +490,42 @@ export async function importHavocPackage(
     projectId: newProjectId,
   }));
 
-  const photos: FieldPhoto[] = pkg.data.photos.map((ph, i) => ({
-    ...ph,
-    id: `ph-${suffix}-${i}`,
-    projectId: newProjectId,
-    pointId: pointIdMap.get(ph.pointId) ?? ph.pointId,
-  }));
+  const photoIdMap = new Map<string, string>();
+  const remappedPhotos: FieldPhoto[] = pkg.data.photos.map((ph, i) => {
+    const nextPhotoId = `ph-${suffix}-${i}`;
+    photoIdMap.set(ph.id, nextPhotoId);
+    return {
+      ...ph,
+      id: nextPhotoId,
+      projectId: newProjectId,
+      pointId: pointIdMap.get(ph.pointId) ?? ph.pointId,
+    };
+  });
+  const photos = await persistImportedPhotosLocally(
+    newProjectId,
+    importedProject.name,
+    remappedPhotos,
+  );
+  const photoById = new Map(photos.map((p) => [p.id, p]));
+  const points: SurveyPoint[] = rawPoints.map((pt) =>
+    pt.photos && pt.photos.length > 0
+      ? {
+          ...pt,
+          photos: pt.photos.map((ref) => {
+            const mappedId = photoIdMap.get(ref.id) ?? ref.id;
+            const materialized = photoById.get(mappedId);
+            return {
+              ...ref,
+              id: mappedId,
+              fileName: materialized?.fileName ?? ref.fileName,
+              relativePath: materialized?.relativePath ?? ref.relativePath,
+              uri: materialized?.localFileUri ?? ref.uri,
+              displayUrl: materialized?.thumbnailDataUrl ?? ref.displayUrl,
+            };
+          }),
+        }
+      : pt,
+  );
 
   const tracks: GnssTrack[] = pkg.data.tracks.map((tr, i) => ({
     ...tr,
@@ -636,7 +738,7 @@ export async function upsertServiceFromHostPackage(
     ...x,
     projectId: hostServiceId,
   }));
-  const photos: FieldPhoto[] = (pkg.data.photos ?? []).map((ph) => {
+  const photosPrepped: FieldPhoto[] = (pkg.data.photos ?? []).map((ph) => {
     const localPh = existingPhotosById.get(ph.id);
     if (!ph.dataUrl && localPh) {
       return {
@@ -645,10 +747,17 @@ export async function upsertServiceFromHostPackage(
         dataUrl: localPh.dataUrl,
         thumbnailDataUrl: localPh.thumbnailDataUrl || localPh.dataUrl,
         localFileUri: localPh.localFileUri,
+        relativePath: ph.relativePath ?? localPh.relativePath,
+        fileName: ph.fileName ?? localPh.fileName,
       };
     }
     return { ...ph, projectId: hostServiceId };
   });
+  const photos = await persistImportedPhotosLocally(
+    hostServiceId,
+    hostProject.name,
+    photosPrepped,
+  );
   const tracks = (pkg.data.tracks ?? []).map((x) => ({ ...x, projectId: hostServiceId }));
   const prunings = (pkg.data.prunings ?? []).map((x) => ({ ...x, projectId: hostServiceId }));
   const serviceDrops = (pkg.data.serviceDrops ?? []).map((x) => ({
@@ -807,14 +916,21 @@ export async function mergeHavocPackage(
     targetProjectId,
   );
   const localPhotosById = new Map(localData.photos.map((p) => [p.id, p]));
-  const incomingPhotosPreserved: FieldPhoto[] = pkg.data.photos.map((ph) => {
+  const incomingWithData = await persistImportedPhotosLocally(
+    targetProjectId,
+    localProject.name,
+    pkg.data.photos.map((ph) => ({ ...ph, projectId: targetProjectId })),
+  );
+  const incomingPhotosPreserved: FieldPhoto[] = incomingWithData.map((ph) => {
     const existing = localPhotosById.get(ph.id);
-    if (!ph.dataUrl && existing) {
+    if (!ph.dataUrl && !ph.localFileUri && existing) {
       return {
         ...ph,
         dataUrl: existing.dataUrl,
         thumbnailDataUrl: existing.thumbnailDataUrl || existing.dataUrl,
         localFileUri: existing.localFileUri,
+        relativePath: ph.relativePath ?? existing.relativePath,
+        fileName: ph.fileName ?? existing.fileName,
       };
     }
     return ph;

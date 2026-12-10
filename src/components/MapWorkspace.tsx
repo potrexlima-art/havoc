@@ -15,12 +15,14 @@ import {
   EyeOff,
   FileUp,
   Layers,
+  Link2,
   MapPinPlus,
   Mic,
   Mountain,
   Move,
   Navigation,
   Play,
+  Repeat,
   Ruler,
   Satellite,
   Square,
@@ -43,6 +45,8 @@ import {
   type KmlOverlayData,
   type LiveTelemetry,
   type NetworkSpan,
+  type NetworkType,
+  type PoleStatus,
   type PruningRecord,
   type SatelliteProvider,
   type SurveyPoint,
@@ -54,8 +58,18 @@ import {
   sampleElevation,
   type DemGrid,
 } from '../lib/dem';
-import { latLngToUtm, utmToLatLng } from '../lib/coords';
+import { latLngToUtm, utmDistanceM, utmToLatLng } from '../lib/coords';
 import { computeClearanceFootprintUtm } from '../lib/clearanceTemplates';
+import { validateAllPoleAngles } from '../lib/deflectionAndSummary';
+import {
+  extractSpanReplicationTemplate,
+  resolveSpanEndpoints,
+} from '../lib/fieldReplication';
+import {
+  CEMIG_BT_CABLE_PRESETS,
+  CEMIG_MT_CABLE_PRESETS,
+  buildCombinedCableType,
+} from '../lib/spanCables';
 import {
   buildClearanceSeedFromVertices,
   type CaptureMode,
@@ -124,6 +138,12 @@ interface MapWorkspaceProps {
   onQuickVoiceCapture?: () => void;
   onOpenClearance?: () => void;
   onLocateGps?: () => Promise<void> | void;
+  onAddSpan?: (span: NetworkSpan) => Promise<void>;
+  lastSpanTemplate?: NetworkSpan | null;
+  repeatLastPoleContinuous?: boolean;
+  onToggleRepeatLastPoleContinuous?: (enabled: boolean) => void;
+  repeatLastSpanContinuous?: boolean;
+  onToggleRepeatLastSpanContinuous?: (enabled: boolean) => void;
 }
 
 export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
@@ -163,6 +183,12 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
   onQuickVoiceCapture,
   onOpenClearance,
   onLocateGps,
+  onAddSpan,
+  lastSpanTemplate = null,
+  repeatLastPoleContinuous = false,
+  onToggleRepeatLastPoleContinuous,
+  repeatLastSpanContinuous = false,
+  onToggleRepeatLastSpanContinuous,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -195,6 +221,15 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
   const [pendingKmlChoice, setPendingKmlChoice] = useState<KmlOverlayData | null>(null);
   const [directTapCapture, setDirectTapCapture] = useState(true);
   const [dragPolesEnabled, setDragPolesEnabled] = useState(false);
+  const [pullNetworkActive, setPullNetworkActive] = useState(false);
+  const [pullAnchorPoint, setPullAnchorPoint] = useState<SurveyPoint | null>(null);
+  const [pullOpenEndMode, setPullOpenEndMode] = useState(false);
+  const [pullSpanStatus, setPullSpanStatus] = useState<PoleStatus>('IMPLANTAR');
+  const [pullSpanNet, setPullSpanNet] = useState<NetworkType>('MT_BT');
+  const [pullSpanCableMt, setPullSpanCableMt] = useState<string>(CEMIG_MT_CABLE_PRESETS[0]);
+  const [pullSpanCableBt, setPullSpanCableBt] = useState<string>(CEMIG_BT_CABLE_PRESETS[0]);
+  const [pullSpanNeutralH, setPullSpanNeutralH] = useState<string>('');
+  const [pullAngleAlert, setPullAngleAlert] = useState<string | null>(null);
   const [refPointId, setRefPointId] = useState<string>('LAST');
   const [lockedRadiusM, setLockedRadiusM] = useState<string>('30');
   const [radiusLockActive, setRadiusLockActive] = useState<boolean>(false);
@@ -240,6 +275,112 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
   textToolActiveRef.current = textToolActive;
   const directTapCaptureRef = useRef(directTapCapture);
   directTapCaptureRef.current = directTapCapture;
+  const pullNetworkActiveRef = useRef(pullNetworkActive);
+  pullNetworkActiveRef.current = pullNetworkActive;
+  const pullAnchorPointRef = useRef(pullAnchorPoint);
+  pullAnchorPointRef.current = pullAnchorPoint;
+  const pullOpenEndModeRef = useRef(pullOpenEndMode);
+  pullOpenEndModeRef.current = pullOpenEndMode;
+  const onAddSpanRef = useRef(onAddSpan);
+  onAddSpanRef.current = onAddSpan;
+  const pointsRef = useRef(points);
+  pointsRef.current = points;
+  const spansRef = useRef(spans);
+  spansRef.current = spans;
+  const pullDraftRef = useRef({
+    status: pullSpanStatus,
+    net: pullSpanNet,
+    mt: pullSpanCableMt,
+    bt: pullSpanCableBt,
+    neutralH: pullSpanNeutralH,
+  });
+  pullDraftRef.current = {
+    status: pullSpanStatus,
+    net: pullSpanNet,
+    mt: pullSpanCableMt,
+    bt: pullSpanCableBt,
+    neutralH: pullSpanNeutralH,
+  };
+
+  const applyLastMapSpanTemplate = () => {
+    if (!lastSpanTemplate) return;
+    const tpl = extractSpanReplicationTemplate(lastSpanTemplate);
+    setPullSpanStatus(tpl.status);
+    setPullSpanNet(tpl.networkType);
+    if (tpl.cableMt) setPullSpanCableMt(tpl.cableMt);
+    if (tpl.cableBt) setPullSpanCableBt(tpl.cableBt);
+    setPullSpanNeutralH(
+      tpl.neutralHeightM !== undefined ? String(tpl.neutralHeightM) : '',
+    );
+  };
+
+  useEffect(() => {
+    if (repeatLastSpanContinuous && lastSpanTemplate) {
+      applyLastMapSpanTemplate();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repeatLastSpanContinuous, lastSpanTemplate?.id]);
+
+  const createPullSpan = async (
+    anchor: SurveyPoint,
+    targetPt: SurveyPoint | null,
+    openEndLatLng?: { lat: number; lng: number },
+  ) => {
+    if (!onAddSpanRef.current) return;
+    const d = pullDraftRef.current;
+    const targetUtm = openEndLatLng
+      ? latLngToUtm(openEndLatLng.lat, openEndLatLng.lng, utmZone)
+      : null;
+    const endPos = targetPt ?? targetUtm;
+    if (!endPos) return;
+    const len = Number(utmDistanceM(anchor, endPos).toFixed(2));
+    if (len < 0.2) return;
+    const parsedNeutral = Number(d.neutralH);
+    const newSpan: NetworkSpan = {
+      id: `span-${Date.now()}-${Math.round(Math.random() * 999)}`,
+      projectId: projectId || anchor.projectId,
+      fromPointId: anchor.id,
+      toPointId: targetPt ? targetPt.id : `open-${Date.now()}`,
+      status: d.status,
+      networkType: d.net,
+      cableMt: d.net === 'BT' || d.net === 'IP' ? 'Sem MT' : d.mt,
+      cableBt: d.net === 'MT' ? 'Sem BT' : d.bt,
+      cableType: buildCombinedCableType(d.net, d.mt, d.bt),
+      lengthM: len,
+      neutralHeightM:
+        d.neutralH.trim() && Number.isFinite(parsedNeutral) && parsedNeutral > 0
+          ? Number(parsedNeutral.toFixed(2))
+          : undefined,
+      isOpenEnded: !targetPt || undefined,
+      endCoord:
+        !targetPt && openEndLatLng && targetUtm
+          ? {
+              lat: Number(openEndLatLng.lat.toFixed(7)),
+              lng: Number(openEndLatLng.lng.toFixed(7)),
+              easting: Number(targetUtm.easting.toFixed(3)),
+              northing: Number(targetUtm.northing.toFixed(3)),
+            }
+          : undefined,
+      createdAt: new Date().toISOString(),
+    };
+    await onAddSpanRef.current(newSpan);
+    const nextSpans = [...spansRef.current, newSpan];
+    const validations = validateAllPoleAngles(pointsRef.current, nextSpans);
+    const checkIds = targetPt ? [anchor.id, targetPt.id] : [anchor.id];
+    const breached = checkIds
+      .map((id) => validations.get(id))
+      .find((v) => v?.exceedsLimit);
+    if (breached) {
+      setPullAngleAlert(`${breached.message} ${breached.recommendation}`);
+    } else {
+      setPullAngleAlert(null);
+    }
+    if (targetPt) {
+      setPullAnchorPoint(targetPt);
+    }
+  };
+  const createPullSpanRef = useRef(createPullSpan);
+  createPullSpanRef.current = createPullSpan;
 
   const demInputRef = useRef<HTMLInputElement | null>(null);
   const mbtilesInputRef = useRef<HTMLInputElement | null>(null);
@@ -514,6 +655,17 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
     const onTap = (ev: L.LeafletMouseEvent) => {
       const z = sampleElevation(dem, ev.latlng.lat, ev.latlng.lng);
       setCursorInfo({ lat: ev.latlng.lat, lng: ev.latlng.lng, elev: z });
+      if (
+        pullNetworkActiveRef.current &&
+        pullAnchorPointRef.current &&
+        pullOpenEndModeRef.current
+      ) {
+        void createPullSpanRef.current(pullAnchorPointRef.current, null, {
+          lat: ev.latlng.lat,
+          lng: ev.latlng.lng,
+        });
+        return;
+      }
       if (textToolActiveRef.current) {
         setPendingTextPopup({
           lat: ev.latlng.lat,
@@ -758,14 +910,13 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
       const paddedBounds = map.getBounds().pad(0.25);
       const ptMap = new Map(points.map((p) => [p.id, p]));
 
-      // Spans
+      // Spans (including Open-Ended Spans)
       for (const sp of spans) {
-        const a = ptMap.get(sp.fromPointId);
-        const b = ptMap.get(sp.toPointId);
-        if (!a || !b) continue;
+        const ep = resolveSpanEndpoints(sp, ptMap);
+        if (!ep) continue;
         if (
-          !paddedBounds.contains([a.lat, a.lng]) &&
-          !paddedBounds.contains([b.lat, b.lng])
+          !paddedBounds.contains([ep.start.lat, ep.start.lng]) &&
+          !paddedBounds.contains([ep.end.lat, ep.end.lng])
         ) {
           continue;
         }
@@ -776,8 +927,8 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
         const effLen = sp.manualLengthM ?? sp.lengthM;
         L.polyline(
           [
-            [a.lat, a.lng],
-            [b.lat, b.lng],
+            [ep.start.lat, ep.start.lng],
+            [ep.end.lat, ep.end.lng],
           ],
           {
             color,
@@ -785,15 +936,26 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
             dashArray:
               sp.installationType === 'SUBTERRANEO'
                 ? '10 6'
-                : sp.status === 'RETIRAR'
+                : sp.status === 'RETIRAR' || sp.isOpenEnded
                   ? '8 6'
                   : undefined,
           },
         )
           .bindTooltip(
-            `${sp.networkType} • ${effLen.toFixed(1)}m${sp.installationType === 'SUBTERRANEO' ? ' SUBT.' : ''} (${sp.status})`,
+            `${sp.networkType} • ${effLen.toFixed(1)}m${sp.isOpenEnded ? ' [Ponta Aberta]' : ''}${sp.installationType === 'SUBTERRANEO' ? ' SUBT.' : ''} (${sp.status})`,
           )
           .addTo(group);
+        if (ep.isOpenEnd) {
+          L.circleMarker([ep.end.lat, ep.end.lng], {
+            radius: 5,
+            color,
+            fillColor: '#ffffff',
+            fillOpacity: 1,
+            weight: 2.5,
+          })
+            .bindTooltip('Ponta Aberta (Fim de trecho)')
+            .addTo(group);
+        }
       }
 
       // Saved GNSS Tracks
@@ -989,7 +1151,18 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
           icon,
           draggable: polesDraggable,
         });
-        marker.on('click', () => onSelectPointRef.current(pt));
+        marker.on('click', () => {
+          if (pullNetworkActiveRef.current) {
+            if (!pullAnchorPointRef.current) {
+              setPullAnchorPoint(pt);
+              setPullAngleAlert(null);
+            } else if (pullAnchorPointRef.current.id !== pt.id) {
+              void createPullSpanRef.current(pullAnchorPointRef.current, pt);
+            }
+            return;
+          }
+          onSelectPointRef.current(pt);
+        });
         marker.on('drag', () => {
           const ll = marker.getLatLng();
           const z = sampleElevation(dem, ll.lat, ll.lng);
@@ -1191,6 +1364,49 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
             <Type className="w-3.5 h-3.5" />
             <span>Texto (T)</span>
           </button>
+
+          {onAddSpan && (
+            <button
+              type="button"
+              onClick={() => {
+                setPullNetworkActive((v) => {
+                  const next = !v;
+                  if (!next) {
+                    setPullAnchorPoint(null);
+                    setPullAngleAlert(null);
+                  }
+                  return next;
+                });
+              }}
+              className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border text-[10px] sm:text-[11px] font-black flex items-center gap-1 transition whitespace-nowrap flex-shrink-0 ${
+                pullNetworkActive
+                  ? 'bg-rose-500 text-white border-rose-300'
+                  : 'bg-slate-950/95 border-slate-700 text-sky-300'
+              }`}
+              title="Puxar Rede: toque em um poste e conecte vãos sequenciais ou em ponta aberta"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span>Puxar Rede</span>
+            </button>
+          )}
+
+          {onToggleRepeatLastPoleContinuous && (
+            <button
+              type="button"
+              onClick={() =>
+                onToggleRepeatLastPoleContinuous(!repeatLastPoleContinuous)
+              }
+              className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border text-[10px] sm:text-[11px] font-black flex items-center gap-1 transition whitespace-nowrap flex-shrink-0 ${
+                repeatLastPoleContinuous
+                  ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                  : 'bg-slate-950/95 border-slate-700 text-slate-300'
+              }`}
+              title="Replicar características do último poste automaticamente ao coletar o próximo"
+            >
+              <Repeat className="w-3.5 h-3.5" />
+              <span>Repetir Poste: {repeatLastPoleContinuous ? 'ON' : 'OFF'}</span>
+            </button>
+          )}
 
           {kmlOverlay && (
             <button
@@ -1458,6 +1674,89 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
           )}
         </div>
       </div>
+
+      {/* Puxar Rede Interactive Floating Strip */}
+      {pullNetworkActive && (
+        <div className="pointer-events-auto absolute top-14 inset-x-2 z-[456] flex flex-col items-center gap-1">
+          <div className="bg-slate-950/95 border border-sky-400/70 text-slate-100 rounded-xl px-2.5 py-1.5 flex flex-wrap items-center gap-1.5 text-[10px] max-w-full">
+            <span className="font-black text-amber-300">
+              {pullAnchorPoint
+                ? `Âncora: ${pullAnchorPoint.code} → Toque no próximo poste${pullOpenEndMode ? ' ou no mapa (Ponta Aberta)' : ''}`
+                : 'Puxar Rede: Toque em qualquer poste para iniciar'}
+            </span>
+            <select
+              value={pullSpanStatus}
+              onChange={(e) => setPullSpanStatus(e.target.value as PoleStatus)}
+              className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-[10px]"
+            >
+              <option value="IMPLANTAR">Implantar</option>
+              <option value="EXISTENTE">Existente</option>
+              <option value="RETIRAR">Retirar</option>
+            </select>
+            <select
+              value={pullSpanNet}
+              onChange={(e) => setPullSpanNet(e.target.value as NetworkType)}
+              className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-[10px]"
+            >
+              <option value="MT_BT">MT+BT</option>
+              <option value="MT">MT</option>
+              <option value="BT">BT</option>
+              <option value="IP">IP</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => setPullOpenEndMode((v) => !v)}
+              className={`px-2 py-0.5 rounded border font-bold ${
+                pullOpenEndMode
+                  ? 'bg-amber-500 text-slate-950 border-amber-300'
+                  : 'border-slate-700 text-slate-300'
+              }`}
+            >
+              Ponta Aberta: {pullOpenEndMode ? 'ON' : 'OFF'}
+            </button>
+            {lastSpanTemplate && (
+              <button
+                type="button"
+                onClick={applyLastMapSpanTemplate}
+                className="px-2 py-0.5 rounded bg-sky-500 text-slate-950 font-black"
+              >
+                Repetir Última Rede
+              </button>
+            )}
+            {onToggleRepeatLastSpanContinuous && (
+              <button
+                type="button"
+                onClick={() =>
+                  onToggleRepeatLastSpanContinuous(!repeatLastSpanContinuous)
+                }
+                className={`px-2 py-0.5 rounded border font-bold ${
+                  repeatLastSpanContinuous
+                    ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                    : 'border-slate-700 text-slate-300'
+                }`}
+              >
+                Auto-Rede: {repeatLastSpanContinuous ? 'ON' : 'OFF'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setPullNetworkActive(false);
+                setPullAnchorPoint(null);
+                setPullAngleAlert(null);
+              }}
+              className="px-2 py-0.5 rounded bg-rose-600 text-white font-bold"
+            >
+              Encerrar
+            </button>
+          </div>
+          {pullAngleAlert && (
+            <div className="bg-amber-500/95 text-slate-950 px-3 py-1 rounded-lg text-[10px] font-black shadow">
+              ⚠ {pullAngleAlert}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Text Tool Hint */}
       {textToolActive && (
