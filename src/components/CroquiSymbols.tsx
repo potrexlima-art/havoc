@@ -386,17 +386,19 @@ export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({
     case 'DT_EXISTENTE':
       // DT Existente (Duplo T): Retângulo alinhado ao eixo da rua/vão via rotationDeg
       return (
-        <g transform={rotTransform}>
-          <rect
-            x={-4.5}
-            y={-9}
-            width={9}
-            height={18}
-            fill="none"
-            stroke={CAD_COLORS.BLUE}
-            strokeWidth={2}
-          />
-          <rect x={0} y={-9} width={4.5} height={18} fill={CAD_COLORS.BLUE} fillOpacity={0.28} />
+        <g transform={transform}>
+          <g transform={rotationDeg !== 0 ? `rotate(${rotationDeg})` : undefined}>
+            <rect
+              x={-4.5}
+              y={-9}
+              width={9}
+              height={18}
+              fill="none"
+              stroke={CAD_COLORS.BLUE}
+              strokeWidth={2}
+            />
+            <rect x={0} y={-9} width={4.5} height={18} fill={CAD_COLORS.BLUE} fillOpacity={0.28} />
+          </g>
           {renderConcretingRing()}
           {renderPetals()}
         </g>
@@ -1376,14 +1378,20 @@ export const GroupedRemoTrafoAssembly: React.FC<{
                       {trafoTag}
                     </text>
                     {isRetirar && (
-                      <line
-                        x1={-Math.max(14, trafoTag.length * 2.4)}
-                        y1={0}
-                        x2={Math.max(14, trafoTag.length * 2.4)}
-                        y2={0}
-                        stroke={CAD_COLORS.GREEN}
-                        strokeWidth={1.2}
-                      />
+                      <g stroke={CAD_COLORS.GREEN} strokeWidth={1.2} strokeLinecap="round">
+                        <line
+                          x1={-Math.max(14, trafoTag.length * 2.4)}
+                          y1={-3.8}
+                          x2={Math.max(14, trafoTag.length * 2.4)}
+                          y2={3.8}
+                        />
+                        <line
+                          x1={Math.max(14, trafoTag.length * 2.4)}
+                          y1={-3.8}
+                          x2={-Math.max(14, trafoTag.length * 2.4)}
+                          y2={3.8}
+                        />
+                      </g>
                     )}
                   </g>
                 )}
@@ -1413,14 +1421,20 @@ export const GroupedRemoTrafoAssembly: React.FC<{
                       {switchTag}
                     </text>
                     {isRetirar && (
-                      <line
-                        x1={-Math.max(16, switchTag.length * 2.3)}
-                        y1={0}
-                        x2={Math.max(16, switchTag.length * 2.3)}
-                        y2={0}
-                        stroke={CAD_COLORS.GREEN}
-                        strokeWidth={1.15}
-                      />
+                      <g stroke={CAD_COLORS.GREEN} strokeWidth={1.15} strokeLinecap="round">
+                        <line
+                          x1={-Math.max(16, switchTag.length * 2.3)}
+                          y1={-3.4}
+                          x2={Math.max(16, switchTag.length * 2.3)}
+                          y2={3.4}
+                        />
+                        <line
+                          x1={Math.max(16, switchTag.length * 2.3)}
+                          y1={-3.4}
+                          x2={-Math.max(16, switchTag.length * 2.3)}
+                          y2={3.4}
+                        />
+                      </g>
                     )}
                   </g>
                 )}

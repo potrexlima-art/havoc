@@ -1043,6 +1043,13 @@ export function drawPoleSymbolPdf(
           true,
         );
         doc.line(cx + Math.cos(aRad) * curEdgeR, cy + Math.sin(aRad) * curEdgeR, (n1.x + n2.x) / 2, (n1.y + n2.y) / 2);
+        if (status === 'RETIRAR') {
+          doc.setDrawColor(34, 197, 94);
+          doc.setLineWidth(0.28);
+          doc.line(n1.x, n1.y, f2.x, f2.y);
+          doc.line(f1.x, f1.y, n2.x, n2.y);
+          doc.setDrawColor(...statusRgb);
+        }
       }
     }
   };
@@ -1315,7 +1322,6 @@ export function drawPoleSymbolPdf(
     doc.circle(cx, cy, rOut, 'S');
     doc.setFillColor(...boxFill);
     doc.circle(cx, cy, rIn, 'FD');
-    drawHalfFilledCirclePdf(rIn, statusRgb);
   } else if (status === 'RETIRAR') {
     doc.setFillColor(...boxFill);
     doc.setDrawColor(...statusRgb);
