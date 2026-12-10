@@ -23,6 +23,7 @@ import {
   type CrossarmCondition,
   type CurbAlignment,
   type ElevationSource,
+  type EquipmentSide,
   type FenceAiAnalysis,
   type FenceRecord,
   type FenceType,
@@ -39,8 +40,9 @@ import {
   type PolePhysicalCondition,
   type PoleStatus,
   type PoleType,
+  type PrBtSide,
   type Project,
-  type ServiceDropSpec,
+  type ServiceDropRecord,
   type SpecialEquipmentType,
   type StructureConfig,
   type SurveyPoint,
@@ -52,12 +54,12 @@ import {
 import {
   INSPECTION_QUICK_TAGS,
   IP_SUPPORT_OPTIONS,
-  SERVICE_DROP_PRESETS,
-  formatServiceDropTag,
+  resolvePoleServiceDropItems,
   searchCemigStructures,
 } from '../lib/cemigNormsCatalog';
 import {
   formatCleanLuminaireBalloon,
+  formatCroquiLuminaireTag,
   resolveLuminaireArmCode,
   resolvePointGuyingAnchors,
 } from '../lib/remoCemigFormatting';
@@ -125,6 +127,8 @@ interface PointCaptureModalProps {
   geminiApiKey?: string;
   tabletRamSaverMode?: boolean;
   sunlightMode: boolean;
+  linkedServiceDrops?: ServiceDropRecord[];
+  onManageRamais?: (pointId: string) => void;
   onClose: () => void;
   onBeforeNativeCamera?: (pointId: string, lat: number, lng: number) => Promise<void>;
   onImmediatePhotoCaptured?: (
@@ -180,6 +184,8 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   geminiApiKey,
   tabletRamSaverMode = false,
   sunlightMode,
+  linkedServiceDrops = [],
+  onManageRamais,
   onClose,
   onBeforeNativeCamera,
   onImmediatePhotoCaptured,
@@ -228,12 +234,25 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   const [poleType, setPoleType] = useState<PoleType>(
     existingPoint?.poleType ?? initialVoiceDraft?.poleType ?? 'CIRCULAR',
   );
-  const [poleHeightM, setPoleHeightM] = useState<number>(
-    existingPoint?.poleHeightM ?? initialVoiceDraft?.poleHeightM ?? 11,
-  );
+  const [poleHeightM, setPoleHeightM] = useState<number | ''>(() => {
+    const initType =
+      existingPoint?.poleType ?? initialVoiceDraft?.poleType ?? 'CIRCULAR';
+    if (initType === 'NAO_DEFINIDO' || initType === 'PONTO_TOPOGRAFICO') {
+      return existingPoint?.poleHeightM ?? '';
+    }
+    if (existingPoint) {
+      return typeof existingPoint.poleHeightM === 'number' &&
+        existingPoint.poleHeightM > 0
+        ? existingPoint.poleHeightM
+        : '';
+    }
+    return initialVoiceDraft?.poleHeightM ?? 11;
+  });
   const [poleLoadDaN, setPoleLoadDaN] = useState<number | ''>(() => {
     const initType = existingPoint?.poleType ?? initialVoiceDraft?.poleType ?? 'CIRCULAR';
     if (
+      initType === 'NAO_DEFINIDO' ||
+      initType === 'PONTO_TOPOGRAFICO' ||
       initType === 'ACO' ||
       initType === 'ORNAMENTAL' ||
       initType === 'PADRAO_ENTRADA' ||
@@ -276,6 +295,9 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   const [luminaireModel, setLuminaireModel] = useState(
     existingPoint?.luminaireModel ?? 'LED Viária',
   );
+  const [luminaireStatus, setLuminaireStatus] = useState<PoleStatus>(
+    existingPoint?.luminaireStatus ?? initialVoiceDraft?.status ?? 'IMPLANTAR',
+  );
   const [luminairePowerW, setLuminairePowerW] = useState<number>(
     existingPoint?.luminairePowerW ??
       initialVoiceDraft?.luminairePowerW ??
@@ -304,17 +326,23 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     useState<CounterPoleTieType>(
       existingPoint?.counterPoleTieType ?? 'CRUZETA_A_POSTE',
     );
-  const [hasServiceDrop, setHasServiceDrop] = useState<boolean>(
-    Boolean(existingPoint?.serviceDrop),
+  const [ladoPrBt, setLadoPrBt] = useState<PrBtSide | undefined>(
+    existingPoint?.ladoPrBt,
   );
-  const [serviceDropNorm, setServiceDropNorm] = useState<'ND-5.1' | 'ND-5.2'>(
-    existingPoint?.serviceDrop?.norm ?? 'ND-5.1',
+  const [ladoChaveFusivel, setLadoChaveFusivel] = useState<EquipmentSide | undefined>(
+    existingPoint?.ladoChaveFusivel,
   );
-  const [serviceDropPhaseType, setServiceDropPhaseType] = useState<
-    ServiceDropSpec['phaseType']
-  >(existingPoint?.serviceDrop?.phaseType ?? 'MONOFASICO');
-  const [serviceDropMetersCount, setServiceDropMetersCount] = useState<number>(
-    existingPoint?.serviceDrop?.metersCount ?? 2,
+  const [ladoChaveFaca, setLadoChaveFaca] = useState<EquipmentSide | undefined>(
+    existingPoint?.ladoChaveFaca,
+  );
+  const [poleRotationDeg, setPoleRotationDeg] = useState<number>(
+    existingPoint?.rotationDeg ?? existingPoint?.blockRotationDeg ?? 0,
+  );
+  const [displacementTargetPointId, setDisplacementTargetPointId] = useState<string>(
+    existingPoint?.displacementTargetPointId ?? '',
+  );
+  const [displacementReason, setDisplacementReason] = useState<string>(
+    existingPoint?.displacementReason ?? '',
   );
   const [transformerNumber, setTransformerNumber] = useState(
     existingPoint?.transformerNumber ?? '',
@@ -709,19 +737,19 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
           ? 'Braço Médio (M)'
           : 'Braço Curto (C)';
 
-    const resolvedServiceDrop: ServiceDropSpec | undefined = hasServiceDrop
-      ? {
-          norm: serviceDropNorm,
-          phaseType: serviceDropPhaseType,
-          metersCount:
-            serviceDropNorm === 'ND-5.2' ? Math.max(2, serviceDropMetersCount) : undefined,
-          label: formatServiceDropTag({
-            norm: serviceDropNorm,
-            phaseType: serviceDropPhaseType,
-            metersCount: serviceDropMetersCount,
-          }),
-        }
-      : undefined;
+    const resolvedServiceDrop = existingPoint?.serviceDrop;
+    const dispTargetPt =
+      status === 'DESLOCAR' && displacementTargetPointId
+        ? allPoints.find((p) => p.id === displacementTargetPointId)
+        : undefined;
+    const dispDistM = dispTargetPt
+      ? Number(
+          Math.hypot(
+            dispTargetPt.easting - Number(coordEasting),
+            dispTargetPt.northing - Number(coordNorthing),
+          ).toFixed(1),
+        )
+      : existingPoint?.displacementDistanceM;
 
     return {
       id: pointId,
@@ -741,8 +769,13 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       azimuthDeg: existingPoint?.azimuthDeg ?? telemetry.headingDeg,
       status,
       poleType,
-      poleHeightM,
+      poleHeightM:
+        poleHeightM === '' || Number(poleHeightM) <= 0
+          ? undefined
+          : Number(poleHeightM),
       poleLoadDaN:
+        poleType === 'NAO_DEFINIDO' ||
+        poleType === 'PONTO_TOPOGRAFICO' ||
         poleType === 'ACO' ||
         poleType === 'ORNAMENTAL' ||
         poleType === 'PADRAO_ENTRADA' ||
@@ -786,24 +819,42 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       transformerOwnership: transformerKva ? transformerOwnership : undefined,
       transformerPhase: transformerKva ? transformerPhase : undefined,
       transformerCategory: transformerKva ? transformerCategory : undefined,
-      blockRotationDeg: existingPoint?.blockRotationDeg,
+      blockRotationDeg: poleRotationDeg,
+      rotationDeg: poleRotationDeg,
       blockScale: existingPoint?.blockScale,
       specialEquipment:
         specialEquipment.length > 0 ? specialEquipment : undefined,
       hasSurgeArrester,
       hasSurgeArresterBt,
+      ladoPrBt: hasSurgeArresterBt ? ladoPrBt : undefined,
+      ladoChaveFusivel:
+        switchType === 'CHAVE_FUSIVEL' || switchType === 'CHAVE_CAMARA_EXTINCAO'
+          ? ladoChaveFusivel
+          : undefined,
+      ladoChaveFaca: switchType === 'CHAVE_FACA' ? ladoChaveFaca : undefined,
       hasBtSectioning,
       btSectioningSpanId:
         hasBtSectioning && btSectioningSpanId ? btSectioningSpanId : undefined,
       btSectioningLabel: hasBtSectioning ? btSectioningLabel : undefined,
       hasDeadEndArrows,
+      displacementTargetPointId:
+        status === 'DESLOCAR' && displacementTargetPointId
+          ? displacementTargetPointId
+          : undefined,
+      displacementTargetCode:
+        status === 'DESLOCAR' ? dispTargetPt?.code : undefined,
+      displacementDistanceM: status === 'DESLOCAR' ? dispDistM : undefined,
+      displacementReason:
+        status === 'DESLOCAR' && displacementReason.trim()
+          ? displacementReason.trim()
+          : undefined,
       switchType: switchType || undefined,
       luminaireType: luminaireType.trim() || undefined,
       luminaireCode: luminaireCode.trim() || undefined,
       luminairePhase: luminairePhase || undefined,
       luminaireModel: luminaireType.trim() ? luminaireModel : undefined,
       luminairePowerW: luminaireType.trim() ? luminairePowerW : undefined,
-      luminaireStatus: luminaireType.trim() ? status : undefined,
+      luminaireStatus: luminaireType.trim() ? luminaireStatus : undefined,
       luminaireArm: luminaireType.trim()
         ? luminaireArm.trim() || armLabelByCode
         : undefined,
@@ -989,7 +1040,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     const meta = buildWatermarkMeta(photos.length, photos.length + 1);
     const { dataUrl, thumbnailDataUrl } = generateSimulatedPolePhoto(
       meta,
-      `${code} • ${poleType} ${poleHeightM}m${poleLoadDaN ? `/${poleLoadDaN}daN` : ''} • ${structureMt || 'BT'}`,
+      `${code} • ${poleType}${poleHeightM ? ` ${poleHeightM}m` : ''}${poleLoadDaN ? `/${poleLoadDaN}daN` : ''} • ${structureMt || 'BT'}`,
     );
     const newPhoto: FieldPhoto = {
       id: `ph-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -1322,6 +1373,97 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 className={`mt-2 w-full rounded-lg border border-emerald-500/40 px-2.5 py-1.5 text-xs ${inputBg}`}
               />
             )}
+            {status === 'DESLOCAR' && (() => {
+              const curE = Number(coordEasting) || 0;
+              const curN = Number(coordNorthing) || 0;
+              const targetPt = allPoints.find((p) => p.id === displacementTargetPointId);
+              const distPreview = targetPt
+                ? Math.hypot(
+                    targetPt.easting - curE,
+                    targetPt.northing - curN,
+                  )
+                : null;
+              return (
+                <div className="mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-2.5 space-y-2 text-xs">
+                  <div className="text-[10px] font-black uppercase text-amber-300">
+                    Deslocamento de Poste (Seta Giratória + Destino Vinculado)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[10px] font-bold opacity-80">
+                        Ponto / Poste de Destino
+                      </label>
+                      <select
+                        value={displacementTargetPointId}
+                        onChange={(e) => {
+                          const tid = e.target.value;
+                          setDisplacementTargetPointId(tid);
+                          const tp = allPoints.find((p) => p.id === tid);
+                          if (tp) {
+                            const deg = Math.round(
+                              (Math.atan2(-(tp.northing - curN), tp.easting - curE) *
+                                180) /
+                                Math.PI,
+                            );
+                            setPoleRotationDeg(((deg % 360) + 360) % 360);
+                          }
+                        }}
+                        className={`mt-1 w-full rounded-lg border px-2 py-1.5 text-xs ${inputBg}`}
+                      >
+                        <option value="">Selecionar poste de destino...</option>
+                        {allPoints
+                          .filter((p) => p.id !== existingPoint?.id)
+                          .map((p) => {
+                            const d = Math.hypot(
+                              p.easting - curE,
+                              p.northing - curN,
+                            );
+                            return (
+                              <option key={p.id} value={p.id}>
+                                {p.code} ({p.status}) — {d.toFixed(1)}m
+                              </option>
+                            );
+                          })}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold opacity-80">
+                        Direção / Motivo do Deslocamento
+                      </label>
+                      <input
+                        type="text"
+                        value={displacementReason}
+                        onChange={(e) => setDisplacementReason(e.target.value)}
+                        placeholder="Ex.: Alinhamento meio-fio / garagem"
+                        className={`mt-1 w-full rounded-lg border px-2 py-1.5 text-xs ${inputBg}`}
+                      />
+                    </div>
+                  </div>
+                  {targetPt && distPreview !== null && (
+                    <div className="text-[11px] font-black text-amber-300">
+                      DESLOCAR → {targetPt.code} ({distPreview.toFixed(1).replace('.', ',')}m)
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-[10px] font-bold opacity-80 mr-1">
+                      Seta: {poleRotationDeg}°
+                    </span>
+                    {([-45, -15, 15, 45, 90] as const).map((delta) => (
+                      <button
+                        key={delta}
+                        type="button"
+                        onClick={() =>
+                          setPoleRotationDeg((d) => (((d + delta) % 360) + 360) % 360)
+                        }
+                        className="px-2 py-1 rounded border border-slate-700 bg-slate-950 font-mono text-[10px] hover:border-amber-400"
+                      >
+                        {delta > 0 ? `+${delta}°` : `${delta}°`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           {/* ID, Elevation & Pole Type */}
@@ -1386,18 +1528,27 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                     const nextType = e.target.value as PoleType;
                     setPoleType(nextType);
                     if (
+                      nextType === 'NAO_DEFINIDO' ||
+                      nextType === 'PONTO_TOPOGRAFICO'
+                    ) {
+                      setPoleHeightM('');
+                      setPoleLoadDaN('');
+                    } else if (
                       nextType === 'ACO' ||
                       nextType === 'ORNAMENTAL' ||
                       nextType === 'PADRAO_ENTRADA' ||
                       nextType === 'CAIXA_PASSAGEM'
                     ) {
+                      if (poleHeightM === '') setPoleHeightM(11);
                       setPoleLoadDaN('');
-                    } else if (poleLoadDaN === '') {
-                      setPoleLoadDaN(300);
+                    } else {
+                      if (poleHeightM === '') setPoleHeightM(11);
+                      if (poleLoadDaN === '') setPoleLoadDaN(300);
                     }
                   }}
                   className={`mt-1 w-full rounded-lg border px-2 py-2 text-xs ${inputBg}`}
                 >
+                  <option value="NAO_DEFINIDO">Não definido (A definir em projeto)</option>
                   <option value="CIRCULAR">Circular</option>
                   <option value="DUPLO_T">Duplo T (DT)</option>
                   <option value="ACO">Aço IP (4–12m)</option>
@@ -1410,21 +1561,32 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                   <option value="PONTO_TOPOGRAFICO">Topográfico</option>
                 </select>
               </div>
-              <div>
-                <label className="text-[11px] font-semibold opacity-75">Altura (4–15m)</label>
-                <select
-                  value={poleHeightM}
-                  onChange={(e) => setPoleHeightM(Number(e.target.value))}
-                  className={`mt-1 w-full rounded-lg border px-2 py-2 text-xs font-mono ${inputBg}`}
-                >
-                  {[4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((h) => (
-                    <option key={h} value={h}>
-                      {h} m
-                    </option>
-                  ))}
-                </select>
-              </div>
-              {poleType !== 'ACO' &&
+              {poleType !== 'PONTO_TOPOGRAFICO' && (
+                <div>
+                  <label className="text-[11px] font-semibold opacity-75">
+                    Altura (opcional)
+                  </label>
+                  <select
+                    value={poleHeightM === '' ? '' : String(poleHeightM)}
+                    onChange={(e) =>
+                      setPoleHeightM(
+                        e.target.value === '' ? '' : Number(e.target.value),
+                      )
+                    }
+                    className={`mt-1 w-full rounded-lg border px-2 py-2 text-xs font-mono ${inputBg}`}
+                  >
+                    <option value="">Não definida (opcional)</option>
+                    {[4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((h) => (
+                      <option key={h} value={h}>
+                        {h} m
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              {poleType !== 'NAO_DEFINIDO' &&
+                poleType !== 'PONTO_TOPOGRAFICO' &&
+                poleType !== 'ACO' &&
                 poleType !== 'ORNAMENTAL' &&
                 poleType !== 'PADRAO_ENTRADA' &&
                 poleType !== 'CAIXA_PASSAGEM' && (
@@ -1550,7 +1712,9 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 </div>
               </div>
             )}
-            {poleType !== 'ACO' &&
+            {poleType !== 'NAO_DEFINIDO' &&
+              poleType !== 'PONTO_TOPOGRAFICO' &&
+              poleType !== 'ACO' &&
               poleType !== 'ORNAMENTAL' &&
               poleType !== 'PADRAO_ENTRADA' &&
               poleType !== 'CAIXA_PASSAGEM' && (
@@ -1776,18 +1940,34 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                     <option value="L">Longo (L)</option>
                   </select>
                 </div>
+                <div className="flex items-center justify-between gap-2 mt-1.5">
+                  <label className="text-[10px] opacity-75 shrink-0">Situação IP:</label>
+                  <select
+                    value={luminaireStatus}
+                    onChange={(e) => setLuminaireStatus(e.target.value as PoleStatus)}
+                    className={`flex-1 rounded-lg border px-2 py-1 text-[11px] font-bold ${inputBg}`}
+                    title="Situação da Luminária IP"
+                  >
+                    <option value="IMPLANTAR">Nova / Implantar (IP NOVA em vermelho no Croqui/PDF)</option>
+                    <option value="EXISTENTE">Existente (IP EX em azul discreto no Croqui/PDF + Relatório)</option>
+                    <option value="RETIRAR">Retirar (IP RET no Croqui/PDF)</option>
+                    <option value="DESLOCAR">Deslocar (IP DESL no Croqui/PDF)</option>
+                  </select>
+                </div>
                 <div className="flex items-center justify-between mt-1 px-2 py-1 rounded bg-slate-900/50 border border-slate-700/50 text-[10px]">
-                  <span className="opacity-75">Balão no Croqui/DXF/PDF:</span>
+                  <span className="opacity-75">Rótulo no Croqui/PDF:</span>
                   <span className="font-mono font-black text-amber-300">
-                    {luminaireType.trim()
-                      ? formatCleanLuminaireBalloon({
+                    {!luminaireType.trim()
+                      ? 'Sem IP'
+                      : formatCroquiLuminaireTag({
+                          status,
+                          luminaireStatus,
                           luminaireCode,
                           luminairePowerW,
                           luminaireType,
                           luminaireArm,
                           luminaireArmSize,
-                        }) || '—'
-                      : 'Sem IP'}
+                        })?.text ?? '—'}
                   </span>
                 </div>
                 <div className="grid grid-cols-2 gap-1.5 mt-1">
@@ -1905,7 +2085,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
             onChange={setBuildingClearance}
             inputBg={inputBg}
             poleCode={code || existingPoint?.code || 'PT'}
-            poleHeightM={poleHeightM}
+            poleHeightM={typeof poleHeightM === 'number' ? poleHeightM : undefined}
           />
 
           {/* BLOCO 3 — PATOLOGIAS, CONDIÇÃO ESTRUTURAL E ALINHAMENTO VIÁRIO */}
@@ -2334,6 +2514,21 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 />
                 Para-raios BT
               </label>
+              {hasSurgeArresterBt && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLadoPrBt((prev) => {
+                      const current = prev ?? (grounding ? 'ESQUERDA' : 'DIREITA');
+                      return current === 'ESQUERDA' ? 'DIREITA' : 'ESQUERDA';
+                    })
+                  }
+                  className="px-2 py-1 rounded-lg border border-amber-500/50 bg-amber-500/15 text-amber-300 text-[10px] font-black"
+                  title="Inverter lado do PR-BT em relação ao poste"
+                >
+                  Inverter Lado PR-BT ↔ ({ladoPrBt ?? (grounding ? 'ESQ' : 'DIR')})
+                </button>
+              )}
               <label className="flex items-center gap-1.5 font-semibold cursor-pointer">
                 <input
                   type="checkbox"
@@ -2600,60 +2795,54 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                   )}
                 </div>
 
-                {/* Ramal de Ligação / Padrão de Entrada (ND-5.1 / ND-5.2) */}
-                <div className="rounded-lg border border-slate-700/70 p-2 space-y-1.5 bg-slate-900/40">
-                  <label className="flex items-center gap-1.5 text-[11px] font-bold cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={hasServiceDrop}
-                      onChange={(e) => setHasServiceDrop(e.target.checked)}
-                      className="w-3.5 h-3.5 accent-sky-500"
-                    />
-                    Ramal de Ligação / Padrão (ND-5.1 / ND-5.2)
-                  </label>
-                  {hasServiceDrop && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <select
-                        value={`${serviceDropNorm}|${serviceDropPhaseType}`}
-                        onChange={(e) => {
-                          const [nrm, phs] = e.target.value.split('|') as [
-                            'ND-5.1' | 'ND-5.2',
-                            ServiceDropSpec['phaseType'],
-                          ];
-                          setServiceDropNorm(nrm);
-                          setServiceDropPhaseType(phs);
-                        }}
-                        className={`flex-1 min-w-0 rounded border px-2 py-1 text-[10px] ${inputBg}`}
-                      >
-                        {SERVICE_DROP_PRESETS.map((pr) => (
-                          <option
-                            key={`${pr.norm}|${pr.phaseType}`}
-                            value={`${pr.norm}|${pr.phaseType}`}
-                          >
-                            {pr.label}
-                          </option>
-                        ))}
-                      </select>
-                      {serviceDropNorm === 'ND-5.2' && (
-                        <label className="flex items-center gap-1 text-[10px]">
-                          <span>Med.:</span>
-                          <input
-                            type="number"
-                            min={2}
-                            max={48}
-                            value={serviceDropMetersCount}
-                            onChange={(e) =>
-                              setServiceDropMetersCount(
-                                Math.max(2, Number(e.target.value) || 2),
-                              )
-                            }
-                            className={`w-12 rounded border px-1 py-0.5 font-mono text-[10px] ${inputBg}`}
-                          />
-                        </label>
+                {/* Resumo + Atalho para Gerenciamento Unificado em Campo -> Ramais */}
+                {(() => {
+                  const legacyItems = resolvePoleServiceDropItems(
+                    existingPoint?.serviceDrop,
+                  );
+                  const aFavorCount =
+                    legacyItems.filter((it) => it.lado === 'MESMO_LADO_ATRAS')
+                      .length +
+                    (linkedServiceDrops ?? []).filter(
+                      (sd) =>
+                        sd.ladoRamal !== 'LADO_OPOSTO_TRAVESSIA',
+                    ).length;
+                  const contraCount =
+                    legacyItems.filter(
+                      (it) => it.lado === 'LADO_OPOSTO_TRAVESSIA',
+                    ).length +
+                    (linkedServiceDrops ?? []).filter(
+                      (sd) =>
+                        sd.ladoRamal === 'LADO_OPOSTO_TRAVESSIA' ||
+                        sd.ladoRamal === 'AMBOS_OS_LADOS',
+                    ).length;
+                  const totalRamaisCount =
+                    legacyItems.length + (linkedServiceDrops ?? []).length;
+                  const hasCx = Boolean(existingPoint?.serviceDrop?.hasCaixaRamal);
+                  return (
+                    <div className="sm:col-span-2 rounded-lg border border-sky-500/35 p-2.5 bg-slate-900/40 flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-0.5 text-[10px]">
+                        <div className="font-black text-sky-300">
+                          Ramais &amp; Caixa de Ramal (Campo → Ramais)
+                        </div>
+                        <div className="opacity-85">
+                          {existingPoint
+                            ? `Ramais vinculados: ${totalRamaisCount} (A Favor: ${aFavorCount} • Contra: ${contraCount}) • Caixa de Ramal: ${hasCx ? `Sim (${existingPoint.serviceDrop?.caixaRamalQtd ?? 1})` : 'Não'}`
+                            : 'Salve o poste primeiro para lançar ramais e caixa de ramal na aba Campo → Ramais.'}
+                        </div>
+                      </div>
+                      {existingPoint && onManageRamais && (
+                        <button
+                          type="button"
+                          onClick={() => onManageRamais(existingPoint.id)}
+                          className="px-3 py-1.5 rounded-lg bg-sky-500 text-slate-950 font-black text-[10px]"
+                        >
+                          Gerenciar Ramais ➔
+                        </button>
                       )}
                     </div>
-                  )}
-                </div>
+                  );
+                })()}
               </div>
 
               <div>
@@ -2699,6 +2888,56 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                     );
                   })}
                 </div>
+                {switchType && (() => {
+                  const isKnife = switchType === 'CHAVE_FACA';
+                  const curSide = isKnife ? ladoChaveFaca : ladoChaveFusivel;
+                  const setSide = isKnife ? setLadoChaveFaca : setLadoChaveFusivel;
+                  const invertSide = () => {
+                    if (curSide === 'ESQUERDA') setSide('DIREITA');
+                    else if (curSide === 'DIREITA') setSide('ESQUERDA');
+                    else if (curSide === 'FRENTE') setSide('ATRAS');
+                    else setSide('ESQUERDA');
+                  };
+                  return (
+                    <div className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-black uppercase text-amber-300">
+                          Lado da {isKnife ? 'Chave Faca' : 'Chave Fusível / Câmara'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={invertSide}
+                          className="px-2 py-0.5 rounded border border-amber-400/50 text-amber-300 text-[10px] font-bold"
+                        >
+                          Inverter Lado ↔
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {(
+                          [
+                            ['ESQUERDA', 'Esquerda'],
+                            ['DIREITA', 'Direita'],
+                            ['FRENTE', 'Frente'],
+                            ['ATRAS', 'Atrás'],
+                          ] as const
+                        ).map(([sideVal, sideLbl]) => (
+                          <button
+                            key={sideVal}
+                            type="button"
+                            onClick={() => setSide(sideVal)}
+                            className={`px-1.5 py-1 rounded border text-[10px] font-bold ${
+                              curSide === sideVal
+                                ? 'bg-amber-500 text-slate-950 border-amber-300'
+                                : 'border-slate-700 opacity-80'
+                            }`}
+                          >
+                            {sideLbl}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
 

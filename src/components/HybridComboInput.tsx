@@ -20,8 +20,9 @@ interface HybridComboInputProps {
 }
 
 /**
- * Tablet-safe controlled input + clickable suggestion list replacing native <select>
- * so Chromium WebView keyboards never freeze or trap focus.
+ * Tablet-safe controlled input + clickable suggestion list replacing native <select>.
+ * Separa `searchQuery` do valor selecionado (`value`), zerando o filtro ao abrir
+ * o dropdown para exibir imediatamente TODAS as opções padrão CEMIG.
  */
 export const HybridComboInput: React.FC<HybridComboInputProps> = ({
   value,
@@ -31,10 +32,11 @@ export const HybridComboInput: React.FC<HybridComboInputProps> = ({
   label,
   className = '',
   inputClassName = '',
-  maxSuggestions = 25,
+  maxSuggestions = 30,
   allowCustom = true,
 }) => {
   const [open, setOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
 
   const normalized = useMemo<HybridComboOption[]>(
     () =>
@@ -45,7 +47,7 @@ export const HybridComboInput: React.FC<HybridComboInputProps> = ({
   );
 
   const filtered = useMemo(() => {
-    const q = value.trim().toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
     if (!q) return normalized.slice(0, maxSuggestions);
     const exact = normalized.filter(
       (o) =>
@@ -54,12 +56,17 @@ export const HybridComboInput: React.FC<HybridComboInputProps> = ({
         (o.description && o.description.toLowerCase().includes(q)),
     );
     return (exact.length > 0 ? exact : normalized).slice(0, maxSuggestions);
-  }, [normalized, value, maxSuggestions]);
+  }, [normalized, searchQuery, maxSuggestions]);
+
+  const openFullList = () => {
+    setSearchQuery('');
+    setOpen(true);
+  };
 
   return (
     <div className={`relative ${className}`}>
       {label && (
-        <div className="text-[10px] font-bold uppercase text-slate-400 mb-1">
+        <div className="text-[10px] font-bold uppercase text-slate-300 mb-1 block">
           {label}
         </div>
       )}
@@ -69,13 +76,18 @@ export const HybridComboInput: React.FC<HybridComboInputProps> = ({
           type="text"
           value={value}
           placeholder={placeholder}
-          onFocus={() => setOpen(true)}
-          onClick={() => setOpen(true)}
+          onFocus={openFullList}
+          onClick={openFullList}
           onBlur={() => {
-            setTimeout(() => setOpen(false), 180);
+            setTimeout(() => {
+              setOpen(false);
+              setSearchQuery('');
+            }, 180);
           }}
           onChange={(e) => {
-            onChange(e.target.value);
+            const nextVal = e.target.value;
+            onChange(nextVal);
+            setSearchQuery(nextVal);
             if (!open) setOpen(true);
           }}
           className={`w-full pl-8 ${value.trim() ? 'pr-20' : 'pr-8'} py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-100 focus:border-amber-400 focus:outline-none ${inputClassName}`}
@@ -87,10 +99,11 @@ export const HybridComboInput: React.FC<HybridComboInputProps> = ({
             onMouseDown={(e) => {
               e.preventDefault();
               onChange('');
+              setSearchQuery('');
               setOpen(true);
             }}
             className="absolute right-8 px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-bold text-slate-300 hover:text-amber-300"
-            title="Limpar campo"
+            title="Limpar campo e mostrar todas as opções"
           >
             Limpar
           </button>
@@ -100,17 +113,21 @@ export const HybridComboInput: React.FC<HybridComboInputProps> = ({
           tabIndex={-1}
           onMouseDown={(e) => {
             e.preventDefault();
-            setOpen((v) => !v);
+            setOpen((prev) => {
+              const next = !prev;
+              if (next) setSearchQuery('');
+              return next;
+            });
           }}
           className="absolute right-1.5 p-1 text-slate-400 hover:text-amber-300"
-          title="Mostrar sugestões"
+          title="Mostrar todas as sugestões"
         >
-          <ChevronDown className="w-4 h-4" />
+          <ChevronDown className={`w-4 h-4 transition-transform ${open ? 'rotate-180' : ''}`} />
         </button>
       </div>
 
       {open && filtered.length > 0 && (
-        <div className="absolute left-0 right-0 mt-1 max-h-48 overflow-y-auto havoc-scroll rounded-xl bg-slate-950 border border-amber-500/50 z-[100001] divide-y divide-slate-800/80">
+        <div className="absolute left-0 right-0 mt-1 max-h-[220px] overflow-y-auto havoc-scroll rounded-xl bg-slate-950 border border-amber-500/60 shadow-2xl z-50 divide-y divide-slate-800/80">
           {filtered.map((opt) => (
             <button
               key={opt.value}
@@ -118,6 +135,7 @@ export const HybridComboInput: React.FC<HybridComboInputProps> = ({
               onMouseDown={(e) => {
                 e.preventDefault();
                 onChange(opt.value);
+                setSearchQuery('');
                 setOpen(false);
               }}
               className={`w-full px-3 py-2 text-left text-xs hover:bg-amber-500/15 flex flex-col ${
@@ -144,6 +162,7 @@ export const HybridComboInput: React.FC<HybridComboInputProps> = ({
                 onMouseDown={(e) => {
                   e.preventDefault();
                   onChange(value.trim());
+                  setSearchQuery('');
                   setOpen(false);
                 }}
                 className="w-full px-3 py-2 text-left text-[11px] font-bold text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20"

@@ -431,6 +431,23 @@ export interface ClearanceUtmFootprint {
   summaryText: string;
 }
 
+/**
+ * Detecta automaticamente o lado da edificação (ESQUERDO ou DIREITO) em relação
+ * ao vetor direcionado da rede (P1 → P2) via produto vetorial 2D:
+ *   cross = (P2 - P1) × (PontoToque - P1)
+ *   cross >= 0 → ESQUERDO | cross < 0 → DIREITO
+ */
+export function detectBuildingSideByCrossProduct(
+  p1: { easting: number; northing: number },
+  p2: { easting: number; northing: number },
+  target: { easting: number; northing: number },
+): 'ESQUERDO' | 'DIREITO' {
+  const cross =
+    (p2.easting - p1.easting) * (target.northing - p1.northing) -
+    (p2.northing - p1.northing) * (target.easting - p1.easting);
+  return cross >= 0 ? 'ESQUERDO' : 'DIREITO';
+}
+
 export function computeClearanceFootprintUtm(
   record: ClearanceRecord,
   points: SurveyPoint[],
@@ -530,9 +547,18 @@ export function computeClearanceFootprintUtm(
     baseZ = ref.elevation;
   }
 
-  // Normal pointing toward sidewalk/building (left of span vector)
-  const nx = -uy;
-  const ny = ux;
+  // Normal pointing toward sidewalk/building respecting ladoEdificacao (ESQUERDO = left of P1->P2, DIREITO = right)
+  const resolvedSide =
+    record.ladoEdificacao ??
+    (p1 && p2
+      ? detectBuildingSideByCrossProduct(p1, p2, {
+          easting: record.anchorEasting,
+          northing: record.anchorNorthing,
+        })
+      : 'ESQUERDO');
+  const sideSign = resolvedSide === 'DIREITO' ? -1 : 1;
+  const nx = -uy * sideSign;
+  const ny = ux * sideSign;
 
   const lengthM = Math.max(4, Math.min(35, record.dimensions.d_comp_edif ?? 12));
   const depthM = 6.5;

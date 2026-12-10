@@ -77,11 +77,12 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
 
   return (
     <header className={`shrink-0 border-b px-2 py-1 select-none z-30 ${bgClass}`}>
-      <div className="flex items-center justify-between gap-1.5">
+      {/* Linha 1: Header Principal 100% responsivo em celulares < 480px */}
+      <div className="flex items-center justify-between gap-1.5 min-w-0">
         {/* Brand + Project Selector */}
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          <div className="flex items-center gap-1.5 shrink-0">
-            <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-amber-500 text-slate-950 font-black flex items-center justify-center text-xs sm:text-sm shadow">
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-amber-500 text-slate-950 font-black flex items-center justify-center text-xs sm:text-sm shadow flex-shrink-0">
               H
             </div>
             <span className="font-black tracking-wider text-sm hidden sm:inline">
@@ -89,24 +90,28 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             </span>
           </div>
 
-          <div className="relative flex-1 max-w-[180px] sm:max-w-[230px] min-w-0">
+          <div className="relative min-w-0 flex-1 max-w-[165px] sm:max-w-[230px]">
             <select
               aria-label="Projeto ativo"
               disabled={isClientControlledByHost}
               title={
                 isClientControlledByHost
                   ? 'Controlado pelo Host da sessão'
-                  : 'Selecionar serviço ativo'
+                  : activeProject?.name || 'Serviços'
               }
               value={activeProject?.id ?? ''}
               onChange={(e) => onSelectProject(e.target.value)}
-              className={`w-full appearance-none text-[11px] sm:text-xs font-semibold rounded-lg border px-2 py-1 pr-6 truncate focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:opacity-60 disabled:cursor-not-allowed ${subBg}`}
+              className={`w-full min-w-0 appearance-none text-[11px] sm:text-xs font-semibold rounded-lg border px-2 py-1 pr-6 truncate text-ellipsis focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:opacity-60 disabled:cursor-not-allowed ${subBg}`}
             >
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
+              {projects.length === 0 ? (
+                <option value="">Serviços</option>
+              ) : (
+                projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))
+              )}
             </select>
             <ChevronDown className="w-3.5 h-3.5 absolute right-1.5 top-1/2 -translate-y-1/2 pointer-events-none opacity-60" />
           </div>
@@ -115,9 +120,10 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             type="button"
             onClick={onOpenServicesManager}
             title="Gerenciar Meus Serviços / Obras"
-            className="px-2 py-1 sm:py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-400 text-[10px] sm:text-[11px] font-black shrink-0 hover:bg-amber-500/25 transition whitespace-nowrap"
+            className="px-2 py-1 sm:py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-400 text-[10px] sm:text-[11px] font-black flex-shrink-0 hover:bg-amber-500/25 transition whitespace-nowrap"
           >
-            Meus Serviços
+            <span className="sm:hidden">Serviços</span>
+            <span className="hidden sm:inline">Meus Serviços</span>
           </button>
 
           {onCompleteService && activeProject && (
@@ -129,7 +135,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
                   ? 'Serviço marcado como Concluído (clique para gerenciar)'
                   : 'Salvar e marcar serviço como Concluído'
               }
-              className={`px-2 py-1 sm:py-1.5 rounded-lg border text-[10px] sm:text-[11px] font-black shrink-0 transition whitespace-nowrap flex items-center gap-1 ${
+              className={`px-1.5 sm:px-2 py-1 sm:py-1.5 rounded-lg border text-[10px] sm:text-[11px] font-black flex-shrink-0 transition whitespace-nowrap flex items-center gap-1 ${
                 activeProject.serviceStatus === 'concluido'
                   ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
                   : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
@@ -149,7 +155,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
               type="button"
               onClick={onOpenLocalSync}
               title="Sincronizar via Wi-Fi Local (Hotspot)"
-              className={`px-2 py-1 sm:py-1.5 rounded-lg border text-[10px] sm:text-[11px] font-black shrink-0 transition whitespace-nowrap flex items-center gap-1 ${
+              className={`px-1.5 sm:px-2 py-1 sm:py-1.5 rounded-lg border text-[10px] sm:text-[11px] font-black flex-shrink-0 transition whitespace-nowrap flex items-center gap-1 ${
                 syncRole === 'HOST'
                   ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
                   : syncRole === 'CLIENT'
@@ -177,18 +183,18 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
                 ? 'Controlado pelo Host da sessão'
                 : 'Criação rápida de serviço'
             }
-            className={`p-1 sm:p-1.5 rounded-lg border shrink-0 hover:border-amber-500 transition disabled:opacity-40 disabled:cursor-not-allowed ${subBg}`}
+            className={`p-1 sm:p-1.5 rounded-lg border flex-shrink-0 hover:border-amber-500 transition disabled:opacity-40 disabled:cursor-not-allowed ${subBg}`}
           >
             <FolderPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-500" />
           </button>
         </div>
 
-        {/* Status Pills */}
-        <div className="flex items-center gap-1 shrink-0">
+        {/* Status Pills com scroll horizontal suave em telas estreitas */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap flex-shrink-0 max-w-[44vw] sm:max-w-none">
           <button
             type="button"
             onClick={onOpenRtkConfig}
-            className={`flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border text-[10px] sm:text-[11px] font-bold ${fixColor}`}
+            className={`flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border text-[10px] sm:text-[11px] font-bold flex-shrink-0 ${fixColor}`}
             title="Configurar GNSS / RTK Bluetooth"
           >
             {telemetry.fixQuality === 'RTK_FIXED' ? (
@@ -203,7 +209,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
           </button>
 
           <span
-            className={`flex items-center gap-1 px-1.5 py-0.5 sm:py-1 rounded-full border text-[10px] font-semibold ${
+            className={`flex items-center gap-1 px-1.5 py-0.5 sm:py-1 rounded-full border text-[10px] font-semibold flex-shrink-0 ${
               isOnline
                 ? 'border-emerald-500/30 text-emerald-400 bg-emerald-500/10'
                 : 'border-amber-500/40 text-amber-400 bg-amber-500/15'
@@ -218,7 +224,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             type="button"
             onClick={onToggleSunlight}
             title={sunlightMode ? 'Modo Noturno' : 'Modo Sol (Alto Contraste)'}
-            className={`p-1 sm:p-1.5 rounded-lg border ${subBg}`}
+            className={`p-1 sm:p-1.5 rounded-lg border flex-shrink-0 ${subBg}`}
           >
             {sunlightMode ? (
               <Moon className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-700" />
@@ -229,11 +235,11 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
         </div>
       </div>
 
-      {/* Live UTM + Elevation + Heading Strip (single non-wrapping line on narrow screens) */}
+      {/* Linha 2: Coordenadas SIRGAS 23S + Z + Azimute deslizável horizontalmente sem cortar */}
       <div
-        className={`mt-1 flex items-center justify-between gap-3 text-[10px] sm:text-[11px] font-mono px-2 py-0.5 rounded-md border overflow-x-auto whitespace-nowrap ${subBg}`}
+        className={`mt-1 flex items-center gap-2 overflow-x-auto no-scrollbar whitespace-nowrap text-[11px] sm:text-xs font-mono px-2.5 py-0.5 rounded-md border ${subBg}`}
       >
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 flex-shrink-0">
           <span className="text-amber-500 font-bold">
             SIRGAS {telemetry.utmZone}
             {telemetry.utmHemisphere}
@@ -244,7 +250,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             Z:{telemetry.elevation.toFixed(1)}m
           </span>
         </div>
-        <div className="flex items-center gap-2 opacity-80 shrink-0">
+        <div className="flex items-center gap-2 opacity-80 flex-shrink-0 ml-auto">
           <span className="flex items-center gap-0.5">
             <Compass className="w-3 h-3 text-sky-400" />
             {telemetry.headingDeg.toFixed(0)}°

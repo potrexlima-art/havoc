@@ -2,6 +2,7 @@ import type {
   CounterPoleTieType,
   GuyingAnchor,
   NetworkSpan,
+  PoleStatus,
   Project,
   SurveyPoint,
 } from '../types/models';
@@ -20,8 +21,25 @@ export const HAVOC_AUTHORSHIP_FOOTER =
  * - Concrete without daN -> `11m DT`, `11m` (never `11m-`, `undefined` or `0 daN`)
  */
 export function formatRemoPoleSpec(pt: SurveyPoint): string {
-  const h = pt.poleHeightM;
-  const hasLoad = typeof pt.poleLoadDaN === 'number' && Number.isFinite(pt.poleLoadDaN) && pt.poleLoadDaN > 0;
+  if (pt.poleType === 'PONTO_TOPOGRAFICO') {
+    return '';
+  }
+
+  const hasHeight =
+    typeof pt.poleHeightM === 'number' &&
+    Number.isFinite(pt.poleHeightM) &&
+    pt.poleHeightM > 0;
+  const h = hasHeight ? pt.poleHeightM : undefined;
+  const hasLoad =
+    typeof pt.poleLoadDaN === 'number' &&
+    Number.isFinite(pt.poleLoadDaN) &&
+    pt.poleLoadDaN > 0;
+
+  if (pt.poleType === 'NAO_DEFINIDO') {
+    if (hasHeight && hasLoad) return `${h}-${pt.poleLoadDaN}`;
+    if (hasHeight) return `${h}m`;
+    return '';
+  }
 
   if (pt.poleType === 'ACO') {
     const hTxt = h ? `${h}m` : '';
@@ -40,7 +58,6 @@ export function formatRemoPoleSpec(pt: SurveyPoint): string {
     return 'CP';
   }
 
-  const effH = h ?? 11;
   const suffix =
     pt.poleType === 'DUPLO_T'
       ? 'DT'
@@ -49,6 +66,10 @@ export function formatRemoPoleSpec(pt: SurveyPoint): string {
         : pt.poleType === 'METALICO'
           ? 'P'
           : '';
+  if (!hasHeight && !hasLoad) {
+    return suffix;
+  }
+  const effH = h ?? 11;
   if (hasLoad) {
     return `${effH}-${pt.poleLoadDaN}${suffix}`;
   }
@@ -118,6 +139,55 @@ export function formatCleanLuminaireBalloon(
  */
 export function formatRemoLuminaireTag(pt: SurveyPoint): string | undefined {
   return formatCleanLuminaireBalloon(pt);
+}
+
+/**
+ * Controla a exibição do balão/etiqueta de IP no CroquiCanvas e no PDF do Croqui:
+ * tanto luminárias EXISTENTE quanto NOVA (`IMPLANTAR`) são exibidas de forma limpa.
+ */
+export function shouldShowLuminaireBalloonOnCroqui(
+  pt: Pick<
+    SurveyPoint,
+    | 'status'
+    | 'luminaireStatus'
+    | 'luminaireCode'
+    | 'luminairePowerW'
+    | 'luminaireType'
+    | 'luminaireArm'
+    | 'luminaireArmSize'
+  >,
+): boolean {
+  return Boolean(formatCleanLuminaireBalloon(pt));
+}
+
+/**
+ * Formata a etiqueta limpa de IP para o CroquiCanvas e PDFs do Croqui diferenciando
+ * claramente luminária EXISTENTE (`IP EX: 150W C`) de luminária NOVA (`IP NOVA: 150W C`).
+ */
+export function formatCroquiLuminaireTag(
+  pt: Pick<
+    SurveyPoint,
+    | 'status'
+    | 'luminaireStatus'
+    | 'luminaireCode'
+    | 'luminairePowerW'
+    | 'luminaireType'
+    | 'luminaireArm'
+    | 'luminaireArmSize'
+  >,
+): { text: string; status: PoleStatus } | undefined {
+  const base = formatCleanLuminaireBalloon(pt);
+  if (!base) return undefined;
+  const effStatus: PoleStatus = pt.luminaireStatus ?? pt.status;
+  const prefix =
+    effStatus === 'IMPLANTAR'
+      ? 'IP NOVA: '
+      : effStatus === 'EXISTENTE'
+        ? 'IP EX: '
+        : effStatus === 'RETIRAR'
+          ? 'IP RET: '
+          : 'IP DESL: ';
+  return { text: `${prefix}${base}`, status: effStatus };
 }
 
 /**
@@ -437,4 +507,70 @@ export function formatPoleCurbClearanceTag(
     };
   }
   return null;
+}
+
+export type CroquiPoleBlockLineRole =
+  | 'TITLE'
+  | 'SUBTITLE'
+  | 'IMPLANTAR_STRUCT'
+  | 'REMOVAL'
+  | 'DISPLACE'
+  | 'NOTE';
+
+export interface CroquiPoleBlockLine {
+  text: string;
+  role: CroquiPoleBlockLineRole;
+}
+
+/**
+ * Monta exatamente as mesmas linhas, ordem e conteúdo do bloco de informação do poste
+ * exibido na tela do CroquiWorkspace (para reuso idêntico nos PDFs do Croqui).
+ */
+export function buildCroquiPoleBlockLines(
+  pt: SurveyPoint,
+): CroquiPoleBlockLine[] {
+  const spec = formatRemoPoleSpec(pt);
+  const lines: CroquiPoleBlockLine[] = [
+    {
+      text: spec ? `${pt.code} • ${spec}` : pt.code,
+      role: 'TITLE',
+    },
+    {
+      text:
+        pt.status === 'IMPLANTAR'
+          ? `E=${pt.easting.toFixed(1)} N=${pt.northing.toFixed(1)}`
+          : `${pt.structureMt ?? '-'} ${pt.structureBt ?? ''}`.trim(),
+      role: 'SUBTITLE',
+    },
+  ];
+
+  if (pt.status === 'IMPLANTAR') {
+    lines.push({
+      text: `${pt.structureMt ?? 'N1'} ${pt.structureBt ?? ''}`.trim(),
+      role: 'IMPLANTAR_STRUCT',
+    });
+  } else if (pt.status === 'RETIRAR') {
+    lines.push({
+      text: resolveRemovalAnnotation(pt).slice(0, 22),
+      role: 'REMOVAL',
+    });
+  }
+
+  if (pt.status === 'DESLOCAR') {
+    const dispLine = `DESLOCAR${pt.displacementTargetCode ? ` → ${pt.displacementTargetCode}` : ''}${pt.displacementDistanceM ? ` (${pt.displacementDistanceM.toFixed(1).replace('.', ',')}m)` : ''}`;
+    lines.push({
+      text: dispLine.slice(0, 24),
+      role: 'DISPLACE',
+    });
+  }
+
+  const noteLine = pt.notes?.trim() ? pt.notes.trim() : '';
+  if (noteLine) {
+    lines.push({
+      text: `Obs: ${noteLine.slice(0, 22)}`,
+      role: 'NOTE',
+    });
+  }
+
+  return lines;
 }

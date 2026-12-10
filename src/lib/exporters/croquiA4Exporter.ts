@@ -5,13 +5,14 @@ import {
   HAVOC_CEMIG_HEADER_TITLE,
 } from '../remoCemigFormatting';
 
-export type CroquiSheetFormat = 'A1' | 'A2' | 'A3' | 'A4';
+export type CroquiSheetFormat = 'A0' | 'A1' | 'A2' | 'A3' | 'A4';
 
 export const SHEET_MM: Record<CroquiSheetFormat, { w: number; h: number }> = {
   A4: { w: 297, h: 210 },
   A3: { w: 420, h: 297 },
   A2: { w: 594, h: 420 },
   A1: { w: 841, h: 594 },
+  A0: { w: 1189, h: 841 },
 };
 
 export interface CroquiMatchLineBadge {
@@ -31,6 +32,7 @@ export interface CroquiA4ExportOptions {
   sheetLabel?: string;
   matchLines?: CroquiMatchLineBadge[];
   pointsCount?: number;
+  sheetPointsCount?: number;
   spansCount?: number;
   totalSpanM?: number;
   fencesCount?: number;
@@ -116,7 +118,8 @@ export async function renderCroquiSvgToA4CanvasPng(
   const ch = dims.renderHeightPx;
   const pxPerMm = cw / dims.widthMm;
   const marginPx = Math.round(Math.max(4, options.marginMm) * pxPerMm);
-  const stampH = options.includeCemigStamp ? Math.round(22 * pxPerMm) : 0;
+  // Carimbo inferior estruturado de y=177mm a 205mm -> janela útil A4 Paisagem exata 277mm x 165mm
+  const stampH = options.includeCemigStamp ? Math.round(25 * pxPerMm) : 0;
 
   const clone = svgEl.cloneNode(true) as SVGSVGElement;
   clone
@@ -172,7 +175,7 @@ export async function renderCroquiSvgToA4CanvasPng(
       innerH - frameGap * 2,
     );
 
-    // Área útil do croqui (full-bleed 277mm x 168mm na A4 Paisagem acima do carimbo CEMIG)
+    // Área útil do croqui (full-bleed 277mm x 165mm na A4 Paisagem, proporção 277:165 = 1.6788 sem faixa preta)
     const drawX = innerX;
     const drawY = innerY;
     const drawW = innerW;
@@ -180,12 +183,13 @@ export async function renderCroquiSvgToA4CanvasPng(
 
     const srcRatio = img.width / Math.max(1, img.height);
     const dstRatio = drawW / Math.max(1, drawH);
+    // Cover-fill proporcional mantendo nitidez sem faixas pretas vazias nas bordas
     let rw = drawW;
     let rh = drawH;
     if (srcRatio > dstRatio) {
-      rh = drawW / srcRatio;
-    } else {
       rw = drawH * srcRatio;
+    } else {
+      rh = drawW / srcRatio;
     }
 
     const userScale = Math.max(
@@ -204,18 +208,21 @@ export async function renderCroquiSvgToA4CanvasPng(
     ctx.drawImage(img, rx, ry, swScaled, shScaled);
     ctx.restore();
 
-    // Linhas de corte / articulação técnica entre pranchas ("CONTINUA NA FOLHA XX" / "CONTINUAÇÃO DA FOLHA XX")
+    // Linhas de corte técnico (Match Line — traço-ponto vermelho #EF4444 / âmbar #F59E0B, espessura 0.6mm)
     if (options.matchLines && options.matchLines.length > 0) {
       ctx.save();
-      const dashLen = Math.round(4 * pxPerMm);
-      const pillH = Math.round(6 * pxPerMm);
-      const fontPx = Math.round(2.9 * pxPerMm);
+      const dashLen = Math.round(4.5 * pxPerMm);
+      const dotLen = Math.round(1.2 * pxPerMm);
+      const pillH = Math.round(6.2 * pxPerMm);
+      const fontPx = Math.round(2.7 * pxPerMm);
       ctx.font = `bold ${fontPx}px sans-serif`;
 
       for (const ml of options.matchLines) {
-        ctx.strokeStyle = '#9333EA';
-        ctx.lineWidth = Math.max(3, Math.round(0.55 * pxPerMm));
-        ctx.setLineDash([dashLen, Math.round(dashLen * 0.6)]);
+        const isBranch = ml.label.includes('DERIVAÇÃO');
+        const lineCol = isBranch ? '#F59E0B' : '#EF4444';
+        ctx.strokeStyle = lineCol;
+        ctx.lineWidth = Math.max(3, Math.round(0.6 * pxPerMm));
+        ctx.setLineDash([dashLen, Math.round(1.8 * pxPerMm), dotLen, Math.round(1.8 * pxPerMm)]);
 
         ctx.beginPath();
         let pillX = drawX + drawW / 2;
@@ -251,7 +258,7 @@ export async function renderCroquiSvgToA4CanvasPng(
         const textW = ctx.measureText(ml.label).width + Math.round(5 * pxPerMm);
         ctx.fillStyle = '#0F172A';
         ctx.fillRect(pillX - textW / 2, pillY - pillH / 2, textW, pillH);
-        ctx.strokeStyle = '#C084FC';
+        ctx.strokeStyle = lineCol;
         ctx.lineWidth = Math.max(2, Math.round(0.35 * pxPerMm));
         ctx.strokeRect(pillX - textW / 2, pillY - pillH / 2, textW, pillH);
         ctx.fillStyle = '#F8FAFC';
@@ -262,7 +269,34 @@ export async function renderCroquiSvgToA4CanvasPng(
       ctx.restore();
     }
 
-    // Carimbo Técnico CEMIG / REMO atualizado na base da prancha
+    // Rosa dos Ventos Norte Geográfico limpa no canto superior direito interno (x=278mm, y=18mm)
+    ctx.save();
+    const northX = drawX + drawW - Math.round(9 * pxPerMm);
+    const northY = drawY + Math.round(8 * pxPerMm);
+    const nr = Math.round(4.2 * pxPerMm);
+    ctx.fillStyle = 'rgba(255,255,255,0.92)';
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = Math.max(1.5, Math.round(0.3 * pxPerMm));
+    ctx.beginPath();
+    ctx.arc(northX, northY, nr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#EF4444';
+    ctx.beginPath();
+    ctx.moveTo(northX, northY - nr + Math.round(0.8 * pxPerMm));
+    ctx.lineTo(northX + Math.round(1.4 * pxPerMm), northY + Math.round(1.2 * pxPerMm));
+    ctx.lineTo(northX, northY + Math.round(0.2 * pxPerMm));
+    ctx.lineTo(northX - Math.round(1.4 * pxPerMm), northY + Math.round(1.2 * pxPerMm));
+    ctx.closePath();
+    ctx.fill();
+    ctx.font = `bold ${Math.round(2.8 * pxPerMm)}px sans-serif`;
+    ctx.fillStyle = '#0F172A';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('N', northX, northY - nr - Math.round(0.4 * pxPerMm));
+    ctx.restore();
+
+    // Carimbo Técnico CEMIG estruturado em 5 linhas limpas sem sobreposição (y=177mm a 205mm)
     if (options.includeCemigStamp) {
       const sy = innerY + innerH - frameGap - stampH;
       const sx = innerX + frameGap;
@@ -274,57 +308,62 @@ export async function renderCroquiSvgToA4CanvasPng(
       ctx.lineWidth = Math.max(2, Math.round(0.3 * pxPerMm));
       ctx.strokeRect(sx, sy, sw, stampH);
 
-      // Faixa de título
-      const headerH = Math.round(7.5 * pxPerMm);
+      // Linha 1: Faixa de título
+      const headerH = Math.round(5.6 * pxPerMm);
       ctx.fillStyle = '#0F172A';
       ctx.fillRect(sx, sy, sw, headerH);
       ctx.fillStyle = '#F59E0B';
-      ctx.font = `bold ${Math.round(2.75 * pxPerMm)}px sans-serif`;
+      ctx.font = `bold ${Math.round(2.45 * pxPerMm)}px sans-serif`;
       ctx.fillText(
         `${HAVOC_CEMIG_HEADER_TITLE} (${dims.format} • ${dims.dpi} DPI)`,
         sx + Math.round(3 * pxPerMm),
-        sy + Math.round(5.1 * pxPerMm),
+        sy + Math.round(4.0 * pxPerMm),
       );
 
       const surv = options.project.surveyor;
       const respName =
         surv?.fullName || options.project.responsibleEngineer || 'Topógrafo Responsável';
       const respReg = surv?.registryNumber || options.project.crea || '-';
+      const sheetPts = options.sheetPointsCount ?? options.pointsCount ?? 0;
 
+      // Linha 2: Serviço / Obra | OS | Município
       ctx.fillStyle = '#0F172A';
-      ctx.font = `bold ${Math.round(3.1 * pxPerMm)}px sans-serif`;
+      ctx.font = `bold ${Math.round(2.7 * pxPerMm)}px sans-serif`;
       ctx.fillText(
         `SERVIÇO / OBRA: ${options.project.name}  |  OS: ${options.project.serviceOrder || '-'}  |  MUNICÍPIO: ${options.project.municipality}`,
         sx + Math.round(3 * pxPerMm),
-        sy + headerH + Math.round(5 * pxPerMm),
+        sy + headerH + Math.round(4.2 * pxPerMm),
       );
 
-      ctx.font = `${Math.round(2.7 * pxPerMm)}px monospace`;
+      // Linha 3: Datum | Escala | Postes Trecho/Total | Extensão
+      ctx.font = `${Math.round(2.45 * pxPerMm)}px monospace`;
       ctx.fillText(
-        `DATUM: ${options.project.datum} UTM ${options.project.utmZone}${options.project.utmHemisphere}  |  ESCALA: ${options.scaleLabel || 'GRÁFICA'}  |  POSTES: ${options.pointsCount ?? 0}  |  VÃOS: ${options.spansCount ?? 0} (${(options.totalSpanM ?? 0).toFixed(1)}m)  |  CERCAS: ${options.fencesCount ?? 0}  |  PODAS: ${options.pruningsCount ?? 0}`,
+        `DATUM: ${options.project.datum} UTM ${options.project.utmZone}${options.project.utmHemisphere}  |  ESCALA: ${options.scaleLabel || '1:1.000'} (Escala Real)  |  POSTES TRECHO: ${sheetPts} / TOTAL: ${options.pointsCount ?? 0}  |  EXTENSÃO TOTAL: ${(options.totalSpanM ?? 0).toFixed(1)}m`,
         sx + Math.round(3 * pxPerMm),
-        sy + headerH + Math.round(10.5 * pxPerMm),
+        sy + headerH + Math.round(9.0 * pxPerMm),
       );
 
+      // Linha 4: Responsável Técnico | CREA/CFT | ART/TRT | Data | Folha
       ctx.fillText(
-        `RESP. TÉCNICO: ${respName} (${respReg})  |  ART/TRT: ${surv?.artTrtNumber || '-'}  |  DATA: ${new Date().toLocaleDateString('pt-BR')}  |  FOLHA: ${options.sheetLabel || '01/01'}`,
+        `RESP. TÉCNICO: ${respName}  |  CREA/CFT: ${respReg}  |  ART/TRT: ${surv?.artTrtNumber || '-'}  |  DATA: ${new Date().toLocaleDateString('pt-BR')}  |  FOLHA: ${options.sheetLabel || '01/01'}`,
         sx + Math.round(3 * pxPerMm),
-        sy + headerH + Math.round(15.5 * pxPerMm),
+        sy + headerH + Math.round(13.8 * pxPerMm),
       );
 
+      // Linha 5: Rodapé discreto de autoria exclusiva
       ctx.fillStyle = '#475569';
-      ctx.font = `${Math.round(2.2 * pxPerMm)}px sans-serif`;
+      ctx.font = `${Math.round(2.1 * pxPerMm)}px sans-serif`;
       ctx.fillText(
         HAVOC_AUTHORSHIP_FOOTER,
         sx + Math.round(3 * pxPerMm),
-        sy + stampH - Math.round(1.6 * pxPerMm),
+        sy + stampH - Math.round(1.5 * pxPerMm),
       );
 
       if (surv?.signatureDataUrl && surv.signatureDataUrl.startsWith('data:image/')) {
         try {
           const sigImg = await loadImg(surv.signatureDataUrl);
-          const sigW = Math.round(42 * pxPerMm);
-          const sigH = Math.round(16 * pxPerMm);
+          const sigW = Math.round(40 * pxPerMm);
+          const sigH = Math.round(15 * pxPerMm);
           ctx.drawImage(
             sigImg,
             sx + sw - sigW - Math.round(3 * pxPerMm),
@@ -338,7 +377,11 @@ export async function renderCroquiSvgToA4CanvasPng(
       }
     }
 
-    return { pngDataUrl: canvas.toDataURL('image/png'), dims };
+    const pngDataUrl = canvas.toDataURL('image/png');
+    // Liberação explícita da memória RAM do canvas temporário (essencial para multipágina no Android WebView)
+    canvas.width = 0;
+    canvas.height = 0;
+    return { pngDataUrl, dims };
   } finally {
     URL.revokeObjectURL(svgUrl);
   }

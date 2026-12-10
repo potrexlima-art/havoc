@@ -27,6 +27,7 @@ import {
   MIN_CLEARANCE_MT_M,
   buildDefaultDimensions,
   defaultClearanceStamp,
+  detectBuildingSideByCrossProduct,
   evaluateClearanceSafety,
   getClearanceSituation,
   parseSpokenDimension,
@@ -97,6 +98,7 @@ export const ClearancePanel: React.FC<ClearancePanelProps> = ({
       northRotationDeg: Math.round(telemetry.headingDeg),
       flyingTapActive: spec.hasFlyingTapOption ? false : undefined,
       formSide: side ?? spec.formSideOptions?.[0],
+      ladoEdificacao: 'ESQUERDO',
       linkedPoles: {},
       dimensions: buildDefaultDimensions(sitNum),
       stamp: {
@@ -197,9 +199,20 @@ export const ClearancePanel: React.FC<ClearancePanelProps> = ({
       if (pointId) nextLinked[role] = pointId;
       else delete nextLinked[role];
 
+      const p1 = nextLinked.P1 ? points.find((p) => p.id === nextLinked.P1) : undefined;
+      const p2 = nextLinked.P2 ? points.find((p) => p.id === nextLinked.P2) : undefined;
+      const autoSide =
+        p1 && p2
+          ? detectBuildingSideByCrossProduct(p1, p2, {
+              easting: prev.anchorEasting,
+              northing: prev.anchorNorthing,
+            })
+          : prev.ladoEdificacao;
+
       return {
         ...prev,
         linkedPoles: nextLinked,
+        ladoEdificacao: autoSide ?? prev.ladoEdificacao ?? 'ESQUERDO',
         anchorEasting: pt ? pt.easting : prev.anchorEasting,
         anchorNorthing: pt ? pt.northing : prev.anchorNorthing,
         anchorElevation: pt ? pt.elevation : prev.anchorElevation,
@@ -301,7 +314,11 @@ export const ClearancePanel: React.FC<ClearancePanelProps> = ({
     try {
       let diagramPng: string | undefined;
       if (diagramSvgRef.current) {
-        const xml = new XMLSerializer().serializeToString(diagramSvgRef.current);
+        const clone = diagramSvgRef.current.cloneNode(true) as SVGSVGElement;
+        clone
+          .querySelectorAll('[data-havoc-screen-only="true"]')
+          .forEach((el) => el.remove());
+        const xml = new XMLSerializer().serializeToString(clone);
         const svgBlob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
         const url = URL.createObjectURL(svgBlob);
         diagramPng = await new Promise<string | undefined>((resolve) => {
@@ -421,11 +438,51 @@ export const ClearancePanel: React.FC<ClearancePanelProps> = ({
           <button
             type="button"
             onClick={() => setDraft(createBlankDraft(draft.situationNumber))}
-            className="px-2.5 py-1.5 rounded-xl border border-slate-700 font-bold flex items-center gap-1"
+            className="px-2.5 py-1.5 rounded-xl border border-amber-500/50 bg-amber-500/15 text-amber-300 font-bold flex items-center gap-1"
           >
             <Plus className="w-3.5 h-3.5" />
-            Novo Levantamento
+            + Novo Afastamento Predial
           </button>
+          <div className="flex items-center gap-1 border-l border-slate-700 pl-1.5">
+            <button
+              type="button"
+              onClick={() => setDraft((prev) => ({ ...prev, ladoEdificacao: 'ESQUERDO' }))}
+              className={`px-2 py-1.5 rounded-xl border text-[10px] font-bold ${
+                (draft.ladoEdificacao ?? 'ESQUERDO') === 'ESQUERDO'
+                  ? 'bg-sky-500 text-slate-950 border-sky-300'
+                  : 'border-slate-700 opacity-80'
+              }`}
+            >
+              Lado Esquerdo
+            </button>
+            <button
+              type="button"
+              onClick={() => setDraft((prev) => ({ ...prev, ladoEdificacao: 'DIREITO' }))}
+              className={`px-2 py-1.5 rounded-xl border text-[10px] font-bold ${
+                draft.ladoEdificacao === 'DIREITO'
+                  ? 'bg-sky-500 text-slate-950 border-sky-300'
+                  : 'border-slate-700 opacity-80'
+              }`}
+            >
+              Lado Direito
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setDraft((prev) => ({
+                  ...prev,
+                  ladoEdificacao:
+                    (prev.ladoEdificacao ?? 'ESQUERDO') === 'ESQUERDO'
+                      ? 'DIREITO'
+                      : 'ESQUERDO',
+                }))
+              }
+              className="px-2 py-1.5 rounded-xl border border-amber-500/40 text-amber-300 text-[10px] font-bold"
+              title="Inverter lado da edificação em relação à rede"
+            >
+              Inverter Lado ↔
+            </button>
+          </div>
           <button
             type="button"
             onClick={handleSave}

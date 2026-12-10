@@ -1,4 +1,9 @@
-import type { IpSupportType, ServiceDropSpec } from '../types/models';
+import type {
+  IpSupportType,
+  PoleServiceDropItem,
+  RamalSide,
+  ServiceDropSpec,
+} from '../types/models';
 
 export const INSPECTION_QUICK_TAGS = [
   'Poste Abalroado / Danificado',
@@ -159,4 +164,112 @@ export function formatServiceDropTag(spec?: ServiceDropSpec): string | undefined
     return `${base} (${spec.metersCount} MED.)`;
   }
   return base;
+}
+
+export function resolveDefaultPontaleteM(lado?: RamalSide): number {
+  return lado === 'LADO_OPOSTO_TRAVESSIA' ? 7 : 4;
+}
+
+export function resolveEffectivePontaleteM(
+  lado?: RamalSide,
+  explicitPontaleteM?: number,
+): number {
+  if (
+    typeof explicitPontaleteM === 'number' &&
+    Number.isFinite(explicitPontaleteM) &&
+    explicitPontaleteM > 0
+  ) {
+    return explicitPontaleteM;
+  }
+  return resolveDefaultPontaleteM(lado);
+}
+
+export function formatRamalSideLabel(
+  lado?: RamalSide,
+  pontaleteM?: number,
+  includePontalete = true,
+): string {
+  if (lado === 'AMBOS_OS_LADOS') {
+    return includePontalete
+      ? 'Ambos os Lados (A Favor 4m + Contra 7m)'
+      : 'Ambos os Lados (A Favor + Contra)';
+  }
+  const base =
+    lado === 'LADO_OPOSTO_TRAVESSIA'
+      ? 'Contra o Poste (Travessia)'
+      : 'A Favor do Poste';
+  if (!includePontalete) return base;
+  const h = resolveEffectivePontaleteM(lado, pontaleteM);
+  return `${base} (Pontalete ${h}m)`;
+}
+
+export function formatSingleRamalItemTag(item: PoleServiceDropItem): string {
+  const short =
+    item.phaseType === 'MONOFASICO'
+      ? 'RAMAL ND-5.1 1F'
+      : item.phaseType === 'BIFASICO'
+        ? 'RAMAL ND-5.1 2F'
+        : item.phaseType === 'TRIFASICO'
+          ? 'RAMAL ND-5.1 3F'
+          : 'RAMAL ND-5.2 COLETIVA';
+  if (
+    item.phaseType === 'COLETIVA_MULTIPLOS_MEDIDORES' &&
+    item.metersCount &&
+    item.metersCount > 1
+  ) {
+    return `${short} (${item.metersCount} MED.)`;
+  }
+  return short;
+}
+
+export function resolvePoleServiceDropItems(
+  spec?: ServiceDropSpec,
+): PoleServiceDropItem[] {
+  if (!spec) return [];
+  if (Array.isArray(spec.items) && spec.items.length > 0) {
+    return spec.items.map((item) => ({
+      ...item,
+      pontaleteM: resolveEffectivePontaleteM(item.lado, item.pontaleteM),
+    }));
+  }
+  if (spec.ladoRamal === 'AMBOS_OS_LADOS') {
+    return [
+      {
+        id: 'ramal-afavor-1',
+        lado: 'MESMO_LADO_ATRAS',
+        norm: spec.norm,
+        phaseType: spec.phaseType,
+        metersCount: spec.metersCount,
+        distanciaMeters: spec.distanciaMeters,
+        pontaleteM: resolveDefaultPontaleteM('MESMO_LADO_ATRAS'),
+        condicaoDeslocamento: spec.condicaoDeslocamento,
+      },
+      {
+        id: 'ramal-contra-2',
+        lado: 'LADO_OPOSTO_TRAVESSIA',
+        norm: spec.norm,
+        phaseType: spec.phaseType,
+        metersCount: spec.metersCount,
+        distanciaMeters: spec.distanciaMeters,
+        pontaleteM: resolveDefaultPontaleteM('LADO_OPOSTO_TRAVESSIA'),
+        condicaoDeslocamento: spec.condicaoDeslocamento,
+      },
+    ];
+  }
+  const lado =
+    spec.ladoRamal === 'LADO_OPOSTO_TRAVESSIA'
+      ? 'LADO_OPOSTO_TRAVESSIA'
+      : 'MESMO_LADO_ATRAS';
+  return [
+    {
+      id: 'ramal-legacy-1',
+      lado,
+      norm: spec.norm,
+      phaseType: spec.phaseType,
+      metersCount: spec.metersCount,
+      distanciaMeters: spec.distanciaMeters,
+      pontaleteM: resolveDefaultPontaleteM(lado),
+      condicaoDeslocamento: spec.condicaoDeslocamento,
+    },
+  ];
 }

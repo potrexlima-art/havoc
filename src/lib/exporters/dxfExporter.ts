@@ -27,9 +27,16 @@ import {
   resolvePointGuyingAnchors,
   resolveRemovalAnnotation,
 } from '../remoCemigFormatting';
-import { formatServiceDropTag } from '../cemigNormsCatalog';
+import {
+  formatSingleRamalItemTag,
+  resolvePoleServiceDropItems,
+} from '../cemigNormsCatalog';
 import { planRealScaleSheets } from '../sheetPagination';
 import { resolveLabelWorldOffset } from '../croquiViewport';
+import {
+  resolveEquipmentSideAngleDeg,
+  resolvePrBtAngleDeg,
+} from '../../components/CroquiSymbols';
 import type { ExportBundle } from './types';
 
 function resolveLabelUtmOffset(
@@ -1041,6 +1048,35 @@ export function generateDxfString(bundle: ExportBundle): string {
       `${remoPoleSpec} ${remoLum ?? ''} ${remoTrafo ? `Trafo ${remoTrafo}` : ''}`.trim(),
     );
 
+    // Connected span unit angles in DXF UTM frame (Easting=+X, Northing=+Y)
+    const connectedSpansForPt = bundle.spans.filter(
+      (s) => s.fromPointId === pt.id || s.toPointId === pt.id,
+    );
+    const spanAnglesDxf: Array<{ spanId: string; deg: number }> = [];
+    for (const sp of connectedSpansForPt) {
+      const otherId = sp.fromPointId === pt.id ? sp.toPointId : sp.fromPointId;
+      const otherCoords = safeCoordsByPointId.get(otherId);
+      if (!otherCoords) continue;
+      const deg =
+        (Math.atan2(
+          otherCoords.northing - ptCoords.northing,
+          otherCoords.easting - ptCoords.easting,
+        ) *
+          180) /
+        Math.PI;
+      spanAnglesDxf.push({ spanId: sp.id, deg });
+    }
+    const primarySpanDeg = spanAnglesDxf[0]?.deg ?? 0;
+    const poleRotDeg =
+      pt.rotationDeg !== undefined
+        ? safeNum(pt.rotationDeg, 0)
+        : pt.blockRotationDeg !== undefined && pt.blockRotationDeg !== 0
+          ? safeNum(pt.blockRotationDeg, 0)
+          : pt.poleType === 'DUPLO_T'
+            ? primarySpanDeg
+            : 0;
+    const dxfPoleAngle = ((Math.round(poleRotDeg) % 360) + 360) % 360;
+
     out.push(
       '0',
       'INSERT',
@@ -1062,6 +1098,8 @@ export function generateDxfString(bundle: ExportBundle): string {
       '1.0',
       '43',
       '1.0',
+      '50',
+      String(dxfPoleAngle),
       '66',
       '1',
     );
@@ -1306,7 +1344,7 @@ export function generateDxfString(bundle: ExportBundle): string {
     }
 
     // Pole Equipment Inserts on dedicated CEMIG CAD layers with composite rotation & scale
-    const rot = safeNum(pt.blockRotationDeg, 0);
+    const rot = safeNum(pt.rotationDeg ?? pt.blockRotationDeg, 0);
     const scl = Math.max(0.5, safeNum(pt.blockScale, 1));
     const sclStr = scl.toFixed(2);
     const pushPoleAttach = (
@@ -1357,26 +1395,6 @@ export function generateDxfString(bundle: ExportBundle): string {
         ang,
       );
     }
-
-    // Connected span unit angles in DXF UTM frame (Easting=+X, Northing=+Y)
-    const connectedSpansForPt = bundle.spans.filter(
-      (s) => s.fromPointId === pt.id || s.toPointId === pt.id,
-    );
-    const spanAnglesDxf: Array<{ spanId: string; deg: number }> = [];
-    for (const sp of connectedSpansForPt) {
-      const otherId = sp.fromPointId === pt.id ? sp.toPointId : sp.fromPointId;
-      const otherCoords = safeCoordsByPointId.get(otherId);
-      if (!otherCoords) continue;
-      const deg =
-        (Math.atan2(
-          otherCoords.northing - ptCoords.northing,
-          otherCoords.easting - ptCoords.easting,
-        ) *
-          180) /
-        Math.PI;
-      spanAnglesDxf.push({ spanId: sp.id, deg });
-    }
-    const primarySpanDeg = spanAnglesDxf[0]?.deg ?? 0;
 
     // 1. Seta invertida de encabeçamento: ponta (apex) em 0.8*scl encostada na borda do poste apontando para o centro, base para fora (SEM texto daN)
     if (isDeadEndStructure(pt)) {
@@ -1518,12 +1536,43 @@ export function generateDxfString(bundle: ExportBundle): string {
     }
 
     if (pt.hasSurgeArresterBt) {
-      pushPoleAttach('CEMIG_PROTECAO', 'PARA_RAIOS_BT', 1.3, -1.2, rot);
+      const prBtDeg = resolvePrBtAngleDeg(pt);
+      const [p0x, p0y] = rotateOffset(0.8 * scl, 0, prBtDeg);
+      const [p1x, p1y] = rotateOffset(3.2 * scl, 0, prBtDeg);
+      out.push(
+        '0', 'LINE', '8', 'EQUIPAMENTOS', '62', String(aci),
+        '10', (ptCoords.easting + p0x).toFixed(3), '20', (ptCoords.northing + p0y).toFixed(3), '30', z,
+        '11', (ptCoords.easting + p1x).toFixed(3), '21', (ptCoords.northing + p1y).toFixed(3), '31', z,
+      );
+      const prBars: Array<[number, number]> = [
+        [3.2 * scl, 0.7 * scl],
+        [3.55 * scl, 0.45 * scl],
+        [3.9 * scl, 0.22 * scl],
+      ];
+      for (const [dist, halfW] of prBars) {
+        const [baX, baY] = rotateOffset(dist, -halfW, prBtDeg);
+        const [bbX, bbY] = rotateOffset(dist, halfW, prBtDeg);
+        out.push(
+          '0', 'LINE', '8', 'EQUIPAMENTOS', '62', String(aci),
+          '10', (ptCoords.easting + baX).toFixed(3), '20', (ptCoords.northing + baY).toFixed(3), '30', z,
+          '11', (ptCoords.easting + bbX).toFixed(3), '21', (ptCoords.northing + bbY).toFixed(3), '31', z,
+        );
+      }
+      const [ptx, pty] = rotateOffset(4.5 * scl, 0, prBtDeg);
+      out.push(
+        '0', 'TEXT', '8', 'EQUIPAMENTOS', '62', String(aci),
+        '10', (ptCoords.easting + ptx).toFixed(3),
+        '20', (ptCoords.northing + pty).toFixed(3),
+        '30', z,
+        '40', '0.65',
+        '1', 'PR-BT',
+      );
     }
 
-    // 3. Chave Fusível desenhada diretamente na linha do vão da rede (ND-3.1 pág. 14-6)
+    // 3. Chave Fusível / Faca posicionada conforme lado escolhido (ESQUERDA/DIREITA/FRENTE/ATRAS)
     if (pt.switchType || pt.specialEquipment?.includes('CHAVE_FUSIVEL')) {
       const resolvedSw: SwitchType = pt.switchType ?? 'CHAVE_FUSIVEL';
+      const isKnife = resolvedSw === 'CHAVE_FACA';
       const swBlock =
         resolvedSw === 'CHAVE_FUSIVEL'
           ? 'CHAVE_FUSIVEL'
@@ -1531,26 +1580,27 @@ export function generateDxfString(bundle: ExportBundle): string {
             ? 'CHAVE_CAMARA'
             : 'CHAVE_FACA';
       const swText = formatRemoSwitchTag(pt) || swBlock;
-      const [swBaseX, swBaseY] = rotateOffset(1.4 * scl, 0, primarySpanDeg);
-      const [swTxtX, swTxtY] = rotateOffset(2.5 * scl, 1.4 * scl, primarySpanDeg);
-      pushPoleAttach('CHAVES', swBlock, swBaseX / scl, swBaseY / scl, primarySpanDeg);
+      const swDeg = resolveEquipmentSideAngleDeg(
+        isKnife ? pt.ladoChaveFaca : pt.ladoChaveFusivel,
+        poleRotDeg,
+        primarySpanDeg,
+      );
+      const [swBaseX, swBaseY] = rotateOffset(1.4 * scl, 0, swDeg);
+      const [swTxtX, swTxtY] = rotateOffset(2.6 * scl, 1.2 * scl, swDeg);
       out.push(
-        '0',
-        'TEXT',
-        '8',
-        'CHAVES',
-        '62',
-        String(aci),
-        '10',
-        (ptCoords.easting + swTxtX).toFixed(3),
-        '20',
-        (ptCoords.northing + swTxtY).toFixed(3),
-        '30',
-        z,
-        '40',
-        '0.7',
-        '1',
-        cleanDxfText(swText),
+        '0', 'INSERT', '8', 'EQUIPAMENTOS', '62', String(aci),
+        '2', swBlock,
+        '10', (ptCoords.easting + swBaseX).toFixed(3),
+        '20', (ptCoords.northing + swBaseY).toFixed(3),
+        '30', z,
+        '41', sclStr, '42', sclStr, '43', sclStr,
+        '50', String(((Math.round(swDeg) % 360) + 360) % 360),
+        '0', 'TEXT', '8', 'EQUIPAMENTOS', '62', String(aci),
+        '10', (ptCoords.easting + swTxtX).toFixed(3),
+        '20', (ptCoords.northing + swTxtY).toFixed(3),
+        '30', z,
+        '40', '0.7',
+        '1', cleanDxfText(swText),
       );
     }
 
@@ -1685,19 +1735,53 @@ export function generateDxfString(bundle: ExportBundle): string {
       }
     }
 
-    // Ramal de Ligação / Padrão de Entrada (ND-5.1 / ND-5.2)
-    const dropTag = formatServiceDropTag(pt.serviceDrop);
-    if (dropTag) {
-      const [dx, dy] = rotateOffset(0, -6.5 * scl, rot);
+    // Ramal de Ligação / Padrão de Entrada multi-lado (ND-5.1 / ND-5.2) + Caixa de Ramal
+    const dropItems = resolvePoleServiceDropItems(pt.serviceDrop);
+    if (pt.serviceDrop?.hasCaixaRamal) {
+      out.push(
+        '0',
+        'TEXT',
+        '8',
+        'RAMAIS_ND51_ND52',
+        '62',
+        '2',
+        '10',
+        (ptCoords.easting + 1.4).toFixed(3),
+        '20',
+        (ptCoords.northing - 1.4).toFixed(3),
+        '30',
+        z,
+        '40',
+        '0.55',
+        '1',
+        cleanDxfText(
+          `CX. RAMAL${pt.serviceDrop.caixaRamalQtd ? ` (${pt.serviceDrop.caixaRamalQtd} MED.)` : ''}`,
+        ),
+      );
+    }
+    const leftDrops = dropItems.filter((it) => it.lado === 'MESMO_LADO_ATRAS');
+    const rightDrops = dropItems.filter((it) => it.lado === 'LADO_OPOSTO_TRAVESSIA');
+    for (const item of dropItems) {
+      const isOpp = item.lado === 'LADO_OPOSTO_TRAVESSIA';
+      const sameSide = isOpp ? rightDrops : leftDrops;
+      const sideIdx = Math.max(0, sameSide.indexOf(item));
+      const fanDeg = (sideIdx - (sameSide.length - 1) / 2) * 14;
+      const dropLen = Math.max(4.5, Math.min(25, item.distanciaMeters ?? 6.5));
+      const dropAngle = primarySpanDeg + (isOpp ? 90 : -90) + fanDeg;
+      const [dx, dy] = rotateOffset(dropLen * scl, 0, dropAngle);
       const endX = (ptCoords.easting + dx).toFixed(3);
       const endY = (ptCoords.northing + dy).toFixed(3);
+      const condSuffix =
+        item.condicaoDeslocamento === 'REQUER_SUBSTITUICAO'
+          ? ' [SUBSTITUIR RAMAL]'
+          : '';
       out.push(
         '0',
         'LINE',
         '8',
         'RAMAIS_ND51_ND52',
         '62',
-        '4',
+        isOpp ? '2' : '4',
         '10',
         e,
         '20',
@@ -1715,7 +1799,7 @@ export function generateDxfString(bundle: ExportBundle): string {
         '8',
         'RAMAIS_ND51_ND52',
         '62',
-        '4',
+        isOpp ? '2' : '4',
         '10',
         endX,
         '20',
@@ -1725,7 +1809,9 @@ export function generateDxfString(bundle: ExportBundle): string {
         '40',
         '0.6',
         '1',
-        cleanDxfText(dropTag),
+        cleanDxfText(
+          `${formatSingleRamalItemTag(item)} (${isOpp ? 'Travessia' : 'Mesmo Lado'}${item.distanciaMeters ? ` ${item.distanciaMeters}m` : ''})${condSuffix}`,
+        ),
       );
     }
   }

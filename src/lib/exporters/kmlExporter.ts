@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { CEMIG_COLORS } from '../../types/models';
+import { formatRemoPoleSpec } from '../remoCemigFormatting';
 import { dataUrlToUint8Array, type ExportBundle } from './types';
 
 function escapeXml(str: string): string {
@@ -11,6 +12,10 @@ function escapeXml(str: string): string {
     .replace(/'/g, '&apos;');
 }
 
+function fmtCoord(lng: number, lat: number): string {
+  return `${lng.toFixed(7)},${lat.toFixed(7)},0`;
+}
+
 export function generateKmlString(
   bundle: ExportBundle,
   embedKmzImages = false,
@@ -18,7 +23,7 @@ export function generateKmlString(
   const { project, points, spans, photos, prunings } = bundle;
   const pointMap = new Map(points.map((p) => [p.id, p]));
 
-  const styles = (['IMPLANTAR', 'EXISTENTE', 'RETIRAR'] as const)
+  const styles = (['IMPLANTAR', 'EXISTENTE', 'RETIRAR', 'DESLOCAR'] as const)
     .map((status) => {
       const spec = CEMIG_COLORS[status];
       return `
@@ -29,6 +34,7 @@ export function generateKmlString(
       <Icon>
         <href>http://maps.google.com/mapfiles/kml/shapes/placemark_circle.png</href>
       </Icon>
+      <hotSpot x="0.5" y="0.5" xunits="fraction" yunits="fraction"/>
     </IconStyle>
     <LineStyle>
       <color>${spec.kmlAbgr}</color>
@@ -42,7 +48,7 @@ export function generateKmlString(
     .map((pt) => {
       const ptPhotos = photos.filter((ph) => ph.pointId === pt.id);
       const imgHtml = ptPhotos
-        .map((ph, idx) =>
+        .map((_, idx) =>
           embedKmzImages
             ? `<p><img src="images/${pt.code}_${idx + 1}.jpg" width="320" /></p>`
             : '',
@@ -53,7 +59,7 @@ export function generateKmlString(
         <![CDATA[
           <h3>${escapeXml(pt.code)} — ${escapeXml(pt.status)}</h3>
           <p><b>UTM SIRGAS 2000 (${pt.utmZone}${pt.utmHemisphere}):</b> E ${pt.easting.toFixed(2)} m | N ${pt.northing.toFixed(2)} m | Z ${pt.elevation.toFixed(2)} m</p>
-          <p><b>Poste:</b> ${escapeXml(pt.poleType)} ${pt.poleHeightM ?? '-'}/${pt.poleLoadDaN ?? '-'} daN</p>
+          <p><b>Poste:</b> ${escapeXml(formatRemoPoleSpec(pt))}</p>
           <p><b>Estruturas:</b> MT ${escapeXml(pt.structureMt ?? '-')} | BT ${escapeXml(pt.structureBt ?? '-')}</p>
           <p><b>IP:</b> ${escapeXml(pt.luminaireType ?? '-')} | <b>Trafo:</b> ${pt.transformerKva ? `${pt.transformerKva} kVA` : '-'}</p>
           <p><b>Notas:</b> ${escapeXml(pt.notes || '-')}</p>
@@ -65,9 +71,16 @@ export function generateKmlString(
       <name>${escapeXml(pt.code)} (${escapeXml(pt.status)})</name>
       <styleUrl>#style_${pt.status}</styleUrl>
       <description>${desc}</description>
+      <ExtendedData>
+        <Data name="UTM_E"><value>${pt.easting.toFixed(2)}</value></Data>
+        <Data name="UTM_N"><value>${pt.northing.toFixed(2)}</value></Data>
+        <Data name="Cota_Z_m"><value>${pt.elevation.toFixed(2)}</value></Data>
+        <Data name="Poste"><value>${escapeXml(formatRemoPoleSpec(pt))}</value></Data>
+      </ExtendedData>
       <Point>
-        <altitudeMode>absolute</altitudeMode>
-        <coordinates>${pt.lng},${pt.lat},${pt.elevation.toFixed(2)}</coordinates>
+        <altitudeMode>clampToGround</altitudeMode>
+        <gx:altitudeMode>clampToGround</gx:altitudeMode>
+        <coordinates>${fmtCoord(pt.lng, pt.lat)}</coordinates>
       </Point>
     </Placemark>`;
     })
@@ -88,7 +101,9 @@ export function generateKmlString(
       <description>${escapeXml(`${sp.networkType} | ${instLabel} | ${sp.cableType} | ${sp.status}${sp.pavementCutType ? ` | Corte: ${sp.pavementCutType}` : ''}`)}</description>
       <LineString>
         <tessellate>1</tessellate>
-        <coordinates>${a.lng},${a.lat},${a.elevation.toFixed(2)} ${b.lng},${b.lat},${b.elevation.toFixed(2)}</coordinates>
+        <altitudeMode>clampToGround</altitudeMode>
+        <gx:altitudeMode>clampToGround</gx:altitudeMode>
+        <coordinates>${fmtCoord(a.lng, a.lat)} ${fmtCoord(b.lng, b.lat)}</coordinates>
       </LineString>
     </Placemark>`;
     })
@@ -102,7 +117,9 @@ export function generateKmlString(
       <name>${escapeXml(ann.text ?? '')}</name>
       <description>Anotação de Texto Livre Georreferenciada</description>
       <Point>
-        <coordinates>${ann.lng},${ann.lat},0</coordinates>
+        <altitudeMode>clampToGround</altitudeMode>
+        <gx:altitudeMode>clampToGround</gx:altitudeMode>
+        <coordinates>${fmtCoord(ann.lng, ann.lat)}</coordinates>
       </Point>
     </Placemark>`,
     )
@@ -131,15 +148,22 @@ export function generateKmlString(
       <name>${escapeXml(pd.code)} — Poda ${escapeXml(pd.pruningType)}</name>
       <styleUrl>#style_RETIRAR</styleUrl>
       <description>${desc}</description>
+      <ExtendedData>
+        <Data name="UTM_E"><value>${pd.easting.toFixed(2)}</value></Data>
+        <Data name="UTM_N"><value>${pd.northing.toFixed(2)}</value></Data>
+        <Data name="Cota_Z_m"><value>${pd.elevation.toFixed(2)}</value></Data>
+      </ExtendedData>
       <Point>
-        <coordinates>${pd.lng},${pd.lat},${pd.elevation.toFixed(2)}</coordinates>
+        <altitudeMode>clampToGround</altitudeMode>
+        <gx:altitudeMode>clampToGround</gx:altitudeMode>
+        <coordinates>${fmtCoord(pd.lng, pd.lat)}</coordinates>
       </Point>
     </Placemark>`;
     })
     .join('\n');
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<kml xmlns="http://www.opengis.net/kml/2.2">
+<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">
   <Document>
     <name>${escapeXml(project.name)} — Havoc CEMIG</name>
     <description>${escapeXml(`${project.municipality} | ${project.concessionaire} | Datum ${project.datum}`)}</description>
@@ -180,7 +204,6 @@ export async function generateKmzBlob(bundle: ExportBundle): Promise<Blob> {
         }
       });
     }
-
     for (const pd of bundle.prunings) {
       const src = pd.photoThumbnailDataUrl || pd.photoDataUrl;
       if (src && src.startsWith('data:image/')) {

@@ -13,6 +13,113 @@ function getLastTableY(doc: jsPDF, fallbackY: number): number {
   return docAny.lastAutoTable?.finalY ?? fallbackY;
 }
 
+function drawFullExtentOverviewPdf(
+  doc: jsPDF,
+  bundle: ExportBundle,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  const ptMap = new Map(bundle.points.map((p) => [p.id, p]));
+  const allE: number[] = [];
+  const allN: number[] = [];
+  for (const p of bundle.points) {
+    allE.push(p.easting);
+    allN.push(p.northing);
+  }
+  for (const pd of bundle.prunings ?? []) {
+    allE.push(pd.easting);
+    allN.push(pd.northing);
+  }
+
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.35);
+  doc.rect(x, y, w, h, 'FD');
+
+  if (allE.length === 0) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Sem pontos georreferenciados para croqui geral.', x + w / 2, y + h / 2, {
+      align: 'center',
+    });
+    return;
+  }
+
+  const rawMinE = Math.min(...allE);
+  const rawMaxE = Math.max(...allE);
+  const rawMinN = Math.min(...allN);
+  const rawMaxN = Math.max(...allN);
+  const spanE = Math.max(20, rawMaxE - rawMinE);
+  const spanN = Math.max(20, rawMaxN - rawMinN);
+  // FitBounds com 15% de margem de respiro
+  const padE = spanE * 0.15;
+  const padN = spanN * 0.15;
+  const minE = rawMinE - padE;
+  const maxE = rawMaxE + padE;
+  const minN = rawMinN - padN;
+  const maxN = rawMaxN + padN;
+
+  const effW = maxE - minE;
+  const effN = maxN - minN;
+  const scale = Math.min((w - 8) / effW, (h - 10) / effN);
+  const offX = x + (w - effW * scale) / 2;
+  const offY = y + 4 + (h - 8 - effN * scale) / 2;
+
+  const toPt = (e: number, n: number) => ({
+    px: offX + (e - minE) * scale,
+    py: offY + (maxN - n) * scale,
+  });
+
+  const statusColor = (status: string): [number, number, number] => {
+    if (status === 'IMPLANTAR') return [239, 68, 68];
+    if (status === 'RETIRAR') return [22, 163, 74];
+    if (status === 'DESLOCAR') return [245, 158, 11];
+    return [37, 99, 235];
+  };
+
+  for (const sp of bundle.spans) {
+    const a = ptMap.get(sp.fromPointId);
+    const b = ptMap.get(sp.toPointId);
+    if (!a || !b) continue;
+    const pa = toPt(a.easting, a.northing);
+    const pb = toPt(b.easting, b.northing);
+    const col = statusColor(sp.status);
+    doc.setDrawColor(...col);
+    doc.setLineWidth(sp.networkType === 'MT' ? 0.55 : 0.35);
+    doc.line(pa.px, pa.py, pb.px, pb.py);
+  }
+
+  for (const pd of bundle.prunings ?? []) {
+    const c = toPt(pd.easting, pd.northing);
+    doc.setFillColor(34, 197, 94);
+    doc.circle(c.px, c.py, 1.1, 'F');
+  }
+
+  for (const pt of bundle.points) {
+    const c = toPt(pt.easting, pt.northing);
+    const col = statusColor(pt.status);
+    doc.setDrawColor(...col);
+    doc.setFillColor(...col);
+    doc.circle(c.px, c.py, 1.35, pt.status === 'IMPLANTAR' ? 'FD' : 'D');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(5.8);
+    doc.setTextColor(15, 23, 42);
+    doc.text(pt.code, c.px + 1.8, c.py - 1.0);
+  }
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.2);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    `Enquadramento Total (fitBounds +15%): ${bundle.points.length} poste(s) • ${bundle.spans.length} vão(s) • SIRGAS 2000 UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`,
+    x + 3,
+    y + h - 2,
+  );
+}
+
 export function generatePdfBlob(
   bundle: ExportBundle,
   croquiDataUrl?: string,
@@ -115,22 +222,26 @@ export function generatePdfBlob(
 
   y = getLastTableY(doc, y + 35) + 8;
 
-  // Croqui image if captured
+  // Croqui geral da rede (captura se disponível ou enquadramento total fitBounds vetorial)
+  if (y > 168) {
+    doc.addPage();
+    y = 16;
+  }
+  doc.setFontSize(11);
+  doc.setFont('helvetica', 'bold');
+  doc.text('2. Croqui Esquemático da Rede (Cores CEMIG — Enquadramento Total)', 14, y);
+  y += 4;
   if (croquiDataUrl && croquiDataUrl.startsWith('data:image/')) {
-    if (y > 170) {
-      doc.addPage();
-      y = 16;
-    }
-    doc.setFontSize(11);
-    doc.setFont('helvetica', 'bold');
-    doc.text('2. Croqui Esquemático da Rede (Cores CEMIG)', 14, y);
-    y += 4;
     try {
       doc.addImage(croquiDataUrl, 'PNG', 14, y, 182, 95);
       y += 102;
     } catch {
-      y += 6;
+      drawFullExtentOverviewPdf(doc, bundle, 14, y, 182, 95);
+      y += 102;
     }
+  } else {
+    drawFullExtentOverviewPdf(doc, bundle, 14, y, 182, 95);
+    y += 102;
   }
 
   // Coordinates Table
@@ -144,20 +255,57 @@ export function generatePdfBlob(
 
   autoTable(doc, {
     startY: y + 3,
-    head: [['ID', 'Situação', 'Poste', 'MT / BT', 'IP / Trafo', 'Este (E)', 'Norte (N)', 'Cota Z']],
-    body: bundle.points.map((pt) => [
-      pt.code,
-      pt.status,
-      `${pt.poleType === 'DUPLO_T' ? 'DT' : 'CIRC'} ${pt.poleHeightM ?? '-'}/${pt.poleLoadDaN ?? '-'}`,
-      `${pt.structureMt ?? '-'} / ${pt.structureBt ?? '-'}`,
-      `${pt.luminaireType ?? '-'}${pt.transformerKva ? ` | ${pt.transformerKva}kVA` : ''}`,
-      pt.easting.toFixed(2),
-      pt.northing.toFixed(2),
-      `${pt.elevation.toFixed(2)}m`,
-    ]),
+    head: [
+      [
+        'ID',
+        'Situação',
+        'Poste',
+        'MT / BT',
+        'IP / Trafo',
+        'Este (E)',
+        'Norte (N)',
+        'Cota Z',
+        'Observações / Deslocamento',
+      ],
+    ],
+    body: bundle.points.map((pt) => {
+      const obsParts: string[] = [];
+      if (pt.status === 'DESLOCAR') {
+        obsParts.push(
+          `DESLOCAR${pt.displacementTargetCode ? ` -> ${pt.displacementTargetCode}` : ''}${pt.displacementDistanceM ? ` (${pt.displacementDistanceM.toFixed(1)}m)` : ''}${pt.displacementReason ? ` — ${pt.displacementReason}` : ''}`,
+        );
+      }
+      if (pt.serviceDrop) {
+        const ladoLbl =
+          pt.serviceDrop.ladoRamal === 'LADO_OPOSTO_TRAVESSIA'
+            ? 'Travessia'
+            : 'Mesmo lado';
+        const condLbl =
+          pt.serviceDrop.condicaoDeslocamento === 'REQUER_SUBSTITUICAO'
+            ? 'Substituir ramal'
+            : 'Alcançável';
+        obsParts.push(
+          `Ramal: ${ladoLbl}${pt.serviceDrop.distanciaMeters ? ` ${pt.serviceDrop.distanciaMeters}m` : ''} (${condLbl})`,
+        );
+      }
+      if (pt.notes?.trim()) {
+        obsParts.push(pt.notes.trim());
+      }
+      return [
+        pt.code,
+        pt.status,
+        `${pt.poleType === 'DUPLO_T' ? 'DT' : 'CIRC'} ${pt.poleHeightM ?? '-'}/${pt.poleLoadDaN ?? '-'}`,
+        `${pt.structureMt ?? '-'} / ${pt.structureBt ?? '-'}`,
+        `${pt.luminaireType ?? '-'}${pt.transformerKva ? ` | ${pt.transformerKva}kVA` : ''}`,
+        pt.easting.toFixed(2),
+        pt.northing.toFixed(2),
+        `${pt.elevation.toFixed(2)}m`,
+        obsParts.join(' | ') || '-',
+      ];
+    }),
     theme: 'striped',
-    headStyles: { fillColor: [30, 41, 59], fontSize: 7.5 },
-    styles: { fontSize: 7.2, cellPadding: 1.5 },
+    headStyles: { fillColor: [30, 41, 59], fontSize: 7.0 },
+    styles: { fontSize: 6.8, cellPadding: 1.4 },
   });
 
   y = getLastTableY(doc, y + 30) + 8;

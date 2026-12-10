@@ -1,6 +1,7 @@
 export type PoleStatus = 'IMPLANTAR' | 'EXISTENTE' | 'RETIRAR' | 'DESLOCAR';
 
 export type PoleType =
+  | 'NAO_DEFINIDO'
   | 'CIRCULAR'
   | 'DUPLO_T'
   | 'MADEIRA'
@@ -168,10 +169,13 @@ export interface CroquiLayerVisibility {
   buildingsAndFences: boolean;
 }
 
+export type CroquiGridStyle = 'SUBTLE' | 'CROSSES' | 'OFF';
+
 export interface ProjectCroquiSettings {
   basemapMode: CroquiBasemapMode;
   satOpacity: number;
   showGrid: boolean;
+  gridStyle?: CroquiGridStyle;
   showPrunings: boolean;
   showClearances: boolean;
   zoom?: number;
@@ -182,7 +186,7 @@ export interface ProjectCroquiSettings {
   labelScale?: number;
   exportMode?: 'AUTO_SCALE' | 'MANUAL';
   exportScaleDenom?: 500 | 1000 | 2000;
-  exportFormatRule?: 'AUTO' | 'A4' | 'A3' | 'A2' | 'A1';
+  exportFormatRule?: 'AUTO' | 'A4' | 'A3' | 'A2' | 'A1' | 'A0';
   layerVisibility?: CroquiLayerVisibility;
   showDetail1200?: boolean;
 }
@@ -260,6 +264,24 @@ export type CounterPoleTieType =
   | 'POSTE_A_POSTE'
   | 'CRUZETA_A_CRUZETA';
 
+export type EquipmentSide = 'ESQUERDA' | 'DIREITA' | 'FRENTE' | 'ATRAS';
+export type PrBtSide = 'ESQUERDA' | 'DIREITA';
+export type SingleRamalSide = 'MESMO_LADO_ATRAS' | 'LADO_OPOSTO_TRAVESSIA';
+export type RamalSide = SingleRamalSide | 'AMBOS_OS_LADOS';
+export type RamalDisplacementCondition = 'ALCANCAVEL' | 'REQUER_SUBSTITUICAO';
+
+export interface PoleServiceDropItem {
+  id: string;
+  lado: SingleRamalSide;
+  norm: 'ND-5.1' | 'ND-5.2';
+  phaseType: 'MONOFASICO' | 'BIFASICO' | 'TRIFASICO' | 'COLETIVA_MULTIPLOS_MEDIDORES';
+  metersCount?: number;
+  distanciaMeters?: number;
+  pontaleteM?: number;
+  condicaoDeslocamento?: RamalDisplacementCondition;
+  notes?: string;
+}
+
 export interface ServiceDropSpec {
   norm: 'ND-5.1' | 'ND-5.2';
   phaseType:
@@ -272,6 +294,20 @@ export interface ServiceDropSpec {
   targetLat?: number;
   targetLng?: number;
   label?: string;
+  /** Lado do ramal em relação ao poste / rua */
+  ladoRamal?: RamalSide;
+  /** Distância até o padrão / consumidor em metros */
+  distanciaMeters?: number;
+  /** Condição do ramal em caso de deslocamento de poste */
+  condicaoDeslocamento?: RamalDisplacementCondition;
+  /** Indica se há Caixa de Ramal / Medição instalada neste ponto */
+  hasCaixaRamal?: boolean;
+  /** Quantidade de caixas / medidores na caixa de ramal */
+  caixaRamalQtd?: number;
+  /** Observações da caixa de ramal */
+  caixaRamalObs?: string;
+  /** Lista detalhada de ramais por lado (permite saída simultânea em ambos os lados) */
+  items?: PoleServiceDropItem[];
 }
 
 export interface SurveyPoint {
@@ -310,14 +346,27 @@ export interface SurveyPoint {
   transformerPhase?: 'MONOFASICO' | 'TRIFASICO';
   transformerCategory?: TransformerCategory; // Normal, Exclusivo, Chave Deslocada
   blockRotationDeg?: number;
+  /** Rotação do Poste Duplo T (DT) ou seta DESLOCAR em graus (sincronizada com blockRotationDeg) */
+  rotationDeg?: number;
   blockScale?: number;
   specialEquipment?: SpecialEquipmentType[]; // Religador, Chave Fusível, Banco Capacitores, Medição BIT
   hasSurgeArrester?: boolean; // Para-raios MT
   hasSurgeArresterBt?: boolean; // Para-raios BT
+  /** Lado do Para-raios de BT (padrão automático oposto ao aterramento) */
+  ladoPrBt?: PrBtSide;
+  /** Lado independente da Chave Fusível / Câmara de Extinção */
+  ladoChaveFusivel?: EquipmentSide;
+  /** Lado independente da Chave Faca / Seccionadora */
+  ladoChaveFaca?: EquipmentSide;
   hasBtSectioning?: boolean; // Bloco 5: Seccionamento de BT
   btSectioningSpanId?: string;
   btSectioningLabel?: 'NONE' | 'SECCIONAMENTO BT' | 'CONECTAR BT';
   hasDeadEndArrows?: boolean; // Opção manual "Encabeçamento de Rede"
+  /** Destino vinculado quando status === 'DESLOCAR' */
+  displacementTargetPointId?: string;
+  displacementTargetCode?: string;
+  displacementDistanceM?: number;
+  displacementReason?: string;
   pendingSync?: boolean;
   switchType?: SwitchType;
   luminaireType?: string; // e.g. "LED 150W", "VS 250W"
@@ -702,6 +751,8 @@ export interface ClearanceRecord {
   northRotationDeg: number;
   flyingTapActive?: boolean;
   formSide?: string;
+  /** Lado da edificação em relação ao eixo da rede (detecção automática por produto vetorial ou manual) */
+  ladoEdificacao?: 'ESQUERDO' | 'DIREITO';
   linkedPoles: Record<string, string>; // e.g. { P1: pointId, P2: pointId }
   customBuildingPolyUtm?: Array<{ easting: number; northing: number }>;
   dimensions: Record<string, number>;
@@ -729,6 +780,11 @@ export interface ServiceDropRecord {
   compliant: boolean;
   nonConformityReason?: string;
   patternType: 'TIPO_A' | 'TIPO_B' | 'TIPO_C' | 'AGRUPADO';
+  ladoRamal?: RamalSide;
+  distanciaMeters?: number;
+  pontaleteM?: number;
+  norm?: 'ND-5.1' | 'ND-5.2';
+  condicaoDeslocamento?: RamalDisplacementCondition;
   notes: string;
   createdAt: string;
 }

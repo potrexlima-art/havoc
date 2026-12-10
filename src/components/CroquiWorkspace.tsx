@@ -47,8 +47,10 @@ import {
   type ClearanceRecord,
   type CroquiAnnotation,
   type CroquiBasemapMode,
+  type CroquiGridStyle,
   type CroquiLayerVisibility,
   type ElevationSource,
+  type EquipmentSide,
   type FenceRecord,
   type FenceType,
   type GnssFixQuality,
@@ -61,6 +63,7 @@ import {
   type PavementCutType,
   type PlacedCemigBlock,
   type PoleStatus,
+  type PrBtSide,
   type Project,
   type ProjectCroquiSettings,
   type PruningRecord,
@@ -139,24 +142,23 @@ import {
   collectProjectLuminaireLegend,
   formatCleanLuminaireBalloon,
   formatCounterPoleTieLabel,
+  formatCroquiLuminaireTag,
   formatPoleCurbClearanceTag,
   formatPoleNumberBalloon,
   formatRemoPoleSpec,
   resolvePointGuyingAnchors,
   resolveRemovalAnnotation,
 } from '../lib/remoCemigFormatting';
-import { formatServiceDropTag } from '../lib/cemigNormsCatalog';
 import { generateDxfString } from '../lib/exporters/dxfExporter';
 import { PhotoGalleryEditor } from './PhotoGalleryEditor';
 import { getFencePhotos, readFileAsDataUrl } from '../lib/photoAttachments';
 import {
   type CroquiSheetFormat,
-  generateCroquiA4PdfBlob,
-  generateMultiSheetCroquiPdfBlob,
   renderCroquiSvgToA4CanvasPng,
 } from '../lib/exporters/croquiA4Exporter';
+import { generateCroquiMultipagePdf } from '../lib/exporters/croquiPdfGenerator';
 import {
-  planRealScaleSheets,
+  planDynamicA4CorridorSheets,
   type AutoSheetFormatRule,
   type RealEngineeringScale,
   type SheetArticulationFrame,
@@ -273,9 +275,13 @@ interface CroquiWorkspaceProps {
     pointId: string,
     patch: {
       blockRotationDeg?: number;
+      rotationDeg?: number;
       blockScale?: number;
       guyingAnchors?: GuyingAnchor[];
       guyWireAzimuthDeg?: number;
+      ladoPrBt?: PrBtSide;
+      ladoChaveFusivel?: EquipmentSide;
+      ladoChaveFaca?: EquipmentSide;
     },
   ) => Promise<void>;
   onOpenClearance?: () => void;
@@ -604,6 +610,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     project.croquiSettings?.exportFormatRule ?? 'AUTO',
   );
   const [selectedSheetIdx, setSelectedSheetIdx] = useState<number>(0);
+  const [sheetViewEnabled, setSheetViewEnabled] = useState<boolean>(true);
   const [exportSheetOverride, setExportSheetOverride] =
     useState<SheetArticulationFrame | null>(null);
   const [exportProgressText, setExportProgressText] = useState<string>('');
@@ -641,6 +648,20 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   const [showGrid, setShowGrid] = useState(
     project.croquiSettings?.showGrid ?? true,
   );
+  const [gridStyle, setGridStyle] = useState<CroquiGridStyle>(
+    project.croquiSettings?.gridStyle ??
+      (project.croquiSettings?.showGrid === false ? 'OFF' : 'SUBTLE'),
+  );
+  const cycleGridStyle = useCallback(() => {
+    setGridStyle((prev) => {
+      const next: CroquiGridStyle =
+        prev === 'SUBTLE' ? 'CROSSES' : prev === 'CROSSES' ? 'OFF' : 'SUBTLE';
+      const nextShow = next !== 'OFF';
+      setShowGrid(nextShow);
+      onUpdateProjectCroquiSettings?.({ gridStyle: next, showGrid: nextShow });
+      return next;
+    });
+  }, [onUpdateProjectCroquiSettings]);
   const [showPrunings, setShowPrunings] = useState(
     project.croquiSettings?.showPrunings ?? true,
   );
@@ -665,6 +686,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       dN: project.croquiSettings?.panDN ?? 0,
     });
     setShowGrid(project.croquiSettings?.showGrid ?? true);
+    setGridStyle(
+      project.croquiSettings?.gridStyle ??
+        (project.croquiSettings?.showGrid === false ? 'OFF' : 'SUBTLE'),
+    );
     setShowPrunings(project.croquiSettings?.showPrunings ?? true);
     setShowClearances(project.croquiSettings?.showClearances ?? true);
     setShowDetail1200(project.croquiSettings?.showDetail1200 ?? false);
@@ -794,29 +819,24 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 
   const paginationPlan = useMemo(
     () =>
-      planRealScaleSheets({
+      planDynamicA4CorridorSheets({
         project,
         points,
-        vectorDrawings,
-        fences,
+        spans,
         prunings,
         clearances,
-        cemigBlocks,
-        scaleDenom: realScaleDenom,
-        formatRule: autoFormatRule,
-        preferredOrientation:
-          autoFormatRule === 'AUTO' ? 'AUTO' : a4Orientation,
+        preferredScaleDenom: realScaleDenom,
+        sheetFormat: autoFormatRule,
+        orientation: autoFormatRule === 'AUTO' ? 'LANDSCAPE' : a4Orientation,
         marginMm: a4MarginMm,
         includeCemigStamp: a4IncludeStamp,
       }),
     [
       project,
       points,
-      vectorDrawings,
-      fences,
+      spans,
       prunings,
       clearances,
-      cemigBlocks,
       realScaleDenom,
       autoFormatRule,
       a4Orientation,
@@ -825,16 +845,53 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     ],
   );
 
+  const safeSheetIdx = Math.max(
+    0,
+    Math.min(Math.max(0, paginationPlan.sheets.length - 1), selectedSheetIdx),
+  );
+  const activeSheet: SheetArticulationFrame | null =
+    paginationPlan.sheets.length > 1 && sheetViewEnabled
+      ? paginationPlan.sheets[safeSheetIdx] ?? null
+      : null;
+
+  const focusSheetFrame = useCallback(
+    (nextIdx: number) => {
+      const clamped = Math.max(
+        0,
+        Math.min(Math.max(0, paginationPlan.sheets.length - 1), nextIdx),
+      );
+      setSelectedSheetIdx(clamped);
+      setSheetViewEnabled(true);
+      setZoom(1);
+      setPanUtm({ dE: 0, dN: 0 });
+    },
+    [paginationPlan.sheets.length],
+  );
+
+  // Enquadramento efetivo: quando houver múltiplas folhas articuladas e modo Folha ativo,
+  // centraliza na folha atual (277m × 165m em 1:1.000) mantendo Zoom e Pan livres sobre ela.
+  const effectiveBaseExtent = useMemo(() => {
+    if (activeSheet && !exportSheetOverride) {
+      return {
+        minE: activeSheet.minE,
+        maxE: activeSheet.maxE,
+        minN: activeSheet.minN,
+        maxN: activeSheet.maxN,
+      };
+    }
+    return baseExtent;
+  }, [activeSheet, exportSheetOverride, baseExtent]);
+
   // Synchronized EPSG:3857 Web Mercator <-> UTM <-> SVG projection (single shared viewport & worldToCanvas)
   const proj = useMemo(() => {
     const viewport = createCroquiViewport({
-      baseExtent,
+      baseExtent: effectiveBaseExtent,
       zoom,
       panDE: panUtm.dE,
       panDN: panUtm.dN,
       drawW: DRAW_W,
       drawH: H,
-      pad: PAD,
+      pad: activeSheet && !exportSheetOverride ? 12 : PAD,
       utmZone: project.utmZone,
       utmHemisphere: project.utmHemisphere,
       exportSheetOverride,
@@ -859,7 +916,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       cy: viewport.cy,
     };
   }, [
-    baseExtent,
+    effectiveBaseExtent,
+    activeSheet,
     zoom,
     panUtm,
     DRAW_W,
@@ -870,16 +928,14 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     exportSheetOverride,
   ]);
 
-  // Escala proporcional ao nível de zoom (piso mínimo em zoom afastado; cresce continuamente ao aproximar; 1.0 na folha)
-  const visualZoomScale = exportSheetOverride
-    ? 1
-    : Math.max(0.45, Number(Math.pow(zoom, 0.65).toFixed(3)));
+  // Tamanho proporcional REAL dos símbolos dos postes em metros UTM do terreno:
+  // raio equivalente a 2.2m no mundo UTM, limitado entre 4px (mín.) e 10px (máx.) na tela (raio nativo do símbolo = 9px).
+  const poleRadiusPx = Math.max(4, Math.min(10, 2.2 * proj.scalePxPerM));
+  const visualZoomScale = Number((poleRadiusPx / 9).toFixed(3));
 
-  // Escala exclusiva dos blocos de informação / etiquetas:
-  // dimensionada em metros UTM reais (largura mínima equivalente a ~14m-18m na escala do croqui),
-  // cresce linearmente junto com o mapa ao aproximar (nunca diminui no Zoom In), com piso legível
-  // em zooms muito afastados, multiplicada pelo controle manual A- / 1:1 / A+ (70% a 200%).
-  const worldInfoScale = Math.max(0.72, proj.scalePxPerM / 7.2);
+  // Escala compacta proporcional dos blocos de informação / etiquetas:
+  // acompanha diretamente o controle manual A- (70%) .. 1:1 .. A+ (200%) sem cobrir postes vizinhos.
+  const worldInfoScale = Math.max(0.55, Math.min(1.12, proj.scalePxPerM / 6.2));
   const infoBlockScale = Number((worldInfoScale * labelScale).toFixed(3));
 
   // Keep mutable cameraRef synchronized with committed React state
@@ -1935,71 +1991,90 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         return;
       }
 
+      if (format === 'PDF') {
+        const pdfMode =
+          basemapMode === 'SATELLITE' || basemapMode === 'DUAL_SPLIT'
+            ? 'SATELLITE'
+            : 'WHITE_CAD';
+        const chosenFormat: AutoSheetFormatRule =
+          exportMode === 'AUTO_SCALE' ? autoFormatRule : a4Format;
+        const chosenOrientation: 'LANDSCAPE' | 'PORTRAIT' =
+          exportMode === 'AUTO_SCALE' && autoFormatRule === 'AUTO'
+            ? 'LANDSCAPE'
+            : a4Orientation;
+        const projectWithFreshOffsets: Project = {
+          ...project,
+          croquiSettings: {
+            ...(project.croquiSettings ?? {
+              basemapMode,
+              satOpacity,
+              showGrid,
+              showPrunings,
+              showClearances,
+            }),
+            labelOffsets: {
+              ...(project.croquiSettings?.labelOffsets ?? {}),
+              ...latestLabelOffsetsRef.current,
+            },
+            labelScale,
+            gridStyle,
+            showGrid: gridStyle !== 'OFF',
+          },
+        };
+        const { blob: pdfBlob, plan } = await generateCroquiMultipagePdf(
+          {
+            project: projectWithFreshOffsets,
+            points,
+            spans,
+            fences,
+            annotations,
+            prunings,
+            clearances,
+            vectorDrawings,
+            technicalSections,
+            cemigBlocks,
+            photos: [],
+            serviceDrops: [],
+          },
+          {
+            mode: pdfMode,
+            includeKmlInPdf: includeKmlInPdf && Boolean(project.kmlOverlay?.visible),
+            scaleDenom: exportMode === 'AUTO_SCALE' ? realScaleDenom : undefined,
+            sheetFormat: chosenFormat,
+            orientation: chosenOrientation,
+            marginMm: a4MarginMm,
+            includeCemigStamp: a4IncludeStamp,
+            gridStyle,
+            satelliteProvider,
+            onProgress: (cur, tot, code) => {
+              setExportProgressText(
+                `Gerando ${chosenFormat === 'AUTO' ? 'A4' : chosenFormat} • Folha ${code} (${cur}/${tot})...`,
+              );
+            },
+          },
+        );
+        const filename = buildServiceExportFilename(
+          project.name,
+          `${pdfMode === 'SATELLITE' ? '01_Croqui_Satelite' : '02_Croqui_Fundo_Branco'}_${plan.format}_1_${plan.scaleDenom}_${String(plan.sheets.length).padStart(2, '0')}FLS`,
+          'pdf',
+        );
+        await exportFileNativeOrWeb({
+          filename,
+          blob: pdfBlob,
+          mimeType: 'application/pdf',
+          dialogTitle: `Exportar Croqui ${plan.format} ${plan.scaleLabel} (${plan.sheets.length} folha(s))`,
+        });
+        setSnapshotStatus(
+          `PDF ${plan.format} ${plan.scaleLabel} (${plan.sheets.length} folha(s) — ${filename}) exportado!`,
+        );
+        setTimeout(() => setSnapshotStatus(''), 5000);
+        setA4ModalOpen(false);
+        return;
+      }
+
       if (exportMode === 'AUTO_SCALE' && paginationPlan.sheets.length > 0) {
         const sheets = paginationPlan.sheets;
-        if (format === 'PDF') {
-          const pages: Array<{
-            imageDataUrl: string;
-            options: Parameters<typeof renderCroquiSvgToA4CanvasPng>[1];
-          }> = [];
-          for (let i = 0; i < sheets.length; i++) {
-            const sh = sheets[i];
-            setExportProgressText(
-              `Renderizando Folha ${sh.sheetCode} (${sh.format} • ${paginationPlan.scaleLabel})...`,
-            );
-            setExportSheetOverride(sh);
-            await waitFrames();
-            const matchLines: Array<{
-              edge: 'LEFT' | 'RIGHT' | 'TOP' | 'BOTTOM';
-              label: string;
-            }> = [];
-            if (sh.prevSheet) {
-              matchLines.push({ edge: sh.prevSheet.edge, label: sh.prevSheet.label });
-            }
-            if (sh.nextSheet) {
-              matchLines.push({ edge: sh.nextSheet.edge, label: sh.nextSheet.label });
-            }
-            const opts = {
-              project,
-              sheetFormat: sh.format,
-              drawingScalePct: 100,
-              orientation: sh.orientation,
-              marginMm: a4MarginMm,
-              includeCemigStamp: a4IncludeStamp,
-              dpi: 300,
-              scaleLabel: `${paginationPlan.scaleLabel} (Escala Real)`,
-              sheetLabel: sh.sheetCode,
-              matchLines,
-              pointsCount: points.length,
-              spansCount: spans.length,
-              totalSpanM: counts.TOTAL_SPAN_M,
-              fencesCount: fences.length,
-              pruningsCount: prunings.length,
-            };
-            const { pngDataUrl } = await renderCroquiSvgToA4CanvasPng(
-              svgRef.current,
-              opts,
-            );
-            pages.push({ imageDataUrl: pngDataUrl, options: opts });
-          }
-          setExportSheetOverride(null);
-          await waitFrames();
-          const pdfBlob = generateMultiSheetCroquiPdfBlob(pages);
-          const filename = buildServiceExportFilename(
-            project.name,
-            `CROQUI_${paginationPlan.format}_1_${paginationPlan.scaleDenom}_${String(sheets.length).padStart(2, '0')}FLS`,
-            'pdf',
-          );
-          await exportFileNativeOrWeb({
-            filename,
-            blob: pdfBlob,
-            mimeType: 'application/pdf',
-            dialogTitle: `Exportar Croqui ${paginationPlan.scaleLabel} (${sheets.length} folhas)`,
-          });
-          setSnapshotStatus(
-            `PDF ${paginationPlan.format} ${paginationPlan.scaleLabel} (${sheets.length} folhas — ${filename}) exportado!`,
-          );
-        } else {
+        {
           const safeIdx = Math.max(0, Math.min(sheets.length - 1, selectedSheetIdx));
           const sh = sheets[safeIdx];
           setExportProgressText(`Renderizando PNG Folha ${sh.sheetCode}...`);
@@ -2078,21 +2153,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         svgRef.current,
         opts,
       );
-      if (format === 'PDF') {
-        const pdfBlob = generateCroquiA4PdfBlob(pngDataUrl, opts);
-        const filename = buildServiceExportFilename(
-          project.name,
-          `croqui_${a4Format}_300dpi`,
-          'pdf',
-        );
-        await exportFileNativeOrWeb({
-          filename,
-          blob: pdfBlob,
-          mimeType: 'application/pdf',
-          dialogTitle: `Exportar Croqui ${a4Format} 300 DPI (${filename})`,
-        });
-        setSnapshotStatus(`Croqui ${a4Format} 300 DPI (${filename}) exportado!`);
-      } else {
+      {
         const res = await fetch(pngDataUrl);
         const blob = await res.blob();
         const filename = buildServiceExportFilename(
@@ -2646,6 +2707,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         } else if (onUpdatePointBlockTransform) {
           void onUpdatePointBlockTransform(activeRot.targetId, {
             blockRotationDeg: rotatingPreviewDeg.deg,
+            rotationDeg: rotatingPreviewDeg.deg,
           });
         }
       }
@@ -3080,15 +3142,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      {/* Main Toolbar */}
+      {/* Main Toolbar — 100% responsivo com rolagem horizontal suave em celulares < 480px */}
       <div
-        className={`shrink-0 border-b px-2 sm:px-3 py-1.5 flex flex-nowrap sm:flex-wrap items-center justify-between gap-2 overflow-x-auto ${
+        className={`shrink-0 border-b px-2 sm:px-3 py-1.5 flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar flex-nowrap ${
           sunlightMode
             ? 'bg-white border-slate-300 text-slate-900'
             : 'bg-slate-900 border-slate-800 text-slate-100'
         }`}
       >
-        <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 flex-nowrap flex-shrink-0">
           {(
             [
               ['SELECT', MousePointer, 'Mover / Selecionar'],
@@ -3394,14 +3456,88 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
             </span>
           </button>
 
+          {/* Seletor de Folhas Articuladas (< Folha 01/04 >) quando a rede é extensa (>250m ou >10 postes) */}
+          {paginationPlan.sheets.length > 1 && (
+            <div
+              className="flex items-center gap-0.5 border-l border-slate-700 pl-1.5 flex-shrink-0"
+              title="Navegar entre as folhas articuladas (1:1.000 — 230m × 140m com 25m de sobreposição)"
+            >
+              <button
+                type="button"
+                onClick={() => focusSheetFrame(safeSheetIdx - 1)}
+                disabled={sheetViewEnabled && safeSheetIdx <= 0}
+                className="px-1.5 py-1 rounded-lg border border-amber-500/50 bg-amber-500/10 text-amber-300 text-[11px] font-black disabled:opacity-35 hover:bg-amber-500/20"
+                title="Folha anterior"
+              >
+                &lt;
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSheetViewEnabled((prev) => !prev);
+                  setZoom(1);
+                  setPanUtm({ dE: 0, dN: 0 });
+                }}
+                className={`px-2 py-1 rounded-lg border text-[11px] font-black whitespace-nowrap ${
+                  sheetViewEnabled
+                    ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                    : 'border-slate-700 text-slate-300'
+                }`}
+                title={
+                  sheetViewEnabled
+                    ? 'Clique para ver a obra inteira (Vista Geral)'
+                    : 'Clique para enquadrar na Folha Articulada 1:1.000'
+                }
+              >
+                {sheetViewEnabled
+                  ? `Folha ${paginationPlan.sheets[safeSheetIdx]?.sheetCode ?? '01/01'}`
+                  : `Geral (${paginationPlan.sheets.length} Fls)`}
+              </button>
+              <button
+                type="button"
+                onClick={() => focusSheetFrame(safeSheetIdx + 1)}
+                disabled={
+                  sheetViewEnabled &&
+                  safeSheetIdx >= paginationPlan.sheets.length - 1
+                }
+                className="px-1.5 py-1 rounded-lg border border-amber-500/50 bg-amber-500/10 text-amber-300 text-[11px] font-black disabled:opacity-35 hover:bg-amber-500/20"
+                title="Próxima folha"
+              >
+                &gt;
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={cycleGridStyle}
+            className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap flex-shrink-0 ${
+              gridStyle === 'OFF'
+                ? 'border-slate-700 text-slate-400'
+                : gridStyle === 'CROSSES'
+                  ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+                  : 'border-amber-500/50 bg-amber-500/10 text-amber-200'
+            }`}
+            title="Alternar estilo da grade UTM (Sutil / Cruzetas / Off) — aplicado na tela e no PDF"
+          >
+            <Grid className="w-3.5 h-3.5" />
+            <span>
+              Grade: {gridStyle === 'SUBTLE' ? 'Sutil' : gridStyle === 'CROSSES' ? 'Cruzetas' : 'Off'}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => setA4ModalOpen(true)}
-            className="px-2.5 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-black flex items-center gap-1 shadow"
-            title="Exportar Prancha A1–A4 em 300 DPI com Carimbo CEMIG"
+            className="px-2.5 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-black flex items-center gap-1 shadow whitespace-nowrap flex-shrink-0"
+            title="Exportar Prancha A4–A0 Multipágina em 300 DPI com Carimbo CEMIG"
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>Prancha A1–A4</span>
+            <span>
+              {paginationPlan.sheets.length > 1
+                ? `Prancha ${paginationPlan.format} (${paginationPlan.sheets.length} Fls)`
+                : `Prancha ${paginationPlan.format}`}
+            </span>
           </button>
 
           <button
@@ -3604,10 +3740,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
           <label className="text-[11px] flex items-center gap-1 cursor-pointer">
             <input
               type="checkbox"
-              checked={showGrid}
+              checked={gridStyle !== 'OFF'}
               onChange={(e) => {
+                const nextStyle: CroquiGridStyle = e.target.checked ? 'SUBTLE' : 'OFF';
                 setShowGrid(e.target.checked);
-                onUpdateProjectCroquiSettings?.({ showGrid: e.target.checked });
+                setGridStyle(nextStyle);
+                onUpdateProjectCroquiSettings?.({
+                  showGrid: e.target.checked,
+                  gridStyle: nextStyle,
+                });
               }}
               className="accent-amber-500"
             />
@@ -4357,7 +4498,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               ? rotatingPreviewDeg.deg
               : isManual
                 ? manualBlk!.rotationDeg
-                : polePt!.blockRotationDeg ?? 0;
+                : polePt!.rotationDeg ?? polePt!.blockRotationDeg ?? 0;
           const curScale = isManual
             ? manualBlk!.scale
             : polePt!.blockScale ?? 1;
@@ -4373,6 +4514,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
             } else if (polePt && onUpdatePointBlockTransform) {
               void onUpdatePointBlockTransform(polePt.id, {
                 blockRotationDeg: norm,
+                rotationDeg: norm,
               });
             }
           };
@@ -4471,6 +4613,103 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     <Compass className="w-3 h-3" />
                     Alinhar Bloco à Rua
                   </button>
+                  {polePt && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const spAng = poleSpanAnglesMap.get(polePt.id)?.angles[0];
+                        if (typeof spAng === 'number') {
+                          applyDeg(spAng);
+                          setSnapshotStatus(`Poste ${polePt.code} alinhado à rede (${Math.round(spAng)}°)!`);
+                          setTimeout(() => setSnapshotStatus(''), 2500);
+                        }
+                      }}
+                      className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/60 text-emerald-300 font-bold text-[10px]"
+                      title="Alinhar Poste DT / equipamento ao azimute do vão conectado"
+                    >
+                      Alinhar à Rede
+                    </button>
+                  )}
+                  {polePt && polePt.status === 'DESLOCAR' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetPt =
+                          (polePt.displacementTargetPointId
+                            ? points.find((p) => p.id === polePt.displacementTargetPointId)
+                            : undefined) ??
+                          points.find((p) => p.sequenceNumber === polePt.sequenceNumber + 1) ??
+                          points.find((p) => p.id !== polePt.id);
+                        if (targetPt) {
+                          const deg = Math.round(
+                            (Math.atan2(-(targetPt.northing - polePt.northing), targetPt.easting - polePt.easting) *
+                              180) /
+                              Math.PI,
+                          );
+                          applyDeg(deg);
+                          setSnapshotStatus(`Seta DESLOCAR apontada para ${targetPt.code}!`);
+                          setTimeout(() => setSnapshotStatus(''), 2500);
+                        }
+                      }}
+                      className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/60 text-amber-300 font-bold text-[10px]"
+                      title="Apontar seta DESLOCAR para o destino / próximo ponto"
+                    >
+                      Apontar p/ Próximo Ponto
+                    </button>
+                  )}
+                  {polePt && polePt.hasSurgeArresterBt && onUpdatePointBlockTransform && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = polePt.ladoPrBt ?? (polePt.grounding ? 'ESQUERDA' : 'DIREITA');
+                        void onUpdatePointBlockTransform(polePt.id, {
+                          ladoPrBt: cur === 'ESQUERDA' ? 'DIREITA' : 'ESQUERDA',
+                        });
+                      }}
+                      className="px-2 py-0.5 rounded bg-purple-500/20 border border-purple-400/60 text-purple-300 font-bold text-[10px]"
+                    >
+                      Inverter Lado PR-BT ↔
+                    </button>
+                  )}
+                  {polePt && polePt.switchType && onUpdatePointBlockTransform && (
+                    <div className="flex items-center gap-0.5 border-l border-slate-700 pl-1.5">
+                      <span className="text-[10px] text-amber-300 font-bold mr-0.5">Chave:</span>
+                      {(
+                        [
+                          ['ESQUERDA', 'Esq'],
+                          ['DIREITA', 'Dir'],
+                          ['FRENTE', 'Frente'],
+                          ['ATRAS', 'Atrás'],
+                        ] as const
+                      ).map(([sv, sl]) => {
+                        const isKnife = polePt.switchType === 'CHAVE_FACA';
+                        const activeSide = isKnife
+                          ? polePt.ladoChaveFaca
+                          : polePt.ladoChaveFusivel;
+                        return (
+                          <button
+                            key={sv}
+                            type="button"
+                            onClick={() =>
+                              void onUpdatePointBlockTransform(
+                                polePt.id,
+                                isKnife
+                                  ? { ladoChaveFaca: sv }
+                                  : { ladoChaveFusivel: sv },
+                              )
+                            }
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${
+                              activeSide === sv
+                                ? 'bg-amber-500 text-slate-950 border-amber-300'
+                                : 'border-slate-700 opacity-75'
+                            }`}
+                          >
+                            {sl}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1 border-l border-slate-700 pl-2">
@@ -4879,69 +5118,96 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               </g>
             )}
 
-            {/* Georeferenced SIRGAS 2000 UTM Grid */}
-            {showGrid && (
-              <g>
+            {/* Georeferenced SIRGAS 2000 UTM Grid (Sutil | Cruzetas | Off) */}
+            {gridStyle !== 'OFF' && (
+              <g pointerEvents="none">
+                {gridStyle === 'SUBTLE' && (
+                  <>
+                    {gridEastings.map((e) => {
+                      const s = proj.toSvg(e, proj.cy);
+                      return (
+                        <line
+                          key={`ge-ln-${e}`}
+                          x1={s.x}
+                          y1={0}
+                          x2={s.x}
+                          y2={H}
+                          stroke={
+                            isSatView
+                              ? 'rgba(255, 255, 255, 0.18)'
+                              : 'rgba(148, 163, 184, 0.25)'
+                          }
+                          strokeWidth={0.45}
+                        />
+                      );
+                    })}
+                    {gridNorthings.map((n) => {
+                      const s = proj.toSvg(proj.cx, n);
+                      return (
+                        <line
+                          key={`gn-ln-${n}`}
+                          x1={0}
+                          y1={s.y}
+                          x2={DRAW_W}
+                          y2={s.y}
+                          stroke={
+                            isSatView
+                              ? 'rgba(255, 255, 255, 0.18)'
+                              : 'rgba(148, 163, 184, 0.25)'
+                          }
+                          strokeWidth={0.45}
+                        />
+                      );
+                    })}
+                  </>
+                )}
+                {gridStyle === 'CROSSES' &&
+                  gridEastings.map((e) => {
+                    const sx = proj.toSvg(e, proj.cy).x;
+                    return gridNorthings.map((n) => {
+                      const sy = proj.toSvg(proj.cx, n).y;
+                      const cStroke = isSatView
+                        ? 'rgba(255, 255, 255, 0.45)'
+                        : 'rgba(100, 116, 139, 0.48)';
+                      return (
+                        <g key={`gc-${e}-${n}`}>
+                          <line x1={sx - 4.5} y1={sy} x2={sx + 4.5} y2={sy} stroke={cStroke} strokeWidth={0.65} />
+                          <line x1={sx} y1={sy - 4.5} x2={sx} y2={sy + 4.5} stroke={cStroke} strokeWidth={0.65} />
+                        </g>
+                      );
+                    });
+                  })}
+                {/* Coordenadas UTM nítidas nas bordas externas */}
                 {gridEastings.map((e) => {
                   const s = proj.toSvg(e, proj.cy);
                   return (
-                    <g key={`ge-${e}`}>
-                      <line
-                        x1={s.x}
-                        y1={0}
-                        x2={s.x}
-                        y2={H}
-                        stroke={gridStroke}
-                        strokeWidth={0.7}
-                        strokeDasharray="4 4"
-                      />
-                      <text
-                        x={s.x + 2}
-                        y={11}
-                        fontSize={8}
-                        fontFamily="monospace"
-                        fill={
-                          basemapMode === 'SATELLITE'
-                            ? '#CBD5E1'
-                            : sunlightMode
-                              ? '#64748B'
-                              : '#64748B'
-                        }
-                      >
-                        {e.toFixed(0)}E
-                      </text>
-                    </g>
+                    <text
+                      key={`ge-tx-${e}`}
+                      x={s.x + 2}
+                      y={11}
+                      fontSize={8}
+                      fontFamily="monospace"
+                      fontWeight="700"
+                      fill={isSatView ? '#E2E8F0' : '#475569'}
+                    >
+                      {e.toFixed(0)}E
+                    </text>
                   );
                 })}
                 {gridNorthings.map((n) => {
                   const s = proj.toSvg(proj.cx, n);
                   return (
-                    <g key={`gn-${n}`}>
-                      <line
-                        x1={0}
-                        y1={s.y}
-                        x2={DRAW_W}
-                        y2={s.y}
-                        stroke={gridStroke}
-                        strokeWidth={0.7}
-                        strokeDasharray="4 4"
-                      />
-                      <text
-                        x={4}
-                        y={s.y - 2}
-                        fontSize={8}
-                        fontFamily="monospace"
-                        fill={
-                          basemapMode === 'SATELLITE'
-                            ? '#CBD5E1'
-                            : sunlightMode
-                              ? '#64748B'
-                              : '#64748B'
-                        }
-                      >
-                        {n.toFixed(0)}N
-                      </text>
-                    </g>
+                    <text
+                      key={`gn-tx-${n}`}
+                      x={4}
+                      y={s.y - 2}
+                      fontSize={8}
+                      fontFamily="monospace"
+                      fontWeight="700"
+                      fill={isSatView ? '#E2E8F0' : '#475569'}
+                    >
+                      {n.toFixed(0)}N
+                    </text>
                   );
                 })}
               </g>
@@ -5399,16 +5665,28 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                           : 'cursor-pointer'
                       }
                     >
-                      <rect
-                        x={-boxW / 2}
-                        y={-10}
-                        width={boxW}
-                        height={20}
-                        rx={4}
-                        fill={isSatView ? 'rgba(9, 13, 24, 0.90)' : 'rgba(255, 255, 255, 0.96)'}
-                        stroke={isEditingThis ? '#F59E0B' : color}
-                        strokeWidth={isEditingThis ? 1.8 : 1.2}
-                      />
+                      {sp.status === 'IMPLANTAR' || isEditingThis ? (
+                        <rect
+                          x={-boxW / 2}
+                          y={-10}
+                          width={boxW}
+                          height={20}
+                          rx={4}
+                          fill={isSatView ? 'rgba(9, 13, 24, 0.90)' : 'rgba(255, 255, 255, 0.96)'}
+                          stroke={isEditingThis ? '#F59E0B' : color}
+                          strokeWidth={isEditingThis ? 1.8 : 1.2}
+                        />
+                      ) : (
+                        <rect
+                          x={-boxW / 2}
+                          y={-10}
+                          width={boxW}
+                          height={20}
+                          rx={4}
+                          fill="transparent"
+                          stroke="none"
+                        />
+                      )}
                       <text
                         x={0}
                         y={3.5}
@@ -5416,6 +5694,16 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                         fontSize={10.5}
                         fontWeight="800"
                         fill={color}
+                        stroke={
+                          sp.status === 'IMPLANTAR' || isEditingThis
+                            ? 'none'
+                            : isSatView
+                              ? 'rgba(9, 13, 24, 0.92)'
+                              : 'rgba(255, 255, 255, 0.96)'
+                        }
+                        strokeWidth={sp.status === 'IMPLANTAR' || isEditingThis ? 0 : 3.2}
+                        strokeLinejoin="round"
+                        paintOrder="stroke"
                       >
                         {labelText}
                       </text>
@@ -5588,59 +5876,6 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     paintOrder="stroke"
                   >
                     {`CONTRAPOSTE ${mainPt.code} - ${tieLbl}`}
-                  </text>
-                </g>
-              );
-            })}
-
-            {points.map((pt) => {
-              const dropTag = formatServiceDropTag(pt.serviceDrop);
-              if (!dropTag) return null;
-              const pOrigin = proj.toSvg(pt.easting, pt.northing);
-              const dropAngRad = (((pt.blockRotationDeg ?? 0) - 90) * Math.PI) / 180;
-              const endE =
-                pt.serviceDrop?.targetLng && pt.serviceDrop?.targetLat
-                  ? latLngToUtm(
-                      pt.serviceDrop.targetLat,
-                      pt.serviceDrop.targetLng,
-                      project.utmZone,
-                    ).easting
-                  : pt.easting + Math.cos(dropAngRad) * 6.5;
-              const endN =
-                pt.serviceDrop?.targetLng && pt.serviceDrop?.targetLat
-                  ? latLngToUtm(
-                      pt.serviceDrop.targetLat,
-                      pt.serviceDrop.targetLng,
-                      project.utmZone,
-                    ).northing
-                  : pt.northing - Math.sin(dropAngRad) * 6.5;
-              const pEnd = proj.toSvg(endE, endN);
-              return (
-                <g key={`drop-${pt.id}`}>
-                  <line
-                    x1={pOrigin.x}
-                    y1={pOrigin.y}
-                    x2={pEnd.x}
-                    y2={pEnd.y}
-                    stroke="#0284C7"
-                    strokeWidth={1.5}
-                    strokeDasharray="4 2"
-                  />
-                  <polygon
-                    points={`${pEnd.x - 3},${pEnd.y - 3} ${pEnd.x + 3},${pEnd.y - 3} ${pEnd.x + 3},${pEnd.y + 3} ${pEnd.x - 3},${pEnd.y + 3}`}
-                    fill="#0284C7"
-                  />
-                  <text
-                    x={pEnd.x + 5}
-                    y={pEnd.y + 3}
-                    fontSize={7.1}
-                    fontWeight="800"
-                    fill="#38BDF8"
-                    stroke={!isSatView ? '#FFFFFF' : '#0F172A'}
-                    strokeWidth={2}
-                    paintOrder="stroke"
-                  >
-                    {dropTag}
                   </text>
                 </g>
               );
@@ -5944,7 +6179,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     })()}
 
                   {/* Leader line if label was offset away to avoid collision or dragged */}
-                  {(layout?.needsLeader || hasCustomOffset) && (
+                  {pt.poleType !== 'PONTO_TOPOGRAFICO' &&
+                    (layout?.needsLeader || hasCustomOffset) && (
                     <g pointerEvents="none">
                       <line
                         x1={0}
@@ -5962,44 +6198,57 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 
                   {/* Exact Vector Pole Symbol + CEMIG ND-3.1 Composite Block scaled proportionally with zoom */}
                   <g transform={visualZoomScale !== 1 ? `scale(${visualZoomScale})` : undefined}>
-                    <CroquiSymbol kind={symKind} />
-
-                    <CompositePoleAttachments
-                      pt={
-                        rotatingPreviewDeg?.id === pt.id
-                          ? rotatingPreviewDeg.type === 'POLE'
-                            ? { ...pt, blockRotationDeg: rotatingPreviewDeg.deg }
-                            : rotatingPreviewDeg.type === 'GUY'
-                              ? {
-                                  ...pt,
-                                  guyingAnchors: resolvePointGuyingAnchors(pt).map((anc) =>
-                                    anc.id === rotatingPreviewDeg.anchorId
-                                      ? { ...anc, angleDeg: rotatingPreviewDeg.deg }
-                                      : anc,
-                                  ),
-                                }
-                              : pt
-                          : pt
+                    <CroquiSymbol
+                      kind={symKind}
+                      rotationDeg={
+                        rotatingPreviewDeg?.type === 'POLE' && rotatingPreviewDeg.id === pt.id
+                          ? rotatingPreviewDeg.deg
+                          : pt.rotationDeg ??
+                            pt.blockRotationDeg ??
+                            (pt.poleType === 'DUPLO_T'
+                              ? poleSpanAnglesMap.get(pt.id)?.angles[0] ?? 0
+                              : 0)
                       }
-                      color={color}
-                      spanAnglesDeg={poleSpanAnglesMap.get(pt.id)?.angles}
-                      btSectionSpanAngleDeg={poleSpanAnglesMap.get(pt.id)?.btAngle}
                     />
 
-                    {/* Projected Balloon (01, 02...) */}
-                    {pt.status === 'IMPLANTAR' && (
-                      <g transform="translate(-16, -18)">
+                    {pt.poleType !== 'PONTO_TOPOGRAFICO' && (
+                      <CompositePoleAttachments
+                        pt={
+                          rotatingPreviewDeg?.id === pt.id
+                            ? rotatingPreviewDeg.type === 'POLE'
+                              ? { ...pt, blockRotationDeg: rotatingPreviewDeg.deg }
+                              : rotatingPreviewDeg.type === 'GUY'
+                                ? {
+                                    ...pt,
+                                    guyingAnchors: resolvePointGuyingAnchors(pt).map((anc) =>
+                                      anc.id === rotatingPreviewDeg.anchorId
+                                        ? { ...anc, angleDeg: rotatingPreviewDeg.deg }
+                                        : anc,
+                                    ),
+                                  }
+                                : pt
+                            : pt
+                        }
+                        color={color}
+                        spanAnglesDeg={poleSpanAnglesMap.get(pt.id)?.angles}
+                        btSectionSpanAngleDeg={poleSpanAnglesMap.get(pt.id)?.btAngle}
+                      />
+                    )}
+
+                    {/* Projected Balloon (01, 02...) compacto e proporcional */}
+                    {pt.poleType !== 'PONTO_TOPOGRAFICO' && pt.status === 'IMPLANTAR' && (
+                      <g transform="translate(-11, -12)">
                         <circle
-                          r={8}
+                          r={5.6}
                           fill="#EF4444"
                           stroke="#FFFFFF"
-                          strokeWidth={1.1}
+                          strokeWidth={0.9}
                         />
                         <text
                           x={0}
-                          y={3}
+                          y={2.1}
                           textAnchor="middle"
-                          fontSize={8.2}
+                          fontSize={6.2}
                           fontWeight="900"
                           fill="#FFFFFF"
                         >
@@ -6009,17 +6258,59 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     )}
                   </g>
 
-                  {/* Bloco de Informação do Poste (2.2x legível em metros reais + A-/A+ + travado em isManuallyPositioned) */}
+                  {pt.poleType === 'PONTO_TOPOGRAFICO' ? (
+                    <g data-drag-target={`label-pole:${pt.id}`}>
+                      <g
+                        transform={`translate(${lx},${ly}) scale(${infoBlockScale})`}
+                        onPointerDown={(ev) =>
+                          startLabelDrag(
+                            ev,
+                            `pole:${pt.id}`,
+                            10,
+                            -6,
+                            effE,
+                            effN,
+                          )
+                        }
+                        onClick={(ev) => {
+                          if (justDraggedLabelRef.current) ev.stopPropagation();
+                        }}
+                        className={
+                          tool === 'SELECT' && onUpdateProjectCroquiSettings
+                            ? 'cursor-grab active:cursor-grabbing'
+                            : undefined
+                        }
+                      >
+                        <text
+                          x={0}
+                          y={4}
+                          fontSize={8.2}
+                          fontWeight="700"
+                          fill={isSatView ? '#FDE68A' : '#334155'}
+                          stroke={isSatView ? 'rgba(9, 13, 24, 0.92)' : 'rgba(255, 255, 255, 0.96)'}
+                          strokeWidth={2.8}
+                          strokeLinejoin="round"
+                          paintOrder="stroke"
+                        >
+                          {pt.notes?.trim()
+                            ? `${pt.code} • ${pt.notes.trim().slice(0, 24)}`
+                            : pt.code}
+                        </text>
+                      </g>
+                    </g>
+                  ) : (
+                  <>
+                  {/* Bloco Compacto de Informação do Poste (escala A-/A+ + leader line + travado em isManuallyPositioned) */}
                   <g data-drag-target={`label-pole:${pt.id}`}>
                     <line
                       x1={0}
                       y1={0}
-                      x2={lx + 14 * infoBlockScale}
-                      y2={ly + 12 * infoBlockScale}
+                      x2={lx + 10 * infoBlockScale}
+                      y2={ly + 8 * infoBlockScale}
                       stroke={color}
-                      strokeWidth={1}
-                      strokeDasharray="2.5 2"
-                      opacity={hasCustomOffset ? 0.9 : 0.55}
+                      strokeWidth={0.9}
+                      strokeDasharray="2.2 1.8"
+                      opacity={hasCustomOffset ? 0.92 : 0.7}
                       pointerEvents="none"
                     />
                     <g
@@ -6043,58 +6334,88 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                           : undefined
                       }
                     >
-                      <rect
-                        x={0}
-                        y={0}
-                        width={pt.status === 'IMPLANTAR' || pt.status === 'RETIRAR' ? 128 : 112}
-                        height={pt.status === 'IMPLANTAR' || pt.status === 'RETIRAR' ? 40 : 29}
-                        rx={4}
-                        fill={isSatView ? 'rgba(9, 13, 24, 0.90)' : 'rgba(255, 255, 255, 0.96)'}
-                        stroke={color}
-                        strokeWidth={1.2}
-                      />
-                      <text
-                        x={5}
-                        y={13}
-                        fontSize={11.5}
-                        fontWeight="800"
-                        fill={color}
-                      >
-                        {pt.code} • {formatRemoPoleSpec(pt)}
-                      </text>
-                      <text
-                        x={5}
-                        y={24.5}
-                        fontSize={9.2}
-                        fontWeight="700"
-                        fill={isSatView ? '#F1F5F9' : textMain}
-                      >
-                        {pt.status === 'IMPLANTAR'
-                          ? `X=${pt.easting.toFixed(1)} Y=${pt.northing.toFixed(1)}`
-                          : `${pt.structureMt ?? '-'} ${pt.structureBt ?? ''}`.trim()}
-                      </text>
-                      {pt.status === 'IMPLANTAR' && (
-                        <text
-                          x={5}
-                          y={35.5}
-                          fontSize={9.0}
-                          fontWeight="800"
-                          fill={color}
-                        >
-                          {pt.structureMt ?? 'N1'} {pt.structureBt ?? ''}
-                        </text>
-                      )}
-                      {pt.status === 'RETIRAR' && (
-                        <text
-                          x={5}
-                          y={35.5}
-                          fontSize={8.8}
-                          fontWeight="800"
-                          fill={CAD_COLORS.GREEN}
-                        >
-                          {resolveRemovalAnnotation(pt).slice(0, 22)}
-                        </text>
-                      )}
+                      {(() => {
+                        const dispLine =
+                          pt.status === 'DESLOCAR'
+                            ? `DESLOCAR${pt.displacementTargetCode ? ` → ${pt.displacementTargetCode}` : ''}${pt.displacementDistanceM ? ` (${pt.displacementDistanceM.toFixed(1).replace('.', ',')}m)` : ''}`
+                            : '';
+                        const noteLine = pt.notes?.trim() ? pt.notes.trim() : '';
+                        const extraLines: string[] = [];
+                        if (pt.status === 'IMPLANTAR') {
+                          extraLines.push(`${pt.structureMt ?? 'N1'} ${pt.structureBt ?? ''}`.trim());
+                        } else if (pt.status === 'RETIRAR') {
+                          extraLines.push(resolveRemovalAnnotation(pt).slice(0, 22));
+                        }
+                        if (dispLine) extraLines.push(dispLine.slice(0, 24));
+                        if (noteLine) extraLines.push(`Obs: ${noteLine.slice(0, 22)}`);
+                        const poleSpec = formatRemoPoleSpec(pt);
+                        const line0 = poleSpec ? `${pt.code} • ${poleSpec}` : pt.code;
+                        const line1 =
+                          pt.status === 'IMPLANTAR'
+                            ? `E=${pt.easting.toFixed(1)} N=${pt.northing.toFixed(1)}`
+                            : `${pt.structureMt ?? '-'} ${pt.structureBt ?? ''}`.trim();
+                        const longest = Math.max(
+                          line0.length,
+                          line1.length,
+                          ...extraLines.map((l) => l.length),
+                        );
+                        const boxW = Math.max(76, Math.min(118, longest * 5.0 + 10));
+                        const boxH = 22.5 + extraLines.length * 8.8;
+                        return (
+                          <>
+                            <rect
+                              x={0}
+                              y={0}
+                              width={boxW}
+                              height={boxH}
+                              rx={3}
+                              fill={isSatView ? 'rgba(9, 13, 24, 0.90)' : 'rgba(255, 255, 255, 0.96)'}
+                              stroke={color}
+                              strokeWidth={1.0}
+                            />
+                            <text
+                              x={4}
+                              y={10}
+                              fontSize={8.8}
+                              fontWeight="800"
+                              fill={color}
+                            >
+                              {line0}
+                            </text>
+                            <text
+                              x={4}
+                              y={19.2}
+                              fontSize={7.6}
+                              fontWeight="700"
+                              fill={isSatView ? '#F1F5F9' : textMain}
+                            >
+                              {line1}
+                            </text>
+                            {extraLines.map((ln, li) => (
+                              <text
+                                key={`el-${li}`}
+                                x={4}
+                                y={28 + li * 8.8}
+                                fontSize={7.2}
+                                fontWeight={ln.startsWith('Obs:') ? '600' : '800'}
+                                fill={
+                                  ln.startsWith('DESLOCAR')
+                                    ? CAD_COLORS.ORANGE
+                                    : ln.startsWith('Obs:')
+                                      ? isSatView
+                                        ? '#CBD5E1'
+                                        : '#334155'
+                                      : pt.status === 'RETIRAR'
+                                        ? CAD_COLORS.GREEN
+                                        : color
+                                }
+                              >
+                                {ln}
+                              </text>
+                            ))}
+                          </>
+                        );
+                      })()}
                     </g>
                   </g>
 
@@ -6165,13 +6486,18 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                       </g>
                     );
                   })()}
-                  {/* Balão/Rótulo Arrastável da Luminária IP (2.2x legível; ex: 150W C) */}
+                  {/* Balão/Rótulo Arrastável da Luminária IP (NOVA em destaque vermelho + EXISTENTE limpa em azul discreto) */}
                   {(() => {
-                    const lumTag = formatCleanLuminaireBalloon(pt);
-                    if (!lumTag) return null;
-                    const lumColor = pt.luminaireStatus
-                      ? resolveCadStatusColor(pt.luminaireStatus)
-                      : color;
+                    const lumInfo = formatCroquiLuminaireTag(pt);
+                    if (!lumInfo) return null;
+                    const isNewIp = lumInfo.status === 'IMPLANTAR';
+                    const lumColor = isNewIp
+                      ? CAD_COLORS.RED
+                      : lumInfo.status === 'EXISTENTE'
+                        ? isSatView
+                          ? '#60A5FA'
+                          : '#2563EB'
+                        : resolveCadStatusColor(lumInfo.status);
                     const lumLbl = resolveLabelPosition(
                       effE,
                       effN,
@@ -6181,20 +6507,22 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     );
                     const ix = lumLbl.dx;
                     const iy = lumLbl.dy;
-                    const pillW = Math.max(54, Math.min(124, lumTag.length * 6.8 + 14));
+                    const pillW = Math.max(48, Math.min(118, lumInfo.text.length * 5.0 + 10));
                     return (
                       <g data-drag-target={`label-ip:${pt.id}`}>
-                        <line
-                          x1={0}
-                          y1={0}
-                          x2={ix + (pillW * infoBlockScale) / 2}
-                          y2={iy + 9.5 * infoBlockScale}
-                          stroke={lumColor}
-                          strokeWidth={1}
-                          strokeDasharray="2.5 2"
-                          opacity={0.85}
-                          pointerEvents="none"
-                        />
+                        {isNewIp && (
+                          <line
+                            x1={0}
+                            y1={0}
+                            x2={ix + (pillW * infoBlockScale) / 2}
+                            y2={iy + 7.5 * infoBlockScale}
+                            stroke={lumColor}
+                            strokeWidth={0.85}
+                            strokeDasharray="2.2 1.8"
+                            opacity={0.85}
+                            pointerEvents="none"
+                          />
+                        )}
                         <g
                           transform={`translate(${ix},${iy}) scale(${infoBlockScale})`}
                           onPointerDown={(ev) =>
@@ -6213,26 +6541,44 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                             x={0}
                             y={0}
                             width={pillW}
-                            height={19}
-                            rx={4}
-                            fill={isSatView ? 'rgba(9, 13, 24, 0.90)' : '#FFFFFF'}
-                            stroke={lumColor}
-                            strokeWidth={1.2}
+                            height={15}
+                            rx={3}
+                            fill={
+                              isNewIp
+                                ? isSatView
+                                  ? 'rgba(9, 13, 24, 0.90)'
+                                  : '#FFFFFF'
+                                : 'transparent'
+                            }
+                            stroke={isNewIp ? lumColor : 'none'}
+                            strokeWidth={isNewIp ? 1.0 : 0}
                           />
                           <text
                             x={pillW / 2}
-                            y={13.2}
+                            y={10.5}
                             textAnchor="middle"
-                            fontSize={10}
-                            fontWeight="900"
+                            fontSize={isNewIp ? 7.8 : 7.4}
+                            fontWeight={isNewIp ? '900' : '800'}
                             fill={lumColor}
+                            stroke={
+                              isNewIp
+                                ? 'none'
+                                : isSatView
+                                  ? 'rgba(9, 13, 24, 0.92)'
+                                  : 'rgba(255, 255, 255, 0.96)'
+                            }
+                            strokeWidth={isNewIp ? 0 : 2.6}
+                            strokeLinejoin="round"
+                            paintOrder="stroke"
                           >
-                            {lumTag}
+                            {lumInfo.text}
                           </text>
                         </g>
                       </g>
                     );
                   })()}
+                  </>
+                  )}
                 </g>
                 </g>
               );
@@ -6808,6 +7154,100 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               </>
             )}
 
+            {/* Linhas de Corte Técnico (Match Lines) da folha articulada ativa */}
+            {activeSheet &&
+              [
+                ...(activeSheet.prevSheet ? [{ link: activeSheet.prevSheet, dir: 'IN' as const }] : []),
+                ...(activeSheet.nextSheet ? [{ link: activeSheet.nextSheet, dir: 'OUT' as const }] : []),
+                ...(activeSheet.branchLinks ?? []).map((b) => ({ link: b, dir: 'OUT' as const })),
+              ].map(({ link, dir }, mlIdx) => {
+                const lineCol = link.isBranch ? '#F59E0B' : '#EF4444';
+                let cx = DRAW_W / 2;
+                let cy = H / 2;
+                let spanAngSvg = 0;
+                if (
+                  link.cutWorldE !== undefined &&
+                  link.cutWorldN !== undefined &&
+                  link.spanAngleRad !== undefined
+                ) {
+                  const ptSvg = proj.toSvg(link.cutWorldE, link.cutWorldN);
+                  cx = Math.max(32, Math.min(DRAW_W - 32, ptSvg.x));
+                  cy = Math.max(24, Math.min(H - 24, ptSvg.y));
+                  spanAngSvg = -link.spanAngleRad;
+                } else if (link.edge === 'RIGHT') {
+                  cx = DRAW_W - 18;
+                } else if (link.edge === 'LEFT') {
+                  cx = 18;
+                } else if (link.edge === 'TOP') {
+                  cy = 18;
+                  spanAngSvg = -Math.PI / 2;
+                } else {
+                  cy = H - 18;
+                  spanAngSvg = Math.PI / 2;
+                }
+                const perp = spanAngSvg + Math.PI / 2;
+                const halfLen = 68;
+                const pillTxt =
+                  dir === 'OUT' ? `${link.label} ➔` : `⬅ ${link.label}`;
+                const pillW = Math.min(280, pillTxt.length * 5.3 + 16);
+                // Desloca a etiqueta de corte 17m na direção de saída/lateral fora dos postes com linha de chamada tracejada
+                const outAng = dir === 'OUT' ? spanAngSvg + Math.PI * 0.28 : spanAngSvg + Math.PI * 1.28;
+                const offPx = Math.max(46, Math.min(90, 17 * proj.scalePxPerM));
+                const pillX = Math.max(
+                  10,
+                  Math.min(DRAW_W - pillW - 10, cx + Math.cos(outAng) * offPx - pillW / 2),
+                );
+                const pillY = Math.max(
+                  10,
+                  Math.min(H - 28, cy + Math.sin(outAng) * offPx - 9),
+                );
+                const nearX = Math.max(pillX, Math.min(pillX + pillW, cx));
+                const nearY = Math.max(pillY, Math.min(pillY + 18, cy));
+                return (
+                  <g key={`match-line-${mlIdx}`} pointerEvents="none">
+                    <line
+                      x1={cx - Math.cos(perp) * halfLen}
+                      y1={cy - Math.sin(perp) * halfLen}
+                      x2={cx + Math.cos(perp) * halfLen}
+                      y2={cy + Math.sin(perp) * halfLen}
+                      stroke={lineCol}
+                      strokeWidth={2.2}
+                      strokeDasharray="10 4 2.5 4"
+                    />
+                    <line
+                      x1={cx}
+                      y1={cy}
+                      x2={nearX}
+                      y2={nearY}
+                      stroke={lineCol}
+                      strokeWidth={1.3}
+                      strokeDasharray="4 3"
+                    />
+                    <circle cx={cx} cy={cy} r={3} fill={lineCol} />
+                    <rect
+                      x={pillX}
+                      y={pillY}
+                      width={pillW}
+                      height={18}
+                      rx={4}
+                      fill="rgba(15, 23, 42, 0.92)"
+                      stroke={lineCol}
+                      strokeWidth={1.2}
+                    />
+                    <text
+                      x={pillX + pillW / 2}
+                      y={pillY + 12}
+                      textAnchor="middle"
+                      fontSize={8.5}
+                      fontWeight="900"
+                      fill="#FFFFFF"
+                    >
+                      {pillTxt}
+                    </text>
+                  </g>
+                );
+              })}
+
             {/* North Arrow */}
             <g transform="translate(36, 48)">
               <circle
@@ -7149,38 +7589,53 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                 </pattern>
               </defs>
               <g clipPath="url(#croqui-draw-area-mirror)">
-                {showGrid && (
-                  <g>
-                    {gridEastings.map((e) => {
-                      const s = proj.toSvg(e, proj.cy);
-                      return (
-                        <line
-                          key={`mg-e-${e}`}
-                          x1={s.x}
-                          y1={0}
-                          x2={s.x}
-                          y2={H}
-                          stroke="#E2E8F0"
-                          strokeWidth={0.7}
-                          strokeDasharray="4 4"
-                        />
-                      );
-                    })}
-                    {gridNorthings.map((n) => {
-                      const s = proj.toSvg(proj.cx, n);
-                      return (
-                        <line
-                          key={`mg-n-${n}`}
-                          x1={0}
-                          y1={s.y}
-                          x2={DRAW_W}
-                          y2={s.y}
-                          stroke="#E2E8F0"
-                          strokeWidth={0.7}
-                          strokeDasharray="4 4"
-                        />
-                      );
-                    })}
+                {gridStyle !== 'OFF' && (
+                  <g pointerEvents="none">
+                    {gridStyle === 'SUBTLE' && (
+                      <>
+                        {gridEastings.map((e) => {
+                          const s = proj.toSvg(e, proj.cy);
+                          return (
+                            <line
+                              key={`mg-e-${e}`}
+                              x1={s.x}
+                              y1={0}
+                              x2={s.x}
+                              y2={H}
+                              stroke="rgba(148, 163, 184, 0.25)"
+                              strokeWidth={0.45}
+                            />
+                          );
+                        })}
+                        {gridNorthings.map((n) => {
+                          const s = proj.toSvg(proj.cx, n);
+                          return (
+                            <line
+                              key={`mg-n-${n}`}
+                              x1={0}
+                              y1={s.y}
+                              x2={DRAW_W}
+                              y2={s.y}
+                              stroke="rgba(148, 163, 184, 0.25)"
+                              strokeWidth={0.45}
+                            />
+                          );
+                        })}
+                      </>
+                    )}
+                    {gridStyle === 'CROSSES' &&
+                      gridEastings.map((e) => {
+                        const sx = proj.toSvg(e, proj.cy).x;
+                        return gridNorthings.map((n) => {
+                          const sy = proj.toSvg(proj.cx, n).y;
+                          return (
+                            <g key={`mgc-${e}-${n}`}>
+                              <line x1={sx - 4.5} y1={sy} x2={sx + 4.5} y2={sy} stroke="rgba(100, 116, 139, 0.48)" strokeWidth={0.65} />
+                              <line x1={sx} y1={sy - 4.5} x2={sx} y2={sy + 4.5} stroke="rgba(100, 116, 139, 0.48)" strokeWidth={0.65} />
+                            </g>
+                          );
+                        });
+                      })}
                   </g>
                 )}
 
@@ -7270,7 +7725,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                       )}
                       <g data-drag-target={`label-span:${sp.id}`}>
                         <g
-                          transform={`translate(${lx},${ly}) scale(${infoBlockScale})`}
+                          transform={`translate(${lx},${ly}) rotate(${layout?.angleDeg ?? 0}) scale(${infoBlockScale})`}
                           onPointerDown={(ev) =>
                             startLabelDrag(
                               ev,
@@ -7287,16 +7742,28 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                               : undefined
                           }
                         >
-                          <rect
-                            x={-34}
-                            y={-10}
-                            width={68}
-                            height={20}
-                            rx={4}
-                            fill="rgba(255,255,255,0.96)"
-                            stroke={col}
-                            strokeWidth={1.2}
-                          />
+                          {sp.status === 'IMPLANTAR' ? (
+                            <rect
+                              x={-54}
+                              y={-10}
+                              width={108}
+                              height={20}
+                              rx={4}
+                              fill="rgba(255,255,255,0.96)"
+                              stroke={col}
+                              strokeWidth={1.2}
+                            />
+                          ) : (
+                            <rect
+                              x={-54}
+                              y={-10}
+                              width={108}
+                              height={20}
+                              rx={4}
+                              fill="transparent"
+                              stroke="none"
+                            />
+                          )}
                           <text
                             x={0}
                             y={3.5}
@@ -7304,8 +7771,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                             fontSize={10.5}
                             fontWeight="800"
                             fill={col}
+                            stroke={sp.status === 'IMPLANTAR' ? 'none' : 'rgba(255,255,255,0.96)'}
+                            strokeWidth={sp.status === 'IMPLANTAR' ? 0 : 3}
+                            strokeLinejoin="round"
+                            paintOrder="stroke"
                           >
-                            {sp.lengthM.toFixed(1)}m
+                            {formatSpanCroquiLabel(sp)}
                           </text>
                         </g>
                       </g>
@@ -7367,31 +7838,62 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   const curbLbl = curbTag
                     ? resolveLabelPosition(pt.easting, pt.northing, 14, 22, `curb:${pt.id}`)
                     : null;
-                  const lumTag = formatCleanLuminaireBalloon(pt);
-                  const lumLbl = lumTag
+                  const lumInfo = formatCroquiLuminaireTag(pt);
+                  const lumLbl = lumInfo
                     ? resolveLabelPosition(pt.easting, pt.northing, -32, -24, `ip:${pt.id}`)
                     : null;
+                  const mPoleSpec = formatRemoPoleSpec(pt);
+                  const mPoleLine0 = mPoleSpec ? `${pt.code} • ${mPoleSpec}` : pt.code;
                   return (
                     <g key={`m-pt-${pt.id}`} transform={`translate(${x},${y})`}>
                       <g transform={visualZoomScale !== 1 ? `scale(${visualZoomScale})` : undefined}>
-                        <CroquiSymbol kind={symKind} />
-                        <CompositePoleAttachments
-                          pt={pt}
-                          color={col}
-                          spanAnglesDeg={poleSpanAnglesMap.get(pt.id)?.angles}
-                          btSectionSpanAngleDeg={poleSpanAnglesMap.get(pt.id)?.btAngle}
+                        <CroquiSymbol
+                          kind={symKind}
+                          rotationDeg={
+                            pt.rotationDeg ??
+                            pt.blockRotationDeg ??
+                            (pt.poleType === 'DUPLO_T'
+                              ? poleSpanAnglesMap.get(pt.id)?.angles[0] ?? 0
+                              : 0)
+                          }
                         />
+                        {pt.poleType !== 'PONTO_TOPOGRAFICO' && (
+                          <CompositePoleAttachments
+                            pt={pt}
+                            color={col}
+                            spanAnglesDeg={poleSpanAnglesMap.get(pt.id)?.angles}
+                            btSectionSpanAngleDeg={poleSpanAnglesMap.get(pt.id)?.btAngle}
+                          />
+                        )}
                       </g>
+                      {pt.poleType === 'PONTO_TOPOGRAFICO' ? (
+                        <text
+                          x={8}
+                          y={3}
+                          fontSize={8}
+                          fontWeight="700"
+                          fill="#334155"
+                          stroke="rgba(255,255,255,0.96)"
+                          strokeWidth={2.6}
+                          strokeLinejoin="round"
+                          paintOrder="stroke"
+                        >
+                          {pt.notes?.trim()
+                            ? `${pt.code} • ${pt.notes.trim().slice(0, 24)}`
+                            : pt.code}
+                        </text>
+                      ) : (
+                      <>
                       <g data-drag-target={`label-pole:${pt.id}`}>
                         <line
                           x1={0}
                           y1={0}
-                          x2={lx + 14 * infoBlockScale}
-                          y2={ly + 12 * infoBlockScale}
+                          x2={lx + 10 * infoBlockScale}
+                          y2={ly + 8 * infoBlockScale}
                           stroke={col}
-                          strokeWidth={1}
-                          strokeDasharray="2.5 2"
-                          opacity={poleLbl.hasCustomOffset ? 0.9 : 0.55}
+                          strokeWidth={0.9}
+                          strokeDasharray="2.2 1.8"
+                          opacity={poleLbl.hasCustomOffset ? 0.92 : 0.7}
                           pointerEvents="none"
                         />
                         <g
@@ -7415,47 +7917,55 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                           <rect
                             x={0}
                             y={0}
-                            width={pt.status === 'IMPLANTAR' || pt.status === 'RETIRAR' ? 128 : 112}
-                            height={pt.status === 'IMPLANTAR' || pt.status === 'RETIRAR' ? 40 : 29}
-                            rx={4}
+                            width={pt.status === 'IMPLANTAR' || pt.status === 'RETIRAR' ? 104 : 88}
+                            height={pt.status === 'IMPLANTAR' || pt.status === 'RETIRAR' ? 31 : 22.5}
+                            rx={3}
                             fill="rgba(255,255,255,0.96)"
                             stroke={col}
-                            strokeWidth={1.2}
+                            strokeWidth={1.0}
                           />
-                          <text x={5} y={13} fontSize={11.5} fontWeight="800" fill={col}>
-                            {pt.code} • {formatRemoPoleSpec(pt)}
+                          <text x={4} y={10} fontSize={8.8} fontWeight="800" fill={col}>
+                            {mPoleLine0}
                           </text>
-                          <text x={5} y={24.5} fontSize={9.2} fontWeight="700" fill="#0F172A">
+                          <text x={4} y={19.2} fontSize={7.6} fontWeight="700" fill="#0F172A">
                             {pt.status === 'IMPLANTAR'
-                              ? `X=${pt.easting.toFixed(1)} Y=${pt.northing.toFixed(1)}`
+                              ? `E=${pt.easting.toFixed(1)} N=${pt.northing.toFixed(1)}`
                               : `${pt.structureMt ?? '-'} ${pt.structureBt ?? ''}`.trim()}
                           </text>
                           {pt.status === 'IMPLANTAR' && (
-                            <text x={5} y={35.5} fontSize={9.0} fontWeight="800" fill={col}>
+                            <text x={4} y={28} fontSize={7.4} fontWeight="800" fill={col}>
                               {pt.structureMt ?? 'N1'} {pt.structureBt ?? ''}
                             </text>
                           )}
                           {pt.status === 'RETIRAR' && (
-                            <text x={5} y={35.5} fontSize={8.8} fontWeight="800" fill={CAD_COLORS.GREEN}>
-                              {resolveRemovalAnnotation(pt).slice(0, 22)}
+                            <text x={4} y={28} fontSize={7.2} fontWeight="800" fill={CAD_COLORS.GREEN}>
+                              {resolveRemovalAnnotation(pt).slice(0, 20)}
                             </text>
                           )}
                         </g>
                       </g>
-                      {lumTag && lumLbl && (() => {
-                        const mPillW = Math.max(54, Math.min(124, lumTag.length * 6.8 + 14));
+                      {lumInfo && lumLbl && (() => {
+                        const isNewIp = lumInfo.status === 'IMPLANTAR';
+                        const mLumCol = isNewIp
+                          ? CAD_COLORS.RED
+                          : lumInfo.status === 'EXISTENTE'
+                            ? '#2563EB'
+                            : resolveCadStatusColor(lumInfo.status);
+                        const mPillW = Math.max(48, Math.min(118, lumInfo.text.length * 5.0 + 10));
                         return (
                           <g data-drag-target={`label-ip:${pt.id}`}>
-                            <line
-                              x1={0}
-                              y1={0}
-                              x2={lumLbl.dx + (mPillW * infoBlockScale) / 2}
-                              y2={lumLbl.dy + 9.5 * infoBlockScale}
-                              stroke={col}
-                              strokeWidth={1}
-                              strokeDasharray="2.5 2"
-                              pointerEvents="none"
-                            />
+                            {isNewIp && (
+                              <line
+                                x1={0}
+                                y1={0}
+                                x2={lumLbl.dx + (mPillW * infoBlockScale) / 2}
+                                y2={lumLbl.dy + 7.5 * infoBlockScale}
+                                stroke={mLumCol}
+                                strokeWidth={0.85}
+                                strokeDasharray="2.2 1.8"
+                                pointerEvents="none"
+                              />
+                            )}
                             <g
                               transform={`translate(${lumLbl.dx},${lumLbl.dy}) scale(${infoBlockScale})`}
                               onPointerDown={(ev) =>
@@ -7471,21 +7981,25 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                                 x={0}
                                 y={0}
                                 width={mPillW}
-                                height={19}
-                                rx={4}
-                                fill="#FFFFFF"
-                                stroke={col}
-                                strokeWidth={1.2}
+                                height={15}
+                                rx={3}
+                                fill={isNewIp ? '#FFFFFF' : 'transparent'}
+                                stroke={isNewIp ? mLumCol : 'none'}
+                                strokeWidth={isNewIp ? 1.0 : 0}
                               />
                               <text
                                 x={mPillW / 2}
-                                y={13.2}
+                                y={10.5}
                                 textAnchor="middle"
-                                fontSize={10}
-                                fontWeight="900"
-                                fill={col}
+                                fontSize={isNewIp ? 7.8 : 7.4}
+                                fontWeight={isNewIp ? '900' : '800'}
+                                fill={mLumCol}
+                                stroke={isNewIp ? 'none' : 'rgba(255,255,255,0.96)'}
+                                strokeWidth={isNewIp ? 0 : 2.6}
+                                strokeLinejoin="round"
+                                paintOrder="stroke"
                               >
-                                {lumTag}
+                                {lumInfo.text}
                               </text>
                             </g>
                           </g>
@@ -7540,6 +8054,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                           </g>
                         );
                       })()}
+                      </>
+                      )}
                     </g>
                   );
                 })}
@@ -8454,11 +8970,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                       }}
                       className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-2 font-bold"
                     >
-                      <option value="AUTO">Automático (A4 → A1)</option>
+                      <option value="AUTO">Automático (A4 • 1:1.000)</option>
                       <option value="A4">Articular em A4 (297×210)</option>
                       <option value="A3">Articular em A3 (420×297)</option>
                       <option value="A2">Articular em A2 (594×420)</option>
                       <option value="A1">Articular em A1 (841×594)</option>
+                      <option value="A0">Articular em A0 (1189×841)</option>
                     </select>
                   </div>
                   <div>
@@ -8670,6 +9187,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                       <option value="A3">A3 (420×297 mm)</option>
                       <option value="A2">A2 (594×420 mm)</option>
                       <option value="A1">A1 (841×594 mm)</option>
+                      <option value="A0">A0 (1189×841 mm)</option>
                     </select>
                   </div>
                   <div>

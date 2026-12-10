@@ -1134,14 +1134,14 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
         </div>
       )}
 
-      {/* Responsive Top Overlay Row: Mode Switcher (Left) + Compass, KML Toggle & Layers (Right) */}
+      {/* Responsive Top Overlay Row: 100% rolável horizontalmente sem cortar em celulares < 480px */}
       <div className="absolute top-2 inset-x-2 z-[450] flex items-start justify-between gap-1.5 pointer-events-none">
-        <div className="pointer-events-auto flex items-center gap-1 min-w-0 flex-wrap">
-          <div className="bg-slate-950/95 border border-slate-700 rounded-xl p-0.5 flex items-center gap-0.5">
+        <div className="pointer-events-auto flex items-center gap-1.5 min-w-0 flex-1 overflow-x-auto no-scrollbar flex-nowrap">
+          <div className="bg-slate-950/95 border border-slate-700 rounded-xl p-0.5 flex items-center gap-0.5 flex-shrink-0">
             <button
               type="button"
               onClick={() => setCaptureMode('GPS_RTK')}
-              className={`px-2 py-1 rounded-lg text-[10px] sm:text-[11px] font-black flex items-center gap-1 transition whitespace-nowrap ${
+              className={`min-h-[36px] px-2.5 py-1 rounded-lg text-[10px] sm:text-[11px] font-black flex items-center gap-1 transition whitespace-nowrap flex-shrink-0 ${
                 captureMode === 'GPS_RTK'
                   ? 'bg-sky-500 text-slate-950'
                   : 'text-slate-300 hover:text-white'
@@ -1153,7 +1153,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
             <button
               type="button"
               onClick={activateManualCrosshair}
-              className={`px-2 py-1 rounded-lg text-[10px] sm:text-[11px] font-black flex items-center gap-1 transition whitespace-nowrap ${
+              className={`min-h-[36px] px-2.5 py-1 rounded-lg text-[10px] sm:text-[11px] font-black flex items-center gap-1 transition whitespace-nowrap flex-shrink-0 ${
                 captureMode === 'MANUAL_CROSSHAIR'
                   ? 'bg-amber-500 text-slate-950'
                   : 'text-slate-300 hover:text-white'
@@ -1167,7 +1167,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
           <button
             type="button"
             onClick={() => setDragPolesEnabled((v) => !v)}
-            className={`px-2 py-1.5 rounded-xl border text-[10px] sm:text-[11px] font-bold flex items-center gap-1 transition ${
+            className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border text-[10px] sm:text-[11px] font-bold flex items-center gap-1 transition whitespace-nowrap flex-shrink-0 ${
               dragPolesEnabled || captureMode === 'MANUAL_CROSSHAIR'
                 ? 'bg-amber-500/20 border-amber-400 text-amber-300'
                 : 'bg-slate-950/95 border-slate-700 text-slate-300'
@@ -1175,13 +1175,13 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
             title="Habilita arrastar postes sobre a imagem de satélite recalculando os vãos"
           >
             <Move className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Arrastar</span>
+            <span>Mover</span>
           </button>
 
           <button
             type="button"
             onClick={() => setTextToolActive((v) => !v)}
-            className={`px-2 py-1.5 rounded-xl border text-[10px] sm:text-[11px] font-bold flex items-center gap-1 transition ${
+            className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border text-[10px] sm:text-[11px] font-bold flex items-center gap-1 transition whitespace-nowrap flex-shrink-0 ${
               textToolActive
                 ? 'bg-emerald-500 text-slate-950 border-emerald-300'
                 : 'bg-slate-950/95 border-slate-700 text-slate-200'
@@ -1196,7 +1196,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
             <button
               type="button"
               onClick={() => void onToggleKmlVisibility?.()}
-              className={`px-2 py-1.5 rounded-xl border text-[10px] sm:text-[11px] font-black flex items-center gap-1 transition ${
+              className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border text-[10px] sm:text-[11px] font-black flex items-center gap-1 transition whitespace-nowrap flex-shrink-0 ${
                 kmlOverlay.visible
                   ? 'bg-amber-500/25 border-amber-400 text-amber-300'
                   : 'bg-slate-950/95 border-slate-700 text-slate-400'
@@ -1213,9 +1213,9 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
           )}
         </div>
 
-        <div className="pointer-events-auto flex flex-col items-end gap-1.5 shrink-0">
+        <div className="pointer-events-auto flex flex-col items-end gap-1.5 flex-shrink-0">
           <div className="flex items-center gap-1">
-            <div className="bg-slate-950/95 border border-slate-700 text-slate-100 rounded-xl px-2 py-1 flex items-center gap-1">
+            <div className="min-h-[36px] bg-slate-950/95 border border-slate-700 text-slate-100 rounded-xl px-2 py-1 flex items-center gap-1 flex-shrink-0">
               <Navigation
                 className="w-3.5 h-3.5 text-red-500 transition-transform duration-200"
                 style={{ transform: `rotate(${telemetry.headingDeg}deg)` }}
@@ -1228,11 +1228,11 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
             <button
               type="button"
               onClick={() => setShowLayerMenu((v) => !v)}
-              className="px-2 sm:px-3 py-1.5 rounded-xl bg-slate-950/95 border border-slate-700 text-slate-100 text-[11px] font-bold flex items-center gap-1 hover:border-amber-500"
+              className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-950/95 border border-slate-700 text-slate-100 text-[11px] font-bold flex items-center gap-1 hover:border-amber-500 whitespace-nowrap flex-shrink-0"
               title="Camadas & MDE"
             >
               <Layers className="w-3.5 h-3.5 text-amber-400" />
-              <span className="hidden sm:inline">Camadas & MDE</span>
+              <span className="hidden sm:inline">Camadas</span>
             </button>
           </div>
 

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bluetooth,
@@ -11,12 +11,14 @@ import {
   FileSpreadsheet,
   FileText,
   Globe,
+  Pencil,
   Plug,
   Radio,
   RefreshCw,
   Route,
   Ruler,
   Sparkles,
+  Trash2,
   Trees,
   Upload,
   Wind,
@@ -35,11 +37,16 @@ import type {
   ManualSketchRecord,
   NetworkSpan,
   PlacedCemigBlock,
+  PoleServiceDropItem,
   Project,
   ProjectRoadProfile,
   PruningRecord,
   PruningSeverity,
+  RamalDisplacementCondition,
+  RamalSide,
   ServiceDropRecord,
+  ServiceDropSpec,
+  SingleRamalSide,
   SurveyPoint,
   SurveyorProfile,
   TechnicalSectionRecord,
@@ -65,13 +72,14 @@ import {
 import { generatePdfBlob } from '../lib/exporters/pdfExporter';
 import {
   type CroquiSheetFormat,
-  generateCroquiA4PdfBlob,
 } from '../lib/exporters/croquiA4Exporter';
+import { generateCroquiMultipagePdf } from '../lib/exporters/croquiPdfGenerator';
 import {
   generateBuildingClearancePdfBlob,
   generateCompleteProjectZipBlob,
   generatePhotosOnlyZipBlob,
   generatePruningsDossierZipBlob,
+  generateRamaisReportPdfBlob,
 } from '../lib/exporters/completePackageExporter';
 import { sanitizeFilename } from '../lib/exporters/downloadHelper';
 import {
@@ -92,6 +100,14 @@ import { HighwayOccupationPanel } from './HighwayOccupationPanel';
 import { TransmissionCrossingPanel } from './TransmissionCrossingPanel';
 import { RoadClearanceReportSection } from './RoadClearanceReportSection';
 import { getPruningPhotos, normalizePruningPhotos } from '../lib/photoAttachments';
+import {
+  formatRamalSideLabel,
+  formatServiceDropTag,
+  resolveDefaultPontaleteM,
+  resolveEffectivePontaleteM,
+  resolvePoleServiceDropItems,
+} from '../lib/cemigNormsCatalog';
+import { collectPoleRamaisEntries } from '../lib/exporters/ramaisReportPdfExporter';
 import type { ExportBundle } from '../lib/exporters/types';
 import type {
   CapturedCoordTarget,
@@ -111,6 +127,8 @@ export type FieldSubTab =
 
 interface FieldModulesPanelProps {
   initialSubTab?: FieldSubTab;
+  initialDropPointId?: string | null;
+  onClearInitialDropPointId?: () => void;
   project: Project;
   points: SurveyPoint[];
   spans: NetworkSpan[];
@@ -145,7 +163,9 @@ interface FieldModulesPanelProps {
   onUpdatePruning?: (p: PruningRecord) => Promise<void>;
   onDeletePruning: (id: string) => Promise<void>;
   onAddServiceDrop: (d: ServiceDropRecord) => Promise<void>;
+  onUpdateServiceDrop?: (d: ServiceDropRecord) => Promise<void>;
   onDeleteServiceDrop: (id: string) => Promise<void>;
+  onUpdatePoint?: (pt: SurveyPoint) => Promise<void>;
   onSaveClearance: (c: ClearanceRecord) => Promise<void>;
   onDeleteClearance: (id: string) => Promise<void>;
   onSaveHighwayOccupation?: (rec: HighwayOccupationRecord) => Promise<void>;
@@ -165,6 +185,8 @@ interface FieldModulesPanelProps {
 
 export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
   initialSubTab = 'WEATHER',
+  initialDropPointId,
+  onClearInitialDropPointId,
   project,
   points,
   spans,
@@ -199,7 +221,9 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
   onUpdatePruning,
   onDeletePruning,
   onAddServiceDrop,
+  onUpdateServiceDrop,
   onDeleteServiceDrop,
+  onUpdatePoint,
   onSaveClearance,
   onDeleteClearance,
   onSaveHighwayOccupation,
@@ -243,17 +267,41 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
   const treeFileInputRef = useRef<HTMLInputElement | null>(null);
   const havocImportInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Service drop form state
-  const [dropPointId, setDropPointId] = useState(points[0]?.id ?? '');
+  // Service drop form state (Unified Campo -> Ramais)
+  const [dropPointId, setDropPointId] = useState(
+    initialDropPointId || points[0]?.id || '',
+  );
+  const [editingDropId, setEditingDropId] = useState<string | null>(null);
+  const [editingLegacyItem, setEditingLegacyItem] = useState<{
+    pointId: string;
+    itemId: string;
+  } | null>(null);
+  const [dropSide, setDropSide] = useState<SingleRamalSide>('MESMO_LADO_ATRAS');
+  const [dropPontaleteM, setDropPontaleteM] = useState<number>(4);
+  const [dropNorm, setDropNorm] = useState<'ND-5.1' | 'ND-5.2'>('ND-5.1');
   const [dropQty, setDropQty] = useState(1);
   const [dropPhase, setDropPhase] = useState<ConnectionPhase>('BIFASICO');
   const [dropPattern, setDropPattern] =
     useState<ServiceDropRecord['patternType']>('TIPO_B');
   const [dropGauge, setDropGauge] = useState('16 mm² Multiplexado Al');
+  const [dropDistanceM, setDropDistanceM] = useState<string>('');
+  const [dropCondition, setDropCondition] =
+    useState<RamalDisplacementCondition>('ALCANCAVEL');
   const [meterNum, setMeterNum] = useState('');
   const [instNum, setInstNum] = useState('');
   const [compliant, setCompliant] = useState(true);
   const [ncReason, setNcReason] = useState('');
+  const [dropNotes, setDropNotes] = useState('');
+
+  useEffect(() => {
+    if (initialDropPointId) {
+      setDropPointId(initialDropPointId);
+      setSubTab('DROPS');
+      onClearInitialDropPointId?.();
+    } else if (!dropPointId && points[0]?.id) {
+      setDropPointId(points[0].id);
+    }
+  }, [initialDropPointId, onClearInitialDropPointId, dropPointId, points]);
 
   // Export busy state
   const [exportMsg, setExportMsg] = useState('');
@@ -413,27 +461,202 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
     setTreeAi(null);
   };
 
+  const resetDropForm = () => {
+    setEditingDropId(null);
+    setEditingLegacyItem(null);
+    setDropSide('MESMO_LADO_ATRAS');
+    setDropPontaleteM(4);
+    setDropNorm('ND-5.1');
+    setDropQty(1);
+    setDropPhase('BIFASICO');
+    setDropPattern('TIPO_B');
+    setDropGauge('16 mm² Multiplexado Al');
+    setDropDistanceM('');
+    setDropCondition('ALCANCAVEL');
+    setMeterNum('');
+    setInstNum('');
+    setCompliant(true);
+    setNcReason('');
+    setDropNotes('');
+  };
+
+  const handleSavePoleRamalConfig = async (
+    targetPt: SurveyPoint,
+    patch: {
+      hasCaixaRamal?: boolean;
+      caixaRamalQtd?: number;
+      caixaRamalObs?: string;
+      ladoRamal?: RamalSide;
+    },
+  ) => {
+    if (!onUpdatePoint) return;
+    const prev = targetPt.serviceDrop;
+    const nextHasCaixa =
+      patch.hasCaixaRamal !== undefined
+        ? patch.hasCaixaRamal
+        : Boolean(prev?.hasCaixaRamal);
+    const nextQtd =
+      patch.caixaRamalQtd !== undefined
+        ? Math.max(1, patch.caixaRamalQtd)
+        : prev?.caixaRamalQtd ?? 2;
+    const nextObs =
+      patch.caixaRamalObs !== undefined
+        ? patch.caixaRamalObs
+        : prev?.caixaRamalObs ?? '';
+    const nextSide: RamalSide =
+      patch.ladoRamal ?? prev?.ladoRamal ?? 'MESMO_LADO_ATRAS';
+
+    const existingItems = prev?.items ?? [];
+    const hasLinkedRecords = serviceDrops.some((d) => d.pointId === targetPt.id);
+
+    if (!nextHasCaixa && existingItems.length === 0 && !patch.ladoRamal && !hasLinkedRecords) {
+      await onUpdatePoint({ ...targetPt, serviceDrop: undefined });
+      return;
+    }
+
+    const baseNorm = prev?.norm ?? 'ND-5.1';
+    const basePhase = prev?.phaseType ?? 'MONOFASICO';
+    const nextSpec: ServiceDropSpec = {
+      norm: baseNorm,
+      phaseType: basePhase,
+      metersCount: prev?.metersCount,
+      ladoRamal: nextSide,
+      distanciaMeters: prev?.distanciaMeters,
+      condicaoDeslocamento: prev?.condicaoDeslocamento ?? 'ALCANCAVEL',
+      hasCaixaRamal: nextHasCaixa || undefined,
+      caixaRamalQtd: nextHasCaixa ? nextQtd : undefined,
+      caixaRamalObs:
+        nextHasCaixa && nextObs.trim() ? nextObs.trim() : undefined,
+      items: existingItems.length > 0 ? existingItems : undefined,
+      label:
+        prev?.label ??
+        formatServiceDropTag({
+          norm: baseNorm,
+          phaseType: basePhase,
+          metersCount: prev?.metersCount,
+        }),
+    };
+    await onUpdatePoint({ ...targetPt, serviceDrop: nextSpec });
+  };
+
   const handleSaveDrop = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!dropPointId && !points[0]) return;
+    const targetPointId = dropPointId || points[0]?.id;
+    if (!targetPointId) return;
+    const parsedDist =
+      dropDistanceM.trim() && Number.isFinite(Number(dropDistanceM)) && Number(dropDistanceM) > 0
+        ? Number(dropDistanceM)
+        : undefined;
+    const resolvedPontalete = resolveEffectivePontaleteM(dropSide, dropPontaleteM);
+    const effectiveQty = dropNorm === 'ND-5.2' ? Math.max(2, dropQty) : Math.max(1, dropQty);
+    const effectivePattern =
+      dropNorm === 'ND-5.2' ? 'AGRUPADO' : dropPattern;
+
+    if (editingLegacyItem && onUpdatePoint) {
+      const targetPt = points.find((p) => p.id === editingLegacyItem.pointId);
+      if (targetPt) {
+        const currentItems = resolvePoleServiceDropItems(targetPt.serviceDrop);
+        const phaseType: ServiceDropSpec['phaseType'] =
+          dropNorm === 'ND-5.2'
+            ? 'COLETIVA_MULTIPLOS_MEDIDORES'
+            : dropPhase;
+        const updatedItems: PoleServiceDropItem[] = currentItems.map((it) =>
+          it.id === editingLegacyItem.itemId
+            ? {
+                ...it,
+                lado: dropSide,
+                norm: dropNorm,
+                phaseType,
+                metersCount: dropNorm === 'ND-5.2' ? effectiveQty : undefined,
+                distanciaMeters: parsedDist,
+                pontaleteM: resolvedPontalete,
+                condicaoDeslocamento: dropCondition,
+                notes: dropNotes.trim() || undefined,
+              }
+            : it,
+        );
+        const hasL = updatedItems.some((it) => it.lado === 'MESMO_LADO_ATRAS');
+        const hasR = updatedItems.some((it) => it.lado === 'LADO_OPOSTO_TRAVESSIA');
+        const nextSide: RamalSide =
+          hasL && hasR
+            ? 'AMBOS_OS_LADOS'
+            : hasR
+              ? 'LADO_OPOSTO_TRAVESSIA'
+              : 'MESMO_LADO_ATRAS';
+        const first = updatedItems[0];
+        await onUpdatePoint({
+          ...targetPt,
+          serviceDrop: {
+            ...(targetPt.serviceDrop ?? {
+              norm: first?.norm ?? 'ND-5.1',
+              phaseType: first?.phaseType ?? 'MONOFASICO',
+            }),
+            norm: first?.norm ?? 'ND-5.1',
+            phaseType: first?.phaseType ?? 'MONOFASICO',
+            metersCount: first?.metersCount,
+            ladoRamal: nextSide,
+            distanciaMeters: first?.distanciaMeters,
+            condicaoDeslocamento: first?.condicaoDeslocamento,
+            items: updatedItems,
+            label: formatServiceDropTag({
+              norm: first?.norm ?? 'ND-5.1',
+              phaseType: first?.phaseType ?? 'MONOFASICO',
+              metersCount: first?.metersCount,
+            }),
+          },
+        });
+      }
+      resetDropForm();
+      return;
+    }
+
+    if (editingDropId && onUpdateServiceDrop) {
+      const prevRec = serviceDrops.find((d) => d.id === editingDropId);
+      await onUpdateServiceDrop({
+        id: editingDropId,
+        projectId: project.id,
+        pointId: targetPointId,
+        quantity: effectiveQty,
+        phase: dropPhase,
+        cableGauge: dropGauge || '16 mm² Multiplexado Al',
+        meterNumber: meterNum || 'S/N',
+        installationNumber: instNum || 'S/N',
+        compliant,
+        nonConformityReason: compliant ? undefined : ncReason,
+        patternType: effectivePattern,
+        ladoRamal: dropSide,
+        distanciaMeters: parsedDist,
+        pontaleteM: resolvedPontalete,
+        norm: dropNorm,
+        condicaoDeslocamento: dropCondition,
+        notes: dropNotes.trim(),
+        createdAt: prevRec?.createdAt ?? new Date().toISOString(),
+      });
+      resetDropForm();
+      return;
+    }
+
     await onAddServiceDrop({
       id: `ramal-${Date.now()}`,
       projectId: project.id,
-      pointId: dropPointId || points[0].id,
-      quantity: dropQty,
+      pointId: targetPointId,
+      quantity: effectiveQty,
       phase: dropPhase,
-      cableGauge: dropGauge,
+      cableGauge: dropGauge || '16 mm² Multiplexado Al',
       meterNumber: meterNum || 'S/N',
       installationNumber: instNum || 'S/N',
       compliant,
       nonConformityReason: compliant ? undefined : ncReason,
-      patternType: dropPattern,
-      notes: '',
+      patternType: effectivePattern,
+      ladoRamal: dropSide,
+      distanciaMeters: parsedDist,
+      pontaleteM: resolvedPontalete,
+      norm: dropNorm,
+      condicaoDeslocamento: dropCondition,
+      notes: dropNotes.trim(),
       createdAt: new Date().toISOString(),
     });
-    setMeterNum('');
-    setInstNum('');
-    setNcReason('');
+    resetDropForm();
   };
 
   const bundle: ExportBundle = {
@@ -467,6 +690,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
       | 'FULL_ZIP'
       | 'PHOTOS_ZIP'
       | 'BUILDING_CLEARANCE_PDF'
+      | 'RAMAIS_REPORT_PDF'
       | 'PRUNINGS_DOSSIER_ZIP',
   ) => {
     setExportMsg(`Gerando ${kind} do serviço "${project.name}"...`);
@@ -538,31 +762,21 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
           dialogTitle: `Exportar Relatório PDF (${filename})`,
         });
       } else if (kind === 'CROQUI_A4') {
+        const { blob, plan } = await generateCroquiMultipagePdf(bundle, {
+          mode: 'SATELLITE',
+          includeKmlInPdf,
+          satelliteProvider: settings.satelliteProvider ?? 'GOOGLE_HYBRID',
+        });
         filename = buildServiceExportFilename(
           project.name,
-          `croqui_${croquiFormat}_300dpi`,
+          `croqui_satelite_1_${plan.scaleDenom}_${String(plan.sheets.length).padStart(2, '0')}fls`,
           'pdf',
         );
-        const blob = generateCroquiA4PdfBlob(croquiSnapshot ?? '', {
-          project,
-          sheetFormat: croquiFormat,
-          drawingScalePct: croquiScalePct,
-          orientation: croquiOrientation,
-          marginMm: 10,
-          includeCemigStamp: true,
-          dpi: 300,
-          scaleLabel: `${croquiScalePct}%`,
-          pointsCount: points.length,
-          spansCount: spans.length,
-          totalSpanM: spans.reduce((acc, s) => acc + s.lengthM, 0),
-          fencesCount: fences.length,
-          pruningsCount: prunings.length,
-        });
         await exportFileNativeOrWeb({
           filename,
           blob,
           mimeType: 'application/pdf',
-          dialogTitle: `Exportar Croqui ${croquiFormat} 300 DPI (${filename})`,
+          dialogTitle: `Exportar Croqui Satélite (${plan.sheets.length} folha(s) • ${filename})`,
         });
       } else if (kind === 'DOCX') {
         filename = buildServiceExportFilename(project.name, 'relatorio', 'docx');
@@ -578,30 +792,11 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
         const safeName = sanitizeFilename(project.name) || 'Servico';
         const today = new Date().toISOString().slice(0, 10);
         filename = `Havoc_${safeName}_${today}.zip`;
-        const satPdf = croquiSnapshot
-          ? generateCroquiA4PdfBlob(croquiSnapshot, {
-              project,
-              sheetFormat: croquiFormat,
-              drawingScalePct: croquiScalePct,
-              orientation: croquiOrientation,
-              marginMm: 10,
-              includeCemigStamp: true,
-              dpi: 300,
-              pointsCount: points.length,
-              spansCount: spans.length,
-              totalSpanM: spans.reduce(
-                (acc, s) => acc + (s.manualLengthM ?? s.lengthM),
-                0,
-              ),
-              fencesCount: fences.length,
-              pruningsCount: prunings.length,
-            })
-          : undefined;
         const zipBlob = await generateCompleteProjectZipBlob(bundle, {
           includeWatermark: includePhotoWatermark,
           includeKmlInPdf,
           scaleDenom: 1000,
-          satCroquiPdfBlob: satPdf,
+          satelliteProvider: settings.satelliteProvider ?? 'GOOGLE_HYBRID',
         });
         await exportFileNativeOrWeb({
           filename,
@@ -630,6 +825,15 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
           mimeType: 'application/pdf',
           dialogTitle: `Exportar PDF Afastamento Predial (${filename})`,
         });
+      } else if (kind === 'RAMAIS_REPORT_PDF') {
+        filename = '09_Relatorio_e_Croquis_Ramais.pdf';
+        const blob = generateRamaisReportPdfBlob(bundle);
+        await exportFileNativeOrWeb({
+          filename,
+          blob,
+          mimeType: 'application/pdf',
+          dialogTitle: `Exportar PDF Relatório e Croquis de Ramais (${filename})`,
+        });
       } else if (kind === 'PRUNINGS_DOSSIER_ZIP') {
         const safeName = sanitizeFilename(project.name) || 'Servico';
         const today = new Date().toISOString().slice(0, 10);
@@ -657,8 +861,6 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
   const cardBg = sunlightMode
     ? 'bg-white border-slate-300 text-slate-900'
     : 'bg-slate-900 border-slate-800 text-slate-100';
-
-  const pointMap = new Map(points.map((p) => [p.id, p]));
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
@@ -1093,154 +1295,614 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
           </div>
         )}
 
-        {/* ================= SERVICE DROPS ================= */}
-        {subTab === 'DROPS' && (
-          <div className="space-y-3">
-            <form
-              onSubmit={handleSaveDrop}
-              className={`rounded-2xl border p-3.5 space-y-2.5 text-xs ${cardBg}`}
-            >
-              <h3 className="text-sm font-black text-sky-400 flex items-center gap-1.5">
-                <Plug className="w-4 h-4" />
-                Cadastro de Ramais de Clientes (ND 5.1 / ND 5.2)
-              </h3>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <select
-                  value={dropPointId}
-                  onChange={(e) => setDropPointId(e.target.value)}
-                  className="rounded-lg border border-slate-700 bg-slate-950/60 px-2 py-1.5"
-                >
-                  {points.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.code}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="number"
-                  min={1}
-                  value={dropQty}
-                  onChange={(e) => setDropQty(Number(e.target.value))}
-                  placeholder="Qtd ramais"
-                  className="rounded-lg border border-slate-700 bg-slate-950/60 px-2 py-1.5"
-                />
-                <select
-                  value={dropPhase}
-                  onChange={(e) =>
-                    setDropPhase(e.target.value as ConnectionPhase)
-                  }
-                  className="rounded-lg border border-slate-700 bg-slate-950/60 px-2 py-1.5"
-                >
-                  <option value="MONOFASICO">Monofásico</option>
-                  <option value="BIFASICO">Bifásico</option>
-                  <option value="TRIFASICO">Trifásico</option>
-                </select>
-                <select
-                  value={dropPattern}
-                  onChange={(e) =>
-                    setDropPattern(
-                      e.target.value as ServiceDropRecord['patternType'],
-                    )
-                  }
-                  className="rounded-lg border border-slate-700 bg-slate-950/60 px-2 py-1.5"
-                >
-                  <option value="TIPO_A">Padrão Tipo A</option>
-                  <option value="TIPO_B">Padrão Tipo B</option>
-                  <option value="TIPO_C">Padrão Tipo C</option>
-                  <option value="AGRUPADO">Agrupado (ND 5.2)</option>
-                </select>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <input
-                  type="text"
-                  value={dropGauge}
-                  onChange={(e) => setDropGauge(e.target.value)}
-                  placeholder="Bitola do cabo"
-                  className="rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1.5"
-                />
-                <input
-                  type="text"
-                  value={meterNum}
-                  onChange={(e) => setMeterNum(e.target.value)}
-                  placeholder="Nº Medidor"
-                  className="rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1.5"
-                />
-                <input
-                  type="text"
-                  value={instNum}
-                  onChange={(e) => setInstNum(e.target.value)}
-                  placeholder="Nº Instalação"
-                  className="rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1.5"
-                />
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="flex items-center gap-2 cursor-pointer font-semibold">
-                  <input
-                    type="checkbox"
-                    checked={compliant}
-                    onChange={(e) => setCompliant(e.target.checked)}
-                    className="accent-amber-500"
-                  />
-                  Padrão de entrada conforme ND 5.1 / ND 5.2
-                </label>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 rounded-lg bg-sky-500 text-slate-950 font-black"
-                >
-                  Adicionar Ramal
-                </button>
-              </div>
-              {!compliant && (
-                <input
-                  type="text"
-                  value={ncReason}
-                  onChange={(e) => setNcReason(e.target.value)}
-                  placeholder="Descreva a não conformidade (ex: travessia < 5,5m)"
-                  className="w-full rounded-lg border border-red-500/50 bg-slate-950/60 px-2.5 py-1.5"
-                />
-              )}
-            </form>
+        {/* ================= SERVICE DROPS (UNIFIED CAMPO -> RAMAIS) ================= */}
+        {subTab === 'DROPS' && (() => {
+          const selectedPole =
+            points.find((p) => p.id === dropPointId) ?? points[0];
+          const poleGeneralSide: RamalSide =
+            selectedPole?.serviceDrop?.ladoRamal ?? 'MESMO_LADO_ATRAS';
+          const poleHasCaixa = Boolean(selectedPole?.serviceDrop?.hasCaixaRamal);
+          const poleCaixaQtd = selectedPole?.serviceDrop?.caixaRamalQtd ?? 2;
+          const poleCaixaObs = selectedPole?.serviceDrop?.caixaRamalObs ?? '';
+          const unifiedEntries = collectPoleRamaisEntries(bundle);
 
-            <div className="space-y-2">
-              {serviceDrops.map((sd) => (
-                <div
-                  key={sd.id}
-                  className={`rounded-xl border p-3 flex items-center justify-between gap-2 text-xs ${cardBg}`}
-                >
-                  <div>
-                    <div className="font-bold flex items-center gap-1.5">
-                      <span>
-                        {pointMap.get(sd.pointId)?.code ?? sd.pointId} • {sd.quantity}x{' '}
-                        {sd.phase} ({sd.patternType})
-                      </span>
-                      {sd.compliant ? (
-                        <CheckCircle className="w-3.5 h-3.5 text-emerald-400" />
-                      ) : (
-                        <XCircle className="w-3.5 h-3.5 text-red-400" />
-                      )}
-                    </div>
-                    <div className="opacity-75">
-                      Cabo: {sd.cableGauge} | Medidor: {sd.meterNumber} | Inst:{' '}
-                      {sd.installationNumber}
-                    </div>
-                    {!sd.compliant && sd.nonConformityReason && (
-                      <div className="text-red-400 mt-0.5">
-                        NC: {sd.nonConformityReason}
-                      </div>
-                    )}
-                  </div>
+          return (
+            <div className="space-y-3">
+              {/* Cabeçalho + Seletor do Poste + Botão Exportar 09_Relatorio */}
+              <div className={`rounded-2xl border p-3.5 space-y-3 text-xs ${cardBg}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-black text-sky-400 flex items-center gap-1.5">
+                    <Plug className="w-4 h-4" />
+                    Cadastro de Ramais de Clientes (ND 5.1 / ND 5.2)
+                  </h3>
                   <button
                     type="button"
-                    onClick={() => onDeleteServiceDrop(sd.id)}
-                    className="text-red-400 px-2 py-1 text-[11px]"
+                    onClick={() => void runExport('RAMAIS_REPORT_PDF')}
+                    className="px-3 py-1 rounded-lg bg-sky-500/20 border border-sky-400/60 text-sky-200 font-bold text-[11px] flex items-center gap-1"
                   >
-                    Excluir
+                    <FileText className="w-3.5 h-3.5" />
+                    Exportar 09_Relatorio_e_Croquis_Ramais.pdf
                   </button>
                 </div>
-              ))}
+
+                {/* Configuração do Poste Selecionado */}
+                <div className="rounded-xl border border-slate-700/70 bg-slate-950/40 p-2.5 space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
+                    <label className="space-y-1">
+                      <span className="text-[11px] font-bold opacity-80 block">
+                        Poste Selecionado
+                      </span>
+                      <select
+                        value={selectedPole?.id ?? ''}
+                        onChange={(e) => setDropPointId(e.target.value)}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950/70 px-2.5 py-1.5 font-bold"
+                      >
+                        {points.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.code} ({p.status})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <div className="space-y-1">
+                      <span className="text-[11px] font-bold opacity-80 block">
+                        Saída Geral no Poste
+                      </span>
+                      <div className="grid grid-cols-3 gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            selectedPole &&
+                            void handleSavePoleRamalConfig(selectedPole, {
+                              ladoRamal: 'MESMO_LADO_ATRAS',
+                            })
+                          }
+                          className={`px-2 py-1 rounded-lg border text-[10px] font-bold ${
+                            poleGeneralSide === 'MESMO_LADO_ATRAS'
+                              ? 'bg-sky-500 text-slate-950 border-sky-300'
+                              : 'border-slate-700 opacity-80'
+                          }`}
+                        >
+                          A Favor do Poste
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            selectedPole &&
+                            void handleSavePoleRamalConfig(selectedPole, {
+                              ladoRamal: 'LADO_OPOSTO_TRAVESSIA',
+                            })
+                          }
+                          className={`px-2 py-1 rounded-lg border text-[10px] font-bold ${
+                            poleGeneralSide === 'LADO_OPOSTO_TRAVESSIA'
+                              ? 'bg-amber-500 text-slate-950 border-amber-300'
+                              : 'border-slate-700 opacity-80'
+                          }`}
+                        >
+                          Contra o Poste (Trav.)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            selectedPole &&
+                            void handleSavePoleRamalConfig(selectedPole, {
+                              ladoRamal: 'AMBOS_OS_LADOS',
+                            })
+                          }
+                          className={`px-2 py-1 rounded-lg border text-[10px] font-black ${
+                            poleGeneralSide === 'AMBOS_OS_LADOS'
+                              ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                              : 'border-slate-700 opacity-80'
+                          }`}
+                        >
+                          Ambos os Lados
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Caixa de Ramal no Poste Selecionado */}
+                  {selectedPole && (
+                    <div className="rounded-lg border border-amber-500/35 bg-amber-500/5 p-2 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex items-center gap-1.5 text-[11px] font-bold text-amber-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={poleHasCaixa}
+                            onChange={(e) =>
+                              void handleSavePoleRamalConfig(selectedPole, {
+                                hasCaixaRamal: e.target.checked,
+                              })
+                            }
+                            className="w-3.5 h-3.5 accent-amber-500"
+                          />
+                          Caixa de Ramal no Poste (Qtd. medidores / saídas)
+                        </label>
+                        {poleHasCaixa && (
+                          <label className="flex items-center gap-1 text-[11px] font-semibold">
+                            <span>Qtd.:</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={48}
+                              value={poleCaixaQtd}
+                              onChange={(e) =>
+                                void handleSavePoleRamalConfig(selectedPole, {
+                                  hasCaixaRamal: true,
+                                  caixaRamalQtd: Math.max(
+                                    1,
+                                    Number(e.target.value) || 1,
+                                  ),
+                                })
+                              }
+                              className="w-14 rounded border border-slate-700 bg-slate-950/70 px-1.5 py-0.5 font-mono text-[11px]"
+                            />
+                          </label>
+                        )}
+                      </div>
+                      {poleHasCaixa && (
+                        <input
+                          type="text"
+                          value={poleCaixaObs}
+                          onChange={(e) =>
+                            void handleSavePoleRamalConfig(selectedPole, {
+                              hasCaixaRamal: true,
+                              caixaRamalObs: e.target.value,
+                            })
+                          }
+                          placeholder="Obs. Caixa de Ramal (ex.: Derivação para 4 medidores ND-5.2)"
+                          className="w-full rounded border border-slate-700 bg-slate-950/70 px-2 py-1 text-[11px]"
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Formulário Individual de Cadastro/Edição do Ramal */}
+                <form onSubmit={handleSaveDrop} className="space-y-2.5 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-black text-sky-300">
+                      {editingDropId || editingLegacyItem
+                        ? 'Editando Ramal Selecionado'
+                        : `Novo Ramal no Poste ${selectedPole?.code ?? '-'}`}
+                    </span>
+                    {(editingDropId || editingLegacyItem) && (
+                      <button
+                        type="button"
+                        onClick={resetDropForm}
+                        className="px-2.5 py-0.5 rounded bg-slate-700 text-slate-200 text-[10px] font-bold"
+                      >
+                        Cancelar Edição
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Lado + Regra Automática de Pontalete */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div className="sm:col-span-2 grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDropSide('MESMO_LADO_ATRAS');
+                          setDropPontaleteM(resolveDefaultPontaleteM('MESMO_LADO_ATRAS'));
+                        }}
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold ${
+                          dropSide === 'MESMO_LADO_ATRAS'
+                            ? 'bg-sky-500 text-slate-950 border-sky-300'
+                            : 'border-slate-700 opacity-80'
+                        }`}
+                      >
+                        A Favor do Poste (Pontalete 4m)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDropSide('LADO_OPOSTO_TRAVESSIA');
+                          setDropPontaleteM(
+                            resolveDefaultPontaleteM('LADO_OPOSTO_TRAVESSIA'),
+                          );
+                        }}
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold ${
+                          dropSide === 'LADO_OPOSTO_TRAVESSIA'
+                            ? 'bg-amber-500 text-slate-950 border-amber-300'
+                            : 'border-slate-700 opacity-80'
+                        }`}
+                      >
+                        Contra o Poste / Trav. (Pontalete 7m)
+                      </button>
+                    </div>
+                    <label className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950/60 px-2 py-1">
+                      <span className="text-[11px] font-bold whitespace-nowrap">
+                        Pontalete (m):
+                      </span>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={1}
+                        max={15}
+                        value={dropPontaleteM}
+                        onChange={(e) =>
+                          setDropPontaleteM(Math.max(1, Number(e.target.value) || 4))
+                        }
+                        className="w-full bg-transparent font-mono font-bold text-right outline-none"
+                      />
+                    </label>
+                  </div>
+
+                  {/* Tipo / Norma / Padrão / Qtd Medidores */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <select
+                      value={dropNorm}
+                      onChange={(e) => {
+                        const n = e.target.value as 'ND-5.1' | 'ND-5.2';
+                        setDropNorm(n);
+                        if (n === 'ND-5.2') {
+                          setDropPattern('AGRUPADO');
+                          setDropQty((q) => Math.max(2, q));
+                        } else if (dropPattern === 'AGRUPADO') {
+                          setDropPattern('TIPO_B');
+                        }
+                      }}
+                      className="rounded-lg border border-slate-700 bg-slate-950/60 px-2 py-1.5"
+                    >
+                      <option value="ND-5.1">ND-5.1 Individual</option>
+                      <option value="ND-5.2">ND-5.2 Coletiva</option>
+                    </select>
+                    <select
+                      value={dropPhase}
+                      onChange={(e) =>
+                        setDropPhase(e.target.value as ConnectionPhase)
+                      }
+                      className="rounded-lg border border-slate-700 bg-slate-950/60 px-2 py-1.5"
+                    >
+                      <option value="MONOFASICO">Monofásico (1F)</option>
+                      <option value="BIFASICO">Bifásico (2F)</option>
+                      <option value="TRIFASICO">Trifásico (3F)</option>
+                    </select>
+                    <select
+                      value={dropPattern}
+                      onChange={(e) =>
+                        setDropPattern(
+                          e.target.value as ServiceDropRecord['patternType'],
+                        )
+                      }
+                      className="rounded-lg border border-slate-700 bg-slate-950/60 px-2 py-1.5"
+                    >
+                      <option value="TIPO_A">Padrão Tipo A</option>
+                      <option value="TIPO_B">Padrão Tipo B</option>
+                      <option value="TIPO_C">Padrão Tipo C</option>
+                      <option value="AGRUPADO">Agrupado (ND 5.2)</option>
+                    </select>
+                    <label className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950/60 px-2 py-1">
+                      <span className="text-[10px] opacity-80 whitespace-nowrap">
+                        Qtd. Med:
+                      </span>
+                      <input
+                        type="number"
+                        min={dropNorm === 'ND-5.2' ? 2 : 1}
+                        max={48}
+                        value={dropQty}
+                        onChange={(e) =>
+                          setDropQty(Math.max(1, Number(e.target.value) || 1))
+                        }
+                        className="w-full bg-transparent font-mono text-right outline-none"
+                      />
+                    </label>
+                  </div>
+
+                  {/* Cabo, Metragem, Condição */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      value={dropGauge}
+                      onChange={(e) => setDropGauge(e.target.value)}
+                      placeholder="Cabo (ex.: 16 mm² Multiplexado Al)"
+                      className="rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1.5"
+                    />
+                    <input
+                      type="number"
+                      step="0.5"
+                      min={0}
+                      value={dropDistanceM}
+                      onChange={(e) => setDropDistanceM(e.target.value)}
+                      placeholder="Metragem (m)"
+                      className="rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1.5 font-mono"
+                    />
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setDropCondition('ALCANCAVEL')}
+                        className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold ${
+                          dropCondition === 'ALCANCAVEL'
+                            ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                            : 'border-slate-700 opacity-80'
+                        }`}
+                      >
+                        Alcança
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDropCondition('REQUER_SUBSTITUICAO')}
+                        className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold ${
+                          dropCondition === 'REQUER_SUBSTITUICAO'
+                            ? 'bg-rose-500 text-white border-rose-300'
+                            : 'border-slate-700 opacity-80'
+                        }`}
+                      >
+                        Substituir
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Medidor, Instalação, Observação */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      value={meterNum}
+                      onChange={(e) => setMeterNum(e.target.value)}
+                      placeholder="Nº Medidor"
+                      className="rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1.5"
+                    />
+                    <input
+                      type="text"
+                      value={instNum}
+                      onChange={(e) => setInstNum(e.target.value)}
+                      placeholder="Nº Instalação"
+                      className="rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1.5"
+                    />
+                    <input
+                      type="text"
+                      value={dropNotes}
+                      onChange={(e) => setDropNotes(e.target.value)}
+                      placeholder="Observação do ramal"
+                      className="rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1.5"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex items-center gap-2 cursor-pointer font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={compliant}
+                        onChange={(e) => setCompliant(e.target.checked)}
+                        className="accent-amber-500"
+                      />
+                      Padrão de entrada conforme ND 5.1 / ND 5.2
+                    </label>
+                    <button
+                      type="submit"
+                      className="px-4 py-1.5 rounded-lg bg-sky-500 text-slate-950 font-black"
+                    >
+                      {editingDropId || editingLegacyItem
+                        ? 'Salvar Alterações'
+                        : 'Adicionar Ramal'}
+                    </button>
+                  </div>
+                  {!compliant && (
+                    <input
+                      type="text"
+                      value={ncReason}
+                      onChange={(e) => setNcReason(e.target.value)}
+                      placeholder="Descreva a não conformidade (ex: travessia < 5,5m)"
+                      className="w-full rounded-lg border border-red-500/50 bg-slate-950/60 px-2.5 py-1.5"
+                    />
+                  )}
+                </form>
+              </div>
+
+              {/* Lista Unificada e Agrupada por Poste */}
+              <div className="space-y-2.5">
+                {unifiedEntries.length === 0 && (
+                  <div className={`rounded-xl border p-4 text-center text-xs opacity-75 ${cardBg}`}>
+                    Nenhum ramal ou caixa de ramal cadastrado neste serviço.
+                  </div>
+                )}
+                {unifiedEntries.map((entry) => (
+                  <div
+                    key={entry.point.id}
+                    className={`rounded-2xl border p-3 space-y-2 text-xs ${cardBg}`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700/60 pb-1.5">
+                      <div className="font-black text-sky-300 flex flex-wrap items-center gap-2">
+                        <span>{entry.point.code}</span>
+                        <span className="text-[10px] font-semibold opacity-75">
+                          ({entry.point.status})
+                        </span>
+                        {entry.hasCaixaRamal && (
+                          <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                            Cx. Ramal ({entry.caixaRamalQtd ?? 1})
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] opacity-80">
+                        A Favor (4m): {entry.leftItems.length} • Contra (7m):{' '}
+                        {entry.rightItems.length}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {entry.rows
+                        .filter((r) => r.sourceKind !== 'CAIXA_ONLY')
+                        .map((r, rIdx) => {
+                          const linkedRec =
+                            r.sourceKind === 'SERVICE_DROP_RECORD'
+                              ? serviceDrops.find((d) => d.id === r.sourceId)
+                              : undefined;
+                          const legacyIt =
+                            r.sourceKind === 'POLE_LEGACY_ITEM'
+                              ? resolvePoleServiceDropItems(
+                                  entry.point.serviceDrop,
+                                ).find((it) => it.id === r.sourceId)
+                              : undefined;
+                          return (
+                            <div
+                              key={`${r.sourceKind}-${r.sourceId}-${rIdx}`}
+                              className="rounded-xl border border-slate-700/60 bg-slate-950/40 p-2.5 flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <div className="space-y-0.5">
+                                <div className="font-bold flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={
+                                      r.lado === 'LADO_OPOSTO_TRAVESSIA'
+                                        ? 'text-amber-300'
+                                        : 'text-sky-300'
+                                    }
+                                  >
+                                    {formatRamalSideLabel(r.lado, r.pontaleteM)}
+                                  </span>
+                                  <span>• {r.patternLabel}</span>
+                                  {r.compliantLabel === 'Conforme' ? (
+                                    <CheckCircle className="w-3.5 h-3.5 text-emerald-400" />
+                                  ) : (
+                                    <XCircle className="w-3.5 h-3.5 text-red-400" />
+                                  )}
+                                </div>
+                                <div className="opacity-80 text-[11px]">
+                                  Cabo: {r.cableLabel} | Metragem:{' '}
+                                  {r.distanceLabel} | Medidor:{' '}
+                                  {r.meterNumber || 'S/N'} | Condição:{' '}
+                                  {r.conditionLabel}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDropPointId(entry.point.id);
+                                    if (linkedRec) {
+                                      setEditingLegacyItem(null);
+                                      setEditingDropId(linkedRec.id);
+                                      const s: SingleRamalSide =
+                                        linkedRec.ladoRamal ===
+                                        'LADO_OPOSTO_TRAVESSIA'
+                                          ? 'LADO_OPOSTO_TRAVESSIA'
+                                          : 'MESMO_LADO_ATRAS';
+                                      setDropSide(s);
+                                      setDropPontaleteM(
+                                        resolveEffectivePontaleteM(
+                                          s,
+                                          linkedRec.pontaleteM,
+                                        ),
+                                      );
+                                      setDropNorm(
+                                        linkedRec.norm ??
+                                          (linkedRec.patternType === 'AGRUPADO'
+                                            ? 'ND-5.2'
+                                            : 'ND-5.1'),
+                                      );
+                                      setDropQty(linkedRec.quantity);
+                                      setDropPhase(linkedRec.phase);
+                                      setDropPattern(linkedRec.patternType);
+                                      setDropGauge(linkedRec.cableGauge);
+                                      setDropDistanceM(
+                                        linkedRec.distanciaMeters !== undefined
+                                          ? String(linkedRec.distanciaMeters)
+                                          : '',
+                                      );
+                                      setDropCondition(
+                                        linkedRec.condicaoDeslocamento ??
+                                          'ALCANCAVEL',
+                                      );
+                                      setMeterNum(linkedRec.meterNumber);
+                                      setInstNum(linkedRec.installationNumber);
+                                      setCompliant(linkedRec.compliant);
+                                      setNcReason(
+                                        linkedRec.nonConformityReason ?? '',
+                                      );
+                                      setDropNotes(linkedRec.notes ?? '');
+                                    } else if (legacyIt) {
+                                      setEditingDropId(null);
+                                      setEditingLegacyItem({
+                                        pointId: entry.point.id,
+                                        itemId: legacyIt.id,
+                                      });
+                                      setDropSide(legacyIt.lado);
+                                      setDropPontaleteM(
+                                        resolveEffectivePontaleteM(
+                                          legacyIt.lado,
+                                          legacyIt.pontaleteM,
+                                        ),
+                                      );
+                                      setDropNorm(legacyIt.norm);
+                                      setDropQty(legacyIt.metersCount ?? 1);
+                                      setDropPhase(
+                                        legacyIt.phaseType === 'TRIFASICO'
+                                          ? 'TRIFASICO'
+                                          : legacyIt.phaseType === 'BIFASICO'
+                                            ? 'BIFASICO'
+                                            : 'MONOFASICO',
+                                      );
+                                      setDropPattern(
+                                        legacyIt.norm === 'ND-5.2'
+                                          ? 'AGRUPADO'
+                                          : 'TIPO_B',
+                                      );
+                                      setDropDistanceM(
+                                        legacyIt.distanciaMeters !== undefined
+                                          ? String(legacyIt.distanciaMeters)
+                                          : '',
+                                      );
+                                      setDropCondition(
+                                        legacyIt.condicaoDeslocamento ??
+                                          'ALCANCAVEL',
+                                      );
+                                      setDropNotes(legacyIt.notes ?? '');
+                                    }
+                                  }}
+                                  className="px-2 py-1 rounded bg-sky-500/20 text-sky-300 text-[11px] font-bold flex items-center gap-1"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                  Editar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (r.sourceKind === 'SERVICE_DROP_RECORD') {
+                                      void onDeleteServiceDrop(r.sourceId);
+                                    } else if (
+                                      r.sourceKind === 'POLE_LEGACY_ITEM' &&
+                                      onUpdatePoint
+                                    ) {
+                                      const curItems = resolvePoleServiceDropItems(
+                                        entry.point.serviceDrop,
+                                      );
+                                      const remItems = curItems.filter(
+                                        (it) => it.id !== r.sourceId,
+                                      );
+                                      const nextSpec: ServiceDropSpec | undefined =
+                                        remItems.length > 0 ||
+                                        entry.hasCaixaRamal
+                                          ? {
+                                              ...(entry.point.serviceDrop ?? {
+                                                norm: 'ND-5.1',
+                                                phaseType: 'MONOFASICO',
+                                              }),
+                                              items: remItems,
+                                            }
+                                          : undefined;
+                                      void onUpdatePoint({
+                                        ...entry.point,
+                                        serviceDrop: nextSpec,
+                                      });
+                                    }
+                                  }}
+                                  className="px-2 py-1 rounded bg-red-500/20 text-red-400 text-[11px] font-bold flex items-center gap-1"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  Excluir
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* ================= DEDICATED PHOTOS GALLERY & ZIP EXPORT ================= */}
         {subTab === 'PHOTOS' && (
@@ -1350,6 +2012,15 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                 >
                   <FileText className="w-4 h-4" />
                   Exportar PDF Afastamento Predial
+                </button>
+                <button
+                  type="button"
+                  disabled={zipBusy}
+                  onClick={() => void runExport('RAMAIS_REPORT_PDF')}
+                  className="px-3.5 py-2.5 rounded-xl bg-sky-500 text-slate-950 font-black flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <FileText className="w-4 h-4" />
+                  Exportar PDF Relatório e Croquis de Ramais
                 </button>
                 <button
                   type="button"

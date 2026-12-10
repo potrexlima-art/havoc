@@ -16,6 +16,7 @@ export const PAVEMENT_CUT_LABELS: Record<PavementCutType, string> = {
 };
 
 export const POLE_TYPE_LABELS: Record<PoleType, string> = {
+  NAO_DEFINIDO: 'Não definido (A definir em projeto)',
   CIRCULAR: 'Poste Circular Concreto',
   DUPLO_T: 'Poste Duplo T Concreto',
   MADEIRA: 'Poste Madeira',

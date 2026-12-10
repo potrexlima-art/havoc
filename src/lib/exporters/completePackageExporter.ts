@@ -1,12 +1,11 @@
 import JSZip from 'jszip';
 import { jsPDF } from 'jspdf';
+import type { SatelliteProvider } from '../../types/models';
 import {
   HAVOC_AUTHORSHIP_FOOTER,
   HAVOC_CEMIG_HEADER_TITLE,
-  formatCleanLuminaireBalloon,
   formatRemoPoleSpec,
 } from '../remoCemigFormatting';
-import { resolveLabelWorldOffset } from '../croquiViewport';
 import {
   PAVEMENT_CUT_LABELS,
   POLE_TYPE_LABELS,
@@ -15,8 +14,11 @@ import {
   resolveEffectiveSpanLengthM,
 } from '../deflectionAndSummary';
 import { CROSSING_TYPES } from '../cemigNormsCatalog';
-import { latLngToUtm } from '../coords';
 import { sanitizeFilename } from './downloadHelper';
+import {
+  generateCroquiMultipagePdf,
+  generateCroquiMultipagePdfSync,
+} from './croquiPdfGenerator';
 import { generateDxfString } from './dxfExporter';
 import { generateKmlString } from './kmlExporter';
 import { generateCsvString } from './spreadsheetExporter';
@@ -26,7 +28,14 @@ import {
   drawBuildingClearanceMiniPlanPdf,
   type BuildingClearanceDrawingData,
 } from './buildingClearanceDrawings';
+import {
+  collectPoleRamaisEntries,
+  generateRamaisReportPdfBlob,
+  hasAnyProjectRamais,
+} from './ramaisReportPdfExporter';
 import { dataUrlToUint8Array, type ExportBundle } from './types';
+
+export { generateRamaisReportPdfBlob, hasAnyProjectRamais };
 
 function escapeXml(str: string): string {
   return str
@@ -253,301 +262,18 @@ function addCemigHeaderAndFooter(
 }
 
 /**
- * Gera PDF vetorial de croqui A4 Paisagem (Satélite simulado escuro ou Fundo Branco)
+ * Gera PDF vetorial multipágina de croqui A4 Paisagem full-bleed (277mm × 165mm, escala real 1:1.000/1:500)
+ * delegando ao motor unificado croquiPdfGenerator.ts (síncrono, sem fetch de tiles).
  */
 export function generateVectorFallbackCroquiPdfBlob(
   bundle: ExportBundle,
-  options: { darkSatelliteStyle: boolean; includeKmlInPdf?: boolean },
+  options: { darkSatelliteStyle: boolean; includeKmlInPdf?: boolean; scaleDenom?: 500 | 1000 | 2000 },
 ): Blob {
-  const doc = new jsPDF({
-    orientation: 'landscape',
-    unit: 'mm',
-    format: 'a4',
-    compress: true,
-  });
-
-  const w = 297;
-  const h = 210;
-  const margin = 10;
-  const stampH = 22;
-  const drawX = margin;
-  const drawY = margin;
-  const drawW = w - margin * 2;
-  const drawH = h - margin * 2 - stampH;
-
-  if (options.darkSatelliteStyle) {
-    doc.setFillColor(15, 23, 42);
-  } else {
-    doc.setFillColor(255, 255, 255);
-  }
-  doc.rect(0, 0, w, h, 'F');
-
-  doc.setDrawColor(
-    options.darkSatelliteStyle ? 100 : 15,
-    options.darkSatelliteStyle ? 116 : 23,
-    options.darkSatelliteStyle ? 139 : 42,
-  );
-  doc.setLineWidth(0.5);
-  doc.rect(drawX, drawY, drawW, drawH);
-
-  const es: number[] = [];
-  const ns: number[] = [];
-  for (const pt of bundle.points) {
-    es.push(pt.easting);
-    ns.push(pt.northing);
-  }
-  if (options.includeKmlInPdf && bundle.project.kmlOverlay?.visible) {
-    for (const kp of bundle.project.kmlOverlay.points) {
-      const u = latLngToUtm(kp.lat, kp.lng, bundle.project.utmZone);
-      es.push(u.easting);
-      ns.push(u.northing);
-    }
-    for (const kl of [
-      ...bundle.project.kmlOverlay.lines,
-      ...bundle.project.kmlOverlay.polygons,
-    ]) {
-      for (const [lat, lng] of kl.coords) {
-        const u = latLngToUtm(lat, lng, bundle.project.utmZone);
-        es.push(u.easting);
-        ns.push(u.northing);
-      }
-    }
-  }
-  if (es.length === 0) {
-    es.push(583800, 584000);
-    ns.push(7791800, 7792000);
-  }
-  const minE = Math.min(...es) - 15;
-  const maxE = Math.max(...es) + 15;
-  const minN = Math.min(...ns) - 15;
-  const maxN = Math.max(...ns) + 15;
-  const spanE = Math.max(10, maxE - minE);
-  const spanN = Math.max(10, maxN - minN);
-  const scale = Math.min((drawW - 14) / spanE, (drawH - 14) / spanN);
-  const offX = drawX + (drawW - spanE * scale) / 2;
-  const offY = drawY + (drawH - spanN * scale) / 2;
-
-  const toMm = (e: number, n: number) => ({
-    x: offX + (e - minE) * scale,
-    y: offY + (maxN - n) * scale,
-  });
-
-  if (options.includeKmlInPdf && bundle.project.kmlOverlay?.visible) {
-    doc.setDrawColor(245, 158, 11);
-    doc.setLineWidth(0.35);
-    for (const g of [
-      ...bundle.project.kmlOverlay.lines,
-      ...bundle.project.kmlOverlay.polygons,
-    ]) {
-      for (let i = 0; i < g.coords.length - 1; i++) {
-        const u1 = latLngToUtm(g.coords[i][0], g.coords[i][1], bundle.project.utmZone);
-        const u2 = latLngToUtm(g.coords[i + 1][0], g.coords[i + 1][1], bundle.project.utmZone);
-        const p1 = toMm(u1.easting, u1.northing);
-        const p2 = toMm(u2.easting, u2.northing);
-        doc.line(p1.x, p1.y, p2.x, p2.y);
-      }
-    }
-  }
-
-  const labelOffsets = bundle.project.croquiSettings?.labelOffsets ?? {};
-  const labelScale = Math.max(
-    0.7,
-    Math.min(2.0, bundle.project.croquiSettings?.labelScale ?? 1),
-  );
-  const ptMap = new Map(bundle.points.map((p) => [p.id, p]));
-  const boxFill: [number, number, number] = options.darkSatelliteStyle
-    ? [15, 23, 42]
-    : [255, 255, 255];
-  const txtMain: [number, number, number] = options.darkSatelliteStyle
-    ? [248, 250, 252]
-    : [15, 23, 42];
-
-  for (const sp of bundle.spans) {
-    const a = ptMap.get(sp.fromPointId);
-    const b = ptMap.get(sp.toPointId);
-    if (!a || !b) continue;
-    const p1 = toMm(a.easting, a.northing);
-    const p2 = toMm(b.easting, b.northing);
-    const strokeRgb: [number, number, number] =
-      sp.installationType === 'SUBTERRANEO'
-        ? [245, 158, 11]
-        : sp.status === 'IMPLANTAR'
-          ? [239, 68, 68]
-          : sp.status === 'RETIRAR'
-            ? [34, 197, 94]
-            : [37, 99, 235];
-    doc.setDrawColor(...strokeRgb);
-    doc.setLineWidth(0.55);
-    doc.line(p1.x, p1.y, p2.x, p2.y);
-
-    const effLen = resolveEffectiveSpanLengthM(sp);
-    const spanTxt = `${effLen.toFixed(1)}m${sp.installationType === 'SUBTERRANEO' ? ' SUBT.' : ''}`;
-    const midE = (a.easting + b.easting) / 2;
-    const midN = (a.northing + b.northing) / 2;
-    const spOff = resolveLabelWorldOffset(labelOffsets[`span:${sp.id}`]);
-    const baseMm = toMm(midE, midN);
-    const lblMm = spOff.hasCustomOffset
-      ? toMm(midE + spOff.worldOffsetX, midN + spOff.worldOffsetY)
-      : { x: baseMm.x, y: baseMm.y - 2.5 };
-    if (spOff.hasCustomOffset) {
-      doc.setLineWidth(0.25);
-      doc.line(baseMm.x, baseMm.y, lblMm.x, lblMm.y);
-    }
-    const fontPt = Number((7.8 * labelScale).toFixed(1));
-    const boxW = Math.max(12, spanTxt.length * 1.45 * labelScale + 3);
-    const boxH = 4.2 * labelScale;
-    doc.setFillColor(...boxFill);
-    doc.setDrawColor(...strokeRgb);
-    doc.setLineWidth(0.32);
-    doc.roundedRect(lblMm.x - boxW / 2, lblMm.y - boxH / 2, boxW, boxH, 0.8, 0.8, 'FD');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(fontPt);
-    doc.setTextColor(...strokeRgb);
-    doc.text(spanTxt, lblMm.x, lblMm.y + boxH * 0.22, { align: 'center' });
-  }
-
-  for (const pt of bundle.points) {
-    const c = toMm(pt.easting, pt.northing);
-    const ptRgb: [number, number, number] =
-      pt.status === 'IMPLANTAR'
-        ? [239, 68, 68]
-        : pt.status === 'RETIRAR'
-          ? [34, 197, 94]
-          : [37, 99, 235];
-    if (pt.status === 'IMPLANTAR') {
-      doc.setFillColor(...ptRgb);
-      doc.setDrawColor(...ptRgb);
-      doc.circle(c.x, c.y, 1.4, 'FD');
-    } else {
-      doc.setDrawColor(...ptRgb);
-      doc.circle(c.x, c.y, 1.4, 'D');
-    }
-
-    const poleOff = resolveLabelWorldOffset(labelOffsets[`pole:${pt.id}`]);
-    const lblPos = poleOff.hasCustomOffset
-      ? toMm(pt.easting + poleOff.worldOffsetX, pt.northing + poleOff.worldOffsetY)
-      : { x: c.x + 2.5, y: c.y - 5.5 * labelScale };
-    const line1 = `${pt.code} • ${formatRemoPoleSpec(pt)}`;
-    const line2 =
-      pt.status === 'IMPLANTAR'
-        ? `X=${pt.easting.toFixed(1)} Y=${pt.northing.toFixed(1)}`
-        : `${pt.structureMt ?? '-'} ${pt.structureBt ?? ''}`.trim();
-    const boxW = Math.max(22, Math.max(line1.length, line2.length) * 1.45 * labelScale + 4);
-    const boxH = 7.4 * labelScale;
-    doc.setDrawColor(...ptRgb);
-    doc.setLineWidth(0.25);
-    doc.line(c.x, c.y, lblPos.x + 2, lblPos.y + boxH / 2);
-    doc.setFillColor(...boxFill);
-    doc.setLineWidth(0.32);
-    doc.roundedRect(lblPos.x, lblPos.y, boxW, boxH, 0.9, 0.9, 'FD');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(Number((8.2 * labelScale).toFixed(1)));
-    doc.setTextColor(...ptRgb);
-    doc.text(line1, lblPos.x + 1.4, lblPos.y + 3.1 * labelScale);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(Number((6.8 * labelScale).toFixed(1)));
-    doc.setTextColor(...txtMain);
-    doc.text(line2, lblPos.x + 1.4, lblPos.y + 6.1 * labelScale);
-
-    const lumTag = formatCleanLuminaireBalloon(pt);
-    if (lumTag) {
-      const ipOff = resolveLabelWorldOffset(labelOffsets[`ip:${pt.id}`]);
-      const ipPos = ipOff.hasCustomOffset
-        ? toMm(pt.easting + ipOff.worldOffsetX, pt.northing + ipOff.worldOffsetY)
-        : { x: c.x - 14 * labelScale, y: c.y - 6.5 * labelScale };
-      const ipW = Math.max(12, lumTag.length * 1.55 * labelScale + 3);
-      const ipH = 4.2 * labelScale;
-      doc.setDrawColor(...ptRgb);
-      doc.setLineWidth(0.25);
-      doc.line(c.x, c.y, ipPos.x + ipW / 2, ipPos.y + ipH / 2);
-      doc.setFillColor(...boxFill);
-      doc.setLineWidth(0.32);
-      doc.roundedRect(ipPos.x, ipPos.y, ipW, ipH, 0.8, 0.8, 'FD');
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(Number((7.4 * labelScale).toFixed(1)));
-      doc.setTextColor(...ptRgb);
-      doc.text(lumTag, ipPos.x + ipW / 2, ipPos.y + ipH * 0.7, { align: 'center' });
-    }
-  }
-
-  for (const pd of bundle.prunings ?? []) {
-    const c = toMm(pd.easting, pd.northing);
-    doc.setFillColor(34, 197, 94);
-    doc.setDrawColor(22, 163, 74);
-    doc.circle(c.x, c.y, 1.4, 'FD');
-    const pdOff = resolveLabelWorldOffset(labelOffsets[`pruning:${pd.id}`]);
-    const pdPos = pdOff.hasCustomOffset
-      ? toMm(pd.easting + pdOff.worldOffsetX, pd.northing + pdOff.worldOffsetY)
-      : { x: c.x + 2.5, y: c.y - 4.5 * labelScale };
-    const pdTxt = `${pd.code} | ${pd.species.split('(')[0].trim().slice(0, 14)}`;
-    const pdW = Math.max(20, pdTxt.length * 1.4 * labelScale + 4);
-    const pdH = 4.8 * labelScale;
-    doc.setDrawColor(22, 163, 74);
-    doc.setLineWidth(0.25);
-    doc.line(c.x, c.y, pdPos.x + 1.5, pdPos.y + pdH / 2);
-    doc.setFillColor(...boxFill);
-    doc.setLineWidth(0.32);
-    doc.roundedRect(pdPos.x, pdPos.y, pdW, pdH, 0.8, 0.8, 'FD');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(Number((7.5 * labelScale).toFixed(1)));
-    doc.setTextColor(22, 163, 74);
-    doc.text(pdTxt, pdPos.x + 1.4, pdPos.y + pdH * 0.68);
-  }
-
-  for (const ann of bundle.annotations ?? []) {
-    if (!ann.text) continue;
-    const e =
-      ann.utmE ??
-      (Math.abs(ann.lat) > 90
-        ? ann.lat
-        : latLngToUtm(ann.lat, ann.lng, bundle.project.utmZone).easting);
-    const n =
-      ann.utmN ??
-      (Math.abs(ann.lng) > 180
-        ? ann.lng
-        : latLngToUtm(ann.lat, ann.lng, bundle.project.utmZone).northing);
-    const annOff = resolveLabelWorldOffset(labelOffsets[`ann:${ann.id}`]);
-    const c = annOff.hasCustomOffset
-      ? toMm(e + annOff.worldOffsetX, n + annOff.worldOffsetY)
-      : toMm(e, n);
-    const annW = Math.max(14, ann.text.length * 1.5 * labelScale + 3);
-    const annH = 4.6 * labelScale;
-    doc.setFillColor(...boxFill);
-    doc.setDrawColor(245, 158, 11);
-    doc.setLineWidth(0.32);
-    doc.roundedRect(c.x - 1, c.y - annH + 1, annW, annH, 0.8, 0.8, 'FD');
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(Number((7.8 * labelScale).toFixed(1)));
-    doc.setTextColor(...txtMain);
-    doc.text(ann.text, c.x + 0.8, c.y);
-  }
-
-  const sy = drawY + drawH;
-  doc.setFillColor(248, 250, 252);
-  doc.rect(drawX, sy, drawW, stampH, 'F');
-  doc.setDrawColor(15, 23, 42);
-  doc.rect(drawX, sy, drawW, stampH);
-  doc.setFillColor(15, 23, 42);
-  doc.rect(drawX, sy, drawW, 6.5, 'F');
-  doc.setTextColor(245, 158, 11);
-  doc.setFontSize(7.5);
-  doc.text(
-    `${HAVOC_CEMIG_HEADER_TITLE} (A4 277x168mm • ${options.darkSatelliteStyle ? 'Modo Satélite' : 'Fundo Branco'})`,
-    drawX + 3,
-    sy + 4.4,
-  );
-  doc.setTextColor(15, 23, 42);
-  doc.setFontSize(7.5);
-  doc.text(
-    `SERVIÇO: ${bundle.project.name} | OS: ${bundle.project.serviceOrder || '-'} | MUNICÍPIO: ${bundle.project.municipality} | POSTES: ${bundle.points.length} | VÃOS: ${bundle.spans.length}`,
-    drawX + 3,
-    sy + 11.5,
-  );
-  doc.setFontSize(6.5);
-  doc.setTextColor(71, 85, 105);
-  doc.text(HAVOC_AUTHORSHIP_FOOTER, drawX + 3, sy + 18.5);
-
-  return doc.output('blob');
+  return generateCroquiMultipagePdfSync(bundle, {
+    mode: options.darkSatelliteStyle ? 'SATELLITE' : 'WHITE_CAD',
+    includeKmlInPdf: options.includeKmlInPdf,
+    scaleDenom: options.scaleDenom,
+  }).blob;
 }
 
 /**
@@ -618,15 +344,131 @@ export function generateTechnicalQuantitativePdfBlob(bundle: ExportBundle): Blob
   }
 
   y += 3;
+  ensureSpace(88);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.text('2. CROQUI ESQUEMÁTICO DA REDE (ENQUADRAMENTO TOTAL / FITBOUNDS)', 10, y);
+  y += 4;
+  {
+    const bx = 10;
+    const by = y;
+    const bw = 190;
+    const bh = 78;
+    const ovPtMap = new Map(bundle.points.map((p) => [p.id, p]));
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(148, 163, 184);
+    doc.setLineWidth(0.35);
+    doc.rect(bx, by, bw, bh, 'FD');
+
+    const ovE = [
+      ...bundle.points.map((p) => p.easting),
+      ...(bundle.prunings ?? []).map((p) => p.easting),
+    ];
+    const ovN = [
+      ...bundle.points.map((p) => p.northing),
+      ...(bundle.prunings ?? []).map((p) => p.northing),
+    ];
+    if (ovE.length > 0) {
+      const rMinE = Math.min(...ovE);
+      const rMaxE = Math.max(...ovE);
+      const rMinN = Math.min(...ovN);
+      const rMaxN = Math.max(...ovN);
+      const spE = Math.max(20, rMaxE - rMinE);
+      const spN = Math.max(20, rMaxN - rMinN);
+      const minE = rMinE - spE * 0.15;
+      const maxE = rMaxE + spE * 0.15;
+      const minN = rMinN - spN * 0.15;
+      const maxN = rMaxN + spN * 0.15;
+      const sc = Math.min((bw - 8) / (maxE - minE), (bh - 10) / (maxN - minN));
+      const ox = bx + (bw - (maxE - minE) * sc) / 2;
+      const oy = by + 4 + (bh - 8 - (maxN - minN) * sc) / 2;
+      const toOv = (e: number, n: number) => ({
+        x: ox + (e - minE) * sc,
+        y: oy + (maxN - n) * sc,
+      });
+
+      for (const sp of bundle.spans) {
+        const a = ovPtMap.get(sp.fromPointId);
+        const b = ovPtMap.get(sp.toPointId);
+        if (!a || !b) continue;
+        const pa = toOv(a.easting, a.northing);
+        const pb = toOv(b.easting, b.northing);
+        const col: [number, number, number] =
+          sp.status === 'IMPLANTAR'
+            ? [239, 68, 68]
+            : sp.status === 'RETIRAR'
+              ? [22, 163, 74]
+              : sp.status === 'DESLOCAR'
+                ? [245, 158, 11]
+                : [37, 99, 235];
+        doc.setDrawColor(...col);
+        doc.setLineWidth(sp.networkType === 'MT' ? 0.5 : 0.32);
+        doc.line(pa.x, pa.y, pb.x, pb.y);
+      }
+      for (const pt of bundle.points) {
+        const c = toOv(pt.easting, pt.northing);
+        const col: [number, number, number] =
+          pt.status === 'IMPLANTAR'
+            ? [239, 68, 68]
+            : pt.status === 'RETIRAR'
+              ? [22, 163, 74]
+              : pt.status === 'DESLOCAR'
+                ? [245, 158, 11]
+                : [37, 99, 235];
+        doc.setDrawColor(...col);
+        doc.setFillColor(...col);
+        doc.circle(c.x, c.y, 1.25, pt.status === 'IMPLANTAR' ? 'FD' : 'D');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(5.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text(pt.code, c.x + 1.6, c.y - 0.8);
+      }
+    }
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.2);
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      `Vista Geral Completa (fitBounds +15%) • ${bundle.points.length} poste(s) • ${bundle.spans.length} vão(s)`,
+      bx + 3,
+      by + bh - 2,
+    );
+    y += bh + 5;
+  }
+
   ensureSpace(12);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
-  doc.text('2. RELAÇÃO DE POSTES, ESTRUTURAS E DEFLEXÕES', 10, y);
+  doc.setTextColor(15, 23, 42);
+  doc.text('3. RELAÇÃO DE POSTES, ESTRUTURAS, DEFLEXÕES E OBSERVAÇÕES', 10, y);
   y += 5;
 
-  doc.setFontSize(7.5);
+  doc.setFontSize(7.2);
+  const ramaisByPointId = new Map(
+    collectPoleRamaisEntries(bundle).map((e) => [e.point.id, e]),
+  );
+
   for (const pt of bundle.points) {
-    ensureSpace(6);
+    const obsParts: string[] = [];
+    if (pt.status === 'DESLOCAR') {
+      obsParts.push(
+        `DESLOCAR${pt.displacementTargetCode ? ` -> ${pt.displacementTargetCode}` : ''}${pt.displacementDistanceM ? ` (${pt.displacementDistanceM.toFixed(1)}m)` : ''}${pt.displacementReason ? ` [${pt.displacementReason}]` : ''}`,
+      );
+    }
+    const ramalEntry = ramaisByPointId.get(pt.id);
+    if (ramalEntry) {
+      const sideSummaries = ramalEntry.rows.map(
+        (r) =>
+          `${r.patternLabel} | ${r.sideLabel}${r.distanceLabel !== 'N/I' && r.distanceLabel !== '-' ? ` ${r.distanceLabel}` : ''} (${r.conditionLabel})`,
+      );
+      if (ramalEntry.hasCaixaRamal) {
+        sideSummaries.push(`Cx. Ramal (${ramalEntry.caixaRamalQtd ?? 1})`);
+      }
+      obsParts.push(`Ramais: ${sideSummaries.join(' ; ')}`);
+    }
+    if (pt.notes?.trim()) {
+      obsParts.push(`Obs: ${pt.notes.trim()}`);
+    }
+    ensureSpace(obsParts.length > 0 ? 9 : 6);
     const defl = deflections.get(pt.id);
     const specTxt = pt.poleHeightM
       ? pt.poleLoadDaN && pt.poleLoadDaN > 0
@@ -635,15 +477,22 @@ export function generateTechnicalQuantitativePdfBlob(bundle: ExportBundle): Blob
       : '-';
     const line = `${pt.code} | ${POLE_TYPE_LABELS[pt.poleType] ?? pt.poleType} (${specTxt}) | ${pt.status} | Est: ${pt.structureMt ?? '-'}/${pt.structureBt ?? '-'} | E:${pt.easting.toFixed(1)} N:${pt.northing.toFixed(1)} Z:${pt.elevation.toFixed(1)}m${defl ? ` | Defl: ${defl.deflectionDeg.toFixed(1)}°` : ''}`;
     doc.setFont('helvetica', 'normal');
+    doc.setTextColor(15, 23, 42);
     doc.text(line.slice(0, 118), 10, y);
-    y += 4.2;
+    y += 4.0;
+    if (obsParts.length > 0) {
+      doc.setTextColor(71, 85, 105);
+      doc.text(`   ↳ ${obsParts.join(' | ')}`.slice(0, 118), 10, y);
+      y += 3.8;
+    }
   }
 
   y += 3;
   ensureSpace(12);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
-  doc.text('3. RELAÇÃO DE VÃOS (AÉREOS E SUBTERRÂNEOS) E TRAVESSIAS', 10, y);
+  doc.setTextColor(15, 23, 42);
+  doc.text('4. RELAÇÃO DE VÃOS (AÉREOS E SUBTERRÂNEOS) E TRAVESSIAS', 10, y);
   y += 5;
 
   const ptMap = new Map(bundle.points.map((p) => [p.id, p]));
@@ -996,7 +845,7 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
       verticalDistM: typeof vDist === 'number' ? vDist : undefined,
       cableHeightM: typeof cHeight === 'number' ? cHeight : undefined,
       sidewalkWidthM: undefined,
-      buildingSide: 'DIREITO',
+      buildingSide: cl.ladoEdificacao ?? 'DIREITO',
       voltageLevel: 'MT_CONVENCIONAL',
       voltageLabel: `Situação CEMIG ${cl.situationNumber}`,
       status: 'IRREGULAR_RISCO',
@@ -1049,18 +898,19 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
     return doc.output('blob');
   }
 
-  for (const card of cards) {
+  for (let cardIdx = 0; cardIdx < cards.length; cardIdx += 1) {
+    const card = cards[cardIdx];
     const drawingBlockH = 68;
     const photoBlockH = card.photoDataUrl ? 56 : 0;
     const headerAndMetaH = 35;
     const cardTotalH = headerAndMetaH + drawingBlockH + photoBlockH + 4;
-    if (y + cardTotalH > 282) {
+    if (cardIdx > 0 || y + cardTotalH > 282) {
       doc.addPage();
       page += 1;
       addCemigHeaderAndFooter(
         doc,
         bundle,
-        'Relatório Técnico — Afastamento Predial (cont.)',
+        `Relatório Técnico — Afastamento Predial (${card.refId})`,
         page,
         'Havoc — Engenharia & Topografia de Redes | Padrão CEMIG (ND-2.1 / ND-2.7 / ND-3.1)',
       );
@@ -1153,7 +1003,7 @@ export function generatePruningsOnlyKmlString(bundle: ExportBundle): string {
       );
       if (en.lineCoords && en.lineCoords.length >= 2) {
         const coordsStr = en.lineCoords
-          .map((c) => `${c.lng},${c.lat},${c.elevation.toFixed(2)}`)
+          .map((c) => `${c.lng.toFixed(7)},${c.lat.toFixed(7)},0`)
           .join(' ');
         return `
     <Placemark>
@@ -1162,6 +1012,8 @@ export function generatePruningsOnlyKmlString(bundle: ExportBundle): string {
       <description>${desc}</description>
       <LineString>
         <tessellate>1</tessellate>
+        <altitudeMode>clampToGround</altitudeMode>
+        <gx:altitudeMode>clampToGround</gx:altitudeMode>
         <coordinates>${coordsStr}</coordinates>
       </LineString>
     </Placemark>`;
@@ -1172,22 +1024,32 @@ export function generatePruningsOnlyKmlString(bundle: ExportBundle): string {
       <styleUrl>${styleId}</styleUrl>
       <description>${desc}</description>
       <Point>
-        <coordinates>${en.lng},${en.lat},${en.elevation.toFixed(2)}</coordinates>
+        <altitudeMode>clampToGround</altitudeMode>
+        <gx:altitudeMode>clampToGround</gx:altitudeMode>
+        <coordinates>${en.lng.toFixed(7)},${en.lat.toFixed(7)},0</coordinates>
       </Point>
     </Placemark>`;
     })
     .join('\n');
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<kml xmlns="http://www.opengis.net/kml/2.2">
+<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">
   <Document>
     <name>Podas - ${escapeXml(bundle.project.name)} (Havoc CEMIG)</name>
     <Style id="style_poda_leve">
-      <IconStyle><color>ff00ff00</color><scale>1.1</scale></IconStyle>
+      <IconStyle>
+        <color>ff00ff00</color>
+        <scale>1.1</scale>
+        <hotSpot x="0.5" y="0.5" xunits="fraction" yunits="fraction"/>
+      </IconStyle>
       <LineStyle><color>ff00ff00</color><width>4</width></LineStyle>
     </Style>
     <Style id="style_poda_pesada">
-      <IconStyle><color>ff0088ff</color><scale>1.25</scale></IconStyle>
+      <IconStyle>
+        <color>ff0088ff</color>
+        <scale>1.25</scale>
+        <hotSpot x="0.5" y="0.5" xunits="fraction" yunits="fraction"/>
+      </IconStyle>
       <LineStyle><color>ff0088ff</color><width>5</width></LineStyle>
     </Style>
     <Folder>
@@ -1278,6 +1140,7 @@ export async function generateCompleteProjectZipBlob(
     includeWatermark?: boolean;
     includeKmlInPdf?: boolean;
     scaleDenom?: number;
+    satelliteProvider?: SatelliteProvider;
     satCroquiPdfBlob?: Blob;
     whiteCroquiPdfBlob?: Blob;
   },
@@ -1286,19 +1149,39 @@ export async function generateCompleteProjectZipBlob(
   const includeKml = opts?.includeKmlInPdf ?? true;
   const safeName = sanitizeFilename(bundle.project.name) || 'Servico';
   const scaleDenom = opts?.scaleDenom ?? 1000;
+  const preferredScale =
+    scaleDenom === 500 || scaleDenom === 1000 || scaleDenom === 2000
+      ? scaleDenom
+      : undefined;
+
+  const sheetFormatRule = bundle.project.croquiSettings?.exportFormatRule ?? 'AUTO';
+  const gridStylePref =
+    bundle.project.croquiSettings?.gridStyle ??
+    (bundle.project.croquiSettings?.showGrid === false ? 'OFF' : 'SUBTLE');
 
   const satPdf =
     opts?.satCroquiPdfBlob ??
-    generateVectorFallbackCroquiPdfBlob(bundle, {
-      darkSatelliteStyle: true,
-      includeKmlInPdf: includeKml,
-    });
+    (
+      await generateCroquiMultipagePdf(bundle, {
+        mode: 'SATELLITE',
+        includeKmlInPdf: includeKml,
+        scaleDenom: preferredScale,
+        sheetFormat: sheetFormatRule,
+        gridStyle: gridStylePref,
+        satelliteProvider: opts?.satelliteProvider ?? 'GOOGLE_HYBRID',
+      })
+    ).blob;
   const whitePdf =
     opts?.whiteCroquiPdfBlob ??
-    generateVectorFallbackCroquiPdfBlob(bundle, {
-      darkSatelliteStyle: false,
-      includeKmlInPdf: includeKml,
-    });
+    (
+      await generateCroquiMultipagePdf(bundle, {
+        mode: 'WHITE_CAD',
+        includeKmlInPdf: includeKml,
+        scaleDenom: preferredScale,
+        sheetFormat: sheetFormatRule,
+        gridStyle: gridStylePref,
+      })
+    ).blob;
 
   zip.file(`01_Croqui_Satelite_1_${scaleDenom}.pdf`, satPdf);
   zip.file(`02_Croqui_Fundo_Branco_1_${scaleDenom}.pdf`, whitePdf);
@@ -1315,9 +1198,15 @@ export async function generateCompleteProjectZipBlob(
     generatePruningsReportAndPhotoPdfBlob(bundle, opts),
   );
   zip.file(
-    '06_Relatorio_Afastamento_Rede_Predial.pdf',
+    '06_Relatorio_e_Croquis_Afastamento_Predial.pdf',
     generateBuildingClearancePdfBlob(bundle),
   );
+  if (hasAnyProjectRamais(bundle)) {
+    zip.file(
+      '09_Relatorio_e_Croquis_Ramais.pdf',
+      generateRamaisReportPdfBlob(bundle),
+    );
+  }
   zip.file(
     `07_Levantamento_Completo_${safeName}.kml`,
     generateKmlString(bundle),

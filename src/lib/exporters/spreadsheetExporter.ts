@@ -6,6 +6,7 @@ import {
 import { formatRemoPoleSpec } from '../remoCemigFormatting';
 import { formatFixQualityLabel } from '../manualCapture';
 import { resolveSpanCables } from '../spanCables';
+import { collectPoleRamaisEntries } from './ramaisReportPdfExporter';
 import { buildMaterialSummary, type ExportBundle } from './types';
 
 function csvCell(value: unknown): string {
@@ -15,6 +16,9 @@ function csvCell(value: unknown): string {
 
 export function generateCsvString(bundle: ExportBundle): string {
   const deflections = computeVertexDeflections(bundle.points, bundle.spans);
+  const ramaisByPointId = new Map(
+    collectPoleRamaisEntries(bundle).map((e) => [e.point.id, e]),
+  );
   const headers = [
     'ID',
     'Tipo',
@@ -50,14 +54,24 @@ export function generateCsvString(bundle: ExportBundle): string {
     ]
       .filter(Boolean)
       .join(' ');
+    const displacementObs =
+      pt.status === 'DESLOCAR'
+        ? `DESLOCAR${pt.displacementTargetCode ? ` -> ${pt.displacementTargetCode}` : ''}${pt.displacementDistanceM ? ` (${pt.displacementDistanceM.toFixed(1)}m)` : ''}${pt.displacementReason ? ` [${pt.displacementReason}]` : ''}`
+        : '';
+    const ramalEntry = ramaisByPointId.get(pt.id);
+    const ramalObs = ramalEntry
+      ? `Ramais (${ramalEntry.rows.length}): ${ramalEntry.rows.map((r) => `${r.patternLabel} [${r.sideLabel}]${r.distanceLabel !== 'N/I' && r.distanceLabel !== '-' ? ` ${r.distanceLabel}` : ''} (${r.conditionLabel})`).join(' ; ')}${ramalEntry.hasCaixaRamal ? ` • Cx. Ramal (${ramalEntry.caixaRamalQtd ?? 1})` : ''}`
+      : '';
     const obs = [
+      displacementObs,
+      ramalObs,
       pt.inspectionTags && pt.inspectionTags.length > 0
         ? `[${pt.inspectionTags.join(', ')}]`
         : '',
       pt.notes,
     ]
       .filter(Boolean)
-      .join(' ');
+      .join(' | ');
 
     return [
       pt.code,
@@ -84,6 +98,7 @@ export function generateCsvString(bundle: ExportBundle): string {
 export function generateXlsxUint8Array(bundle: ExportBundle): Uint8Array {
   const wb = XLSX.utils.book_new();
   const pointMap = new Map(bundle.points.map((p) => [p.id, p]));
+  const ramaisEntries = collectPoleRamaisEntries(bundle);
 
   const summarySheet = XLSX.utils.json_to_sheet([
     {
@@ -107,7 +122,10 @@ export function generateXlsxUint8Array(bundle: ExportBundle): Uint8Array {
       Total_Pontos: bundle.points.length,
       Total_Vaos: bundle.spans.length,
       Total_Podas: bundle.prunings.length,
-      Total_Ramais: bundle.serviceDrops.length,
+      Total_Ramais: ramaisEntries.reduce(
+        (acc, e) => acc + e.leftItems.length + e.rightItems.length,
+        0,
+      ),
       Gerado_Em: new Date().toLocaleString('pt-BR'),
     },
   ]);
@@ -205,17 +223,25 @@ export function generateXlsxUint8Array(bundle: ExportBundle): Uint8Array {
     'Podas',
   );
 
-  const dropRows = bundle.serviceDrops.map((sd) => ({
-    Poste: pointMap.get(sd.pointId)?.code ?? sd.pointId,
-    Quantidade: sd.quantity,
-    Ligacao: sd.phase,
-    Padrao: sd.patternType,
-    Bitola: sd.cableGauge,
-    Medidor: sd.meterNumber,
-    Instalacao: sd.installationNumber,
-    Conforme_ND51: sd.compliant ? 'SIM' : 'NÃO',
-    Motivo_NC: sd.nonConformityReason ?? '',
-  }));
+  const dropRows = ramaisEntries.flatMap((entry) =>
+    entry.rows.map((r) => ({
+      Poste: r.poleCode,
+      Lado: r.sideLabel,
+      Pontalete_m: r.pontaleteM,
+      Caixa_Ramal: entry.hasCaixaRamal
+        ? `SIM (${entry.caixaRamalQtd ?? 1})`
+        : 'NÃO',
+      Tipo_Padrao: r.patternLabel,
+      Cabo: r.cableLabel,
+      Medidores_Cx: r.metersLabel,
+      Metragem_m: r.distanceLabel,
+      Condicao: r.conditionLabel,
+      Medidor: r.meterNumber,
+      Instalacao: r.installationNumber,
+      Conforme_ND51: r.compliantLabel,
+      Observacoes: r.conditionAndNotes,
+    })),
+  );
   XLSX.utils.book_append_sheet(
     wb,
     XLSX.utils.json_to_sheet(dropRows.length ? dropRows : [{ Info: 'Sem ramais' }]),

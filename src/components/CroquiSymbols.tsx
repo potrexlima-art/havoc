@@ -1,6 +1,7 @@
 import React from 'react';
 import type {
   CemigBlockKind,
+  EquipmentSide,
   FenceType,
   GuyWireType,
   PoleStatus,
@@ -9,6 +10,40 @@ import type {
   SwitchType,
   TransformerCategory,
 } from '../types/models';
+
+export function resolveEquipmentSideAngleDeg(
+  side: EquipmentSide | undefined,
+  baseDeg: number,
+  fallbackDeg: number,
+): number {
+  if (!side) return fallbackDeg;
+  if (side === 'ESQUERDA') return baseDeg - 90;
+  if (side === 'DIREITA') return baseDeg + 90;
+  if (side === 'FRENTE') return baseDeg;
+  return baseDeg + 180; // ATRAS
+}
+
+export function resolvePrBtSide(
+  pt: Pick<SurveyPoint, 'ladoPrBt' | 'grounding' | 'transformerKva' | 'hasSurgeArrester'>,
+): 'ESQUERDA' | 'DIREITA' {
+  if (pt.ladoPrBt) return pt.ladoPrBt;
+  // Quando houver Aterramento/Trafo/PR-MT no lado direito da haste, coloca PR-BT automaticamente no lado oposto
+  const hasGroundingCluster = Boolean(
+    pt.grounding || pt.transformerKva || pt.hasSurgeArrester,
+  );
+  return hasGroundingCluster ? 'ESQUERDA' : 'DIREITA';
+}
+
+export function resolvePrBtAngleDeg(
+  pt: Pick<
+    SurveyPoint,
+    'ladoPrBt' | 'grounding' | 'transformerKva' | 'hasSurgeArrester' | 'blockRotationDeg' | 'rotationDeg'
+  >,
+): number {
+  const baseRot = pt.rotationDeg ?? pt.blockRotationDeg ?? 0;
+  const side = resolvePrBtSide(pt);
+  return side === 'ESQUERDA' ? baseRot + 180 : baseRot;
+}
 import {
   formatCemigTransformerLabel,
   formatRemoSwitchTag,
@@ -64,6 +99,7 @@ export type CroquiSymbolKind =
   | 'ORNAMENTAL_IP'
   | 'PADRAO_QM'
   | 'CAIXA_CP'
+  | 'PONTO_TOPOGRAFICO'
   | 'REMOVER_EXISTENTE'
   | 'POSTE_NOVO'
   | 'POSTE_DESLOCAR'
@@ -73,6 +109,7 @@ export function resolvePoleSymbolKind(
   status: PoleStatus,
   poleType: PoleType,
 ): CroquiSymbolKind {
+  if (poleType === 'PONTO_TOPOGRAFICO') return 'PONTO_TOPOGRAFICO';
   if (poleType === 'PADRAO_ENTRADA') return 'PADRAO_QM';
   if (poleType === 'CAIXA_PASSAGEM') return 'CAIXA_CP';
   if (status === 'RETIRAR') return 'REMOVER_EXISTENTE';
@@ -101,6 +138,8 @@ export function resolvePoleSymbolColor(kind: CroquiSymbolKind): string {
       return '#F59E0B';
     case 'CAIXA_CP':
       return '#A855F7';
+    case 'PONTO_TOPOGRAFICO':
+      return '#F59E0B';
     case 'MADEIRA':
     case 'DT_EXISTENTE':
     case 'CIRCULAR_EXISTENTE':
@@ -111,10 +150,21 @@ export function resolvePoleSymbolColor(kind: CroquiSymbolKind): string {
 interface CroquiSymbolProps {
   kind: CroquiSymbolKind;
   scale?: number;
+  rotationDeg?: number;
 }
 
-export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({ kind, scale = 1 }) => {
+export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({
+  kind,
+  scale = 1,
+  rotationDeg = 0,
+}) => {
   const transform = scale !== 1 ? `scale(${scale})` : undefined;
+  const rotTransform =
+    rotationDeg !== 0
+      ? scale !== 1
+        ? `rotate(${rotationDeg}) scale(${scale})`
+        : `rotate(${rotationDeg})`
+      : transform;
 
   switch (kind) {
     case 'MADEIRA':
@@ -131,9 +181,9 @@ export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({ kind, scale = 1 }) =
       );
 
     case 'DT_EXISTENTE':
-      // 2. DT Existente (Duplo T): Retângulo vertical estreito ~1:2 (apenas contorno, sem preenchimento) - Azul #0000FF
+      // 2. DT Existente (Duplo T): Retângulo alinhado ao eixo da rua/vão via rotationDeg - Azul #0000FF
       return (
-        <g transform={transform}>
+        <g transform={rotTransform}>
           <rect
             x={-4.5}
             y={-9}
@@ -218,7 +268,7 @@ export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({ kind, scale = 1 }) =
       );
 
     case 'POSTE_DESLOCAR':
-      // 5b. Poste a Deslocar (Remanejar): Dois círculos concêntricos laranja + seta de deslocamento
+      // 5b. Poste a Deslocar (Remanejar): Dois círculos concêntricos laranja + seta direcional rotacionável
       return (
         <g transform={transform}>
           <circle
@@ -234,8 +284,10 @@ export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({ kind, scale = 1 }) =
             stroke={CAD_COLORS.ORANGE}
             strokeWidth={1.6}
           />
-          <line x1={-11} y1={0} x2={11} y2={0} stroke={CAD_COLORS.ORANGE} strokeWidth={1.5} />
-          <polyline points="7,-3.5 11.5,0 7,3.5" fill="none" stroke={CAD_COLORS.ORANGE} strokeWidth={1.5} />
+          <g transform={rotationDeg !== 0 ? `rotate(${rotationDeg})` : undefined}>
+            <line x1={-11} y1={0} x2={13} y2={0} stroke={CAD_COLORS.ORANGE} strokeWidth={1.8} strokeLinecap="round" />
+            <polyline points="8.5,-4 13.5,0 8.5,4" fill="none" stroke={CAD_COLORS.ORANGE} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
+          </g>
         </g>
       );
 
@@ -275,6 +327,21 @@ export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({ kind, scale = 1 }) =
           <rect x={-8} y={-6} width={16} height={12} fill="rgba(168,85,247,0.2)" stroke="#A855F7" strokeWidth={1.8} />
           <line x1={-8} y1={-6} x2={8} y2={6} stroke="#A855F7" strokeWidth={1.2} />
           <line x1={8} y1={-6} x2={-8} y2={6} stroke="#A855F7" strokeWidth={1.2} />
+        </g>
+      );
+
+    case 'PONTO_TOPOGRAFICO':
+      // Ponto Topográfico / Interferência: marcador discreto (cruzeta + pequeno triângulo de referência, sem bloco de poste)
+      return (
+        <g transform={transform}>
+          <line x1={-6} y1={0} x2={6} y2={0} stroke="#F59E0B" strokeWidth={1.3} strokeLinecap="round" />
+          <line x1={0} y1={-6} x2={0} y2={6} stroke="#F59E0B" strokeWidth={1.3} strokeLinecap="round" />
+          <polygon
+            points="0,-4.5 4,3 -4,3"
+            fill="rgba(245,158,11,0.18)"
+            stroke="#F59E0B"
+            strokeWidth={1.2}
+          />
         </g>
       );
 
@@ -972,7 +1039,7 @@ export const CompositePoleAttachments: React.FC<{
   btSectionSpanAngleDeg?: number;
 }> = ({ pt, spanAnglesDeg = [], btSectionSpanAngleDeg }) => {
   const guyingAnchors = resolvePointGuyingAnchors(pt);
-  const rot = pt.blockRotationDeg ?? 0;
+  const rot = pt.rotationDeg ?? pt.blockRotationDeg ?? 0;
   const trafoAxisDeg = rot - 90;
   const scl = pt.blockScale ?? 1;
   const statusCol = resolveCadStatusColor(pt.status);
@@ -983,9 +1050,12 @@ export const CompositePoleAttachments: React.FC<{
     Boolean(pt.hasSurgeArrester) ||
     Boolean(pt.grounding);
 
-  const hasSwitchOnNetwork =
-    Boolean(pt.switchType) ||
+  const hasFuseSwitch =
+    pt.switchType === 'CHAVE_FUSIVEL' ||
+    pt.switchType === 'CHAVE_CAMARA_EXTINCAO' ||
     Boolean(pt.specialEquipment?.includes('CHAVE_FUSIVEL'));
+  const hasKnifeSwitch = pt.switchType === 'CHAVE_FACA';
+  const hasSwitchOnNetwork = hasFuseSwitch || hasKnifeSwitch;
 
   const showDeadEndArrows = isDeadEndStructure(pt);
 
@@ -1005,6 +1075,17 @@ export const CompositePoleAttachments: React.FC<{
   const deadEndAngles =
     spanAnglesDeg.length > 0 ? spanAnglesDeg : [0, 180];
   const switchKind: SwitchType = pt.switchType ?? 'CHAVE_FUSIVEL';
+  const fuseAngleDeg = resolveEquipmentSideAngleDeg(
+    pt.ladoChaveFusivel,
+    rot,
+    primarySpanAngle,
+  );
+  const knifeAngleDeg = resolveEquipmentSideAngleDeg(
+    pt.ladoChaveFaca,
+    rot,
+    primarySpanAngle,
+  );
+  const prBtAngleDeg = resolvePrBtAngleDeg(pt);
 
   return (
     <g transform={scaleTransform}>
@@ -1036,13 +1117,23 @@ export const CompositePoleAttachments: React.FC<{
           />
         ))}
 
-      {/* Chave Fusível desenhada diretamente na linha do vão da rede (ND-3.1 pág. 14-6) */}
-      {hasSwitchOnNetwork && (
+      {/* Chave Fusível / Câmara de Extinção posicionada no lado selecionado (ladoChaveFusivel) */}
+      {hasFuseSwitch && (
         <FuseCutoutOnSpanSymbol
-          type={switchKind}
-          ratingLabel={switchTag}
+          type={switchKind === 'CHAVE_CAMARA_EXTINCAO' ? 'CHAVE_CAMARA_EXTINCAO' : 'CHAVE_FUSIVEL'}
+          ratingLabel={switchTag || 'CH-FUS 100A'}
           color={statusCol}
-          angleDeg={primarySpanAngle}
+          angleDeg={fuseAngleDeg}
+        />
+      )}
+
+      {/* Chave Faca / Seccionadora posicionada no lado selecionado (ladoChaveFaca) */}
+      {hasKnifeSwitch && (
+        <FuseCutoutOnSpanSymbol
+          type="CHAVE_FACA"
+          ratingLabel={switchTag || 'CH-FACA'}
+          color={statusCol}
+          angleDeg={knifeAngleDeg}
         />
       )}
 
@@ -1062,9 +1153,36 @@ export const CompositePoleAttachments: React.FC<{
         </g>
       )}
 
+      {/* Para-raios de Baixa Tensão (PR-BT) na mesma geometria/escala técnica do Aterramento, no lado oposto ao Terra */}
       {pt.hasSurgeArresterBt && (
-        <g transform="translate(13, 12)">
-          <SurgeArresterSymbol voltage="BT" color={statusCol} scale={0.75} />
+        <g transform={`rotate(${prBtAngleDeg})`}>
+          <line x1={9} y1={0} x2={16} y2={0} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
+          <path
+            d="M 16 0 L 18 -2.3 L 20.5 2.3 L 23 -2.3 L 25 0"
+            fill="none"
+            stroke={statusCol}
+            strokeWidth={1.4}
+            strokeLinejoin="round"
+          />
+          <line x1={25} y1={0} x2={28.5} y2={0} stroke={statusCol} strokeWidth={1.45} />
+          {/* 3 barras decrescentes de descarga à terra idênticas ao Aterramento */}
+          <line x1={28.5} y1={-5} x2={28.5} y2={5} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
+          <line x1={31} y1={-3.3} x2={31} y2={3.3} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
+          <line x1={33.5} y1={-1.6} x2={33.5} y2={1.6} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
+          <g transform="translate(38, 0)">
+            <text
+              x={0}
+              y={0}
+              dominantBaseline="middle"
+              textAnchor="middle"
+              transform={prBtAngleDeg ? `rotate(${-prBtAngleDeg})` : undefined}
+              fontSize={6.5}
+              fontWeight="900"
+              fill={statusCol}
+            >
+              PR-BT
+            </text>
+          </g>
         </g>
       )}
 

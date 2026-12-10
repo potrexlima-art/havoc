@@ -183,6 +183,50 @@ export const ClearanceDiagramSvg = forwardRef<
           >
             <line x1="0" y1="0" x2="0" y2="8" stroke="#EF4444" strokeWidth="1.5" />
           </pattern>
+          <marker
+            id="cd-arrow-end"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="5.5"
+            markerHeight="5.5"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill={curb} />
+          </marker>
+          <marker
+            id="cd-arrow-red"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="5.5"
+            markerHeight="5.5"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#EF4444" />
+          </marker>
+          <marker
+            id="cd-arrow-bt"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="5.5"
+            markerHeight="5.5"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill={btColor} />
+          </marker>
+          <marker
+            id="cd-arrow-mt"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="5.5"
+            markerHeight="5.5"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill={mtColor} />
+          </marker>
         </defs>
 
         {/* Title Header inside Blueprint */}
@@ -190,7 +234,12 @@ export const ClearanceDiagramSvg = forwardRef<
           CEMIG — {spec.fullTitle.toUpperCase()}
         </text>
         <text x={18} y={39} fontSize={9.5} fill={curb}>
-          {record.code} • Clique em qualquer caixa d= para editar a cota
+          {record.code} • Lado da Edificação: {record.ladoEdificacao ?? 'ESQUERDO'}
+          {!blueprintMode && (
+            <tspan data-havoc-screen-only="true">
+              {' '}• Clique em qualquer caixa d= para editar a cota
+            </tspan>
+          )}
         </text>
 
         {/* ================= STRAIGHT SPAN LAYOUTS (01 - 04) ================= */}
@@ -202,9 +251,9 @@ export const ClearanceDiagramSvg = forwardRef<
               LEITO DA VIA PÚBLICA
             </text>
 
-            {/* Curb (Meio-fio) & Sidewalk (Passeio) */}
+            {/* Curb (Meio-fio) & Sidewalk (Passeio) — PASSEIO deslocado para nunca sobrepor d3 */}
             <line x1={20} y1={272} x2={740} y2={272} stroke={curb} strokeWidth={2.5} />
-            <text x={55} y={208} fontSize={9.5} fill={curb} fontWeight="700">
+            <text x={28} y={246} fontSize={9.2} fill={curb} fontWeight="800" letterSpacing={1.2}>
               PASSEIO
             </text>
 
@@ -413,7 +462,7 @@ export const ClearanceDiagramSvg = forwardRef<
           </text>
         </g>
 
-        {/* ================= CLICKABLE DIMENSION CALLOUTS (d=) ================= */}
+        {/* ================= VECTOR CAD DIMENSION LINES + CLICKABLE CALLOUTS (d1..d9) ================= */}
         {spec.dimensions.map((dim) => {
           const val = record.dimensions[dim.key] ?? dim.defaultVal;
           const isSelected = selectedDimKey === dim.key;
@@ -441,34 +490,116 @@ export const ClearanceDiagramSvg = forwardRef<
               ? '#0F172A'
               : '#F8FAFC';
 
+          const markerId = isUnsafe
+            ? 'url(#cd-arrow-red)'
+            : dim.isCriticalBt
+              ? 'url(#cd-arrow-bt)'
+              : dim.isCriticalMt
+                ? 'url(#cd-arrow-mt)'
+                : 'url(#cd-arrow-end)';
+
+          // Calcula linha de cota vetorial exata com setas + linhas de chamada tracejadas
+          let seg: { x1: number; y1: number; x2: number; y2: number; ext1?: [number, number]; ext2?: [number, number] } | null = null;
+          if (!isCorner) {
+            const frontY = spec.hasAvanco ? 204 : 176;
+            if (dim.key === 'd_p1_mf' || dim.key === 'd_p2_mf' || dim.key === 'd_p3_mf') {
+              seg = { x1: dim.svgX, y1: 272, x2: dim.svgX, y2: 304 };
+            } else if (dim.key === 'd_larg_passeio') {
+              seg = { x1: dim.svgX + 44, y1: 176, x2: dim.svgX + 44, y2: 272, ext1: [190, 176], ext2: [dim.svgX + 44, 272] };
+            } else if (dim.key === 'd_comp_edif') {
+              seg = { x1: 190, y1: dim.svgY, x2: 570, y2: dim.svgY, ext1: [190, 74], ext2: [570, 74] };
+            } else if (dim.key === 'd_p1_edif' || dim.key === 'd_p2_fim_esq') {
+              seg = { x1: 145, y1: dim.svgY, x2: 190, y2: dim.svgY, ext1: [145, 304], ext2: [190, 176] };
+            } else if (dim.key === 'd_p2_edif' || dim.key === 'd_p2_fim_dir') {
+              seg = { x1: 570, y1: dim.svgY, x2: 615, y2: dim.svgY, ext1: [570, 176], ext2: [615, 304] };
+            } else if (dim.key === 'd_avanco') {
+              seg = { x1: 498, y1: 176, x2: 498, y2: 204, ext1: [490, 176], ext2: [490, 204] };
+            } else if (dim.key === 'd_rede_bt') {
+              seg = { x1: dim.svgX, y1: frontY, x2: dim.svgX, y2: 296 };
+            } else if (dim.key === 'd_rede_mt') {
+              seg = { x1: dim.svgX, y1: frontY, x2: dim.svgX, y2: 314 };
+            }
+          } else {
+            if (dim.key === 'd_rede_bt') {
+              seg = { x1: dim.svgX, y1: spec.hasAvanco ? 248 : 222, x2: dim.svgX, y2: 330 };
+            } else if (dim.key === 'd_rede_mt') {
+              seg = { x1: dim.svgX, y1: spec.hasAvanco ? 248 : 222, x2: dim.svgX, y2: 346 };
+            } else if (dim.key === 'd_comp_edif') {
+              seg = { x1: 150, y1: dim.svgY, x2: 445, y2: dim.svgY, ext1: [150, 74], ext2: [445, 74] };
+            } else if (dim.key.includes('_mf')) {
+              seg = { x1: dim.svgX, y1: dim.svgY - 14, x2: dim.svgX, y2: dim.svgY + 14 };
+            } else {
+              seg = { x1: dim.svgX - 24, y1: dim.svgY, x2: dim.svgX + 24, y2: dim.svgY };
+            }
+          }
+
           return (
-            <g
-              key={dim.key}
-              transform={`translate(${dim.svgX}, ${dim.svgY})`}
-              onClick={() => onSelectDim?.(dim.key)}
-              className={onSelectDim ? 'cursor-pointer' : undefined}
-            >
-              <rect
-                x={-36}
-                y={-12}
-                width={72}
-                height={22}
-                rx={4}
-                fill={boxBg}
-                stroke={boxBorder}
-                strokeWidth={isSelected || isUnsafe ? 2 : 1.1}
-              />
-              <text
-                x={0}
-                y={2.5}
-                textAnchor="middle"
-                fontSize={9.5}
-                fontWeight="900"
-                fontFamily="monospace"
-                fill={txtColor}
+            <g key={dim.key}>
+              {seg && (
+                <g pointerEvents="none">
+                  {seg.ext1 && (
+                    <line
+                      x1={seg.x1}
+                      y1={seg.y1}
+                      x2={seg.ext1[0]}
+                      y2={seg.ext1[1]}
+                      stroke={boxBorder}
+                      strokeWidth={0.85}
+                      strokeDasharray="3 2"
+                      opacity={0.7}
+                    />
+                  )}
+                  {seg.ext2 && (
+                    <line
+                      x1={seg.x2}
+                      y1={seg.y2}
+                      x2={seg.ext2[0]}
+                      y2={seg.ext2[1]}
+                      stroke={boxBorder}
+                      strokeWidth={0.85}
+                      strokeDasharray="3 2"
+                      opacity={0.7}
+                    />
+                  )}
+                  <line
+                    x1={seg.x1}
+                    y1={seg.y1}
+                    x2={seg.x2}
+                    y2={seg.y2}
+                    stroke={boxBorder}
+                    strokeWidth={1.25}
+                    markerStart={markerId}
+                    markerEnd={markerId}
+                  />
+                </g>
+              )}
+              <g
+                transform={`translate(${dim.svgX}, ${dim.svgY})`}
+                onClick={() => onSelectDim?.(dim.key)}
+                className={onSelectDim ? 'cursor-pointer' : undefined}
               >
-                {dim.code}={val.toFixed(2)}m
-              </text>
+                <rect
+                  x={-36}
+                  y={-12}
+                  width={72}
+                  height={22}
+                  rx={4}
+                  fill={boxBg}
+                  stroke={boxBorder}
+                  strokeWidth={isSelected || isUnsafe ? 2 : 1.1}
+                />
+                <text
+                  x={0}
+                  y={2.5}
+                  textAnchor="middle"
+                  fontSize={9.5}
+                  fontWeight="900"
+                  fontFamily="monospace"
+                  fill={txtColor}
+                >
+                  {dim.code}={val.toFixed(2)}m
+                </text>
+              </g>
             </g>
           );
         })}

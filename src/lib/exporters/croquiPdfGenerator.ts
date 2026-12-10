@@ -1,0 +1,2793 @@
+import { jsPDF } from 'jspdf';
+import type {
+  CroquiGridStyle,
+  PoleStatus,
+  PoleType,
+  SatelliteProvider,
+  SwitchType,
+} from '../../types/models';
+import {
+  CAD_COLORS,
+  resolveCadStatusColor,
+  resolveEquipmentSideAngleDeg,
+  resolvePoleSymbolColor,
+  resolvePoleSymbolKind,
+  resolvePrBtAngleDeg,
+} from '../../components/CroquiSymbols';
+import { computeClearanceFootprintUtm } from '../clearanceTemplates';
+import { latLngToUtm } from '../coords';
+import { computeSatelliteTileGrid, fetchTileAsDataUrl } from '../croquiGeo';
+import { resolveLabelWorldOffset } from '../croquiViewport';
+import { resolveEffectiveSpanLengthM } from '../deflectionAndSummary';
+import {
+  HAVOC_AUTHORSHIP_FOOTER,
+  HAVOC_CEMIG_HEADER_TITLE,
+  buildCroquiPoleBlockLines,
+  formatCemigTransformerLabel,
+  formatCounterPoleTieLabel,
+  formatCroquiLuminaireTag,
+  formatRemoSwitchTag,
+  isDeadEndStructure,
+  resolvePointGuyingAnchors,
+} from '../remoCemigFormatting';
+import { buildTileUrl } from '../satelliteProviders';
+import {
+  planDynamicA4CorridorSheets,
+  type AutoSheetFormatRule,
+  type RealEngineeringScale,
+  type SheetArticulationFrame,
+  type SheetPaginationPlan,
+  type SheetTransitionLink,
+} from '../sheetPagination';
+import { formatSpanCroquiLabel } from '../spanCables';
+import { SHEET_MM } from './croquiA4Exporter';
+import type { ExportBundle } from './types';
+
+export type CroquiPdfMode = 'SATELLITE' | 'WHITE_CAD';
+
+export interface CroquiMultipagePdfOptions {
+  mode: CroquiPdfMode;
+  includeKmlInPdf?: boolean;
+  scaleDenom?: RealEngineeringScale;
+  sheetFormat?: AutoSheetFormatRule;
+  orientation?: 'LANDSCAPE' | 'PORTRAIT';
+  marginMm?: number;
+  includeCemigStamp?: boolean;
+  gridStyle?: CroquiGridStyle;
+  satelliteProvider?: SatelliteProvider;
+  onProgress?: (current: number, total: number, sheetCode: string) => void;
+}
+
+export interface CroquiMultipagePdfResult {
+  blob: Blob;
+  plan: SheetPaginationPlan;
+}
+
+function getSheetPageSizeMm(sheet: SheetArticulationFrame): {
+  pageW: number;
+  pageH: number;
+  isLandscape: boolean;
+} {
+  const base = SHEET_MM[sheet.format] ?? SHEET_MM.A4;
+  const isLandscape = sheet.orientation === 'LANDSCAPE';
+  return {
+    pageW: isLandscape ? base.w : base.h,
+    pageH: isLandscape ? base.h : base.w,
+    isLandscape,
+  };
+}
+
+// ============================================================================
+// 1. Cohen-Sutherland 2D Segment Clipping (preserva ângulos exatos nas bordas)
+// ============================================================================
+const CLIP_INSIDE = 0;
+const CLIP_LEFT = 1;
+const CLIP_RIGHT = 2;
+const CLIP_BOTTOM = 4;
+const CLIP_TOP = 8;
+
+function clipSegmentToRect(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  xmin: number,
+  ymin: number,
+  xmax: number,
+  ymax: number,
+): [number, number, number, number] | null {
+  const code = (x: number, y: number): number => {
+    let c = CLIP_INSIDE;
+    if (x < xmin) c |= CLIP_LEFT;
+    else if (x > xmax) c |= CLIP_RIGHT;
+    if (y < ymin) c |= CLIP_TOP;
+    else if (y > ymax) c |= CLIP_BOTTOM;
+    return c;
+  };
+
+  let ax = x0;
+  let ay = y0;
+  let bx = x1;
+  let by = y1;
+  let c0 = code(ax, ay);
+  let c1 = code(bx, by);
+
+  for (let iter = 0; iter < 12; iter++) {
+    if ((c0 | c1) === 0) return [ax, ay, bx, by];
+    if ((c0 & c1) !== 0) return null;
+
+    const cOut = c0 !== 0 ? c0 : c1;
+    let nx = 0;
+    let ny = 0;
+    const dx = bx - ax;
+    const dy = by - ay;
+
+    if (cOut & CLIP_TOP) {
+      nx = Math.abs(dy) < 1e-9 ? ax : ax + (dx * (ymin - ay)) / dy;
+      ny = ymin;
+    } else if (cOut & CLIP_BOTTOM) {
+      nx = Math.abs(dy) < 1e-9 ? ax : ax + (dx * (ymax - ay)) / dy;
+      ny = ymax;
+    } else if (cOut & CLIP_RIGHT) {
+      ny = Math.abs(dx) < 1e-9 ? ay : ay + (dy * (xmax - ax)) / dx;
+      nx = xmax;
+    } else if (cOut & CLIP_LEFT) {
+      ny = Math.abs(dx) < 1e-9 ? ay : ay + (dy * (xmin - ax)) / dx;
+      nx = xmin;
+    }
+
+    if (cOut === c0) {
+      ax = nx;
+      ay = ny;
+      c0 = code(ax, ay);
+    } else {
+      bx = nx;
+      by = ny;
+      c1 = code(bx, by);
+    }
+  }
+  return null;
+}
+
+/** Rotaciona um ponto local (lx, ly) em torno da origem (cx, cy) por angleRad no sistema PDF (+X direita, +Y baixo). */
+function rotPt(
+  cx: number,
+  cy: number,
+  lx: number,
+  ly: number,
+  angleRad: number,
+): { x: number; y: number } {
+  const cos = Math.cos(angleRad);
+  const sin = Math.sin(angleRad);
+  return {
+    x: cx + lx * cos - ly * sin,
+    y: cy + lx * sin + ly * cos,
+  };
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '').trim();
+  if (clean.length === 3) {
+    return [
+      parseInt(clean[0] + clean[0], 16) || 0,
+      parseInt(clean[1] + clean[1], 16) || 0,
+      parseInt(clean[2] + clean[2], 16) || 0,
+    ];
+  }
+  if (clean.length >= 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return [r, g, b];
+    }
+  }
+  return [37, 99, 235];
+}
+
+/**
+ * Calcula o ângulo do vão entre (x1, y1) e (x2, y2) em radianos no plano PDF (+Y para baixo),
+ * mantendo o texto sempre legível da esquerda para a direita (-pi/2 <= angle <= pi/2).
+ */
+export function normalizeReadableSpanAngleRad(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): number {
+  let angle = Math.atan2(y2 - y1, x2 - x1);
+  if (angle > Math.PI / 2) angle -= Math.PI;
+  else if (angle < -Math.PI / 2) angle += Math.PI;
+  return angle;
+}
+
+// ============================================================================
+// 2. Renderizador Full-Bleed de Tiles de Satélite na Proporção Exata da Folha
+// ============================================================================
+function loadHtmlImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Falha ao carregar tile de satélite'));
+    img.src = src;
+  });
+}
+
+async function fetchTileWithFallback(
+  url: string,
+  z: number,
+  x: number,
+  y: number,
+  provider: SatelliteProvider,
+): Promise<string | null> {
+  const primary = await fetchTileAsDataUrl(url, 320);
+  if (primary) return primary;
+  if (provider !== 'ESRI') {
+    const esriUrl = buildTileUrl('ESRI', z, x, y);
+    return fetchTileAsDataUrl(esriUrl, 320);
+  }
+  return null;
+}
+
+async function renderSheetSatelliteBackdropDataUrl(
+  sheet: SheetArticulationFrame,
+  drawW: number,
+  drawH: number,
+  utmZone: number,
+  utmHemisphere: 'S' | 'N',
+  provider: SatelliteProvider,
+): Promise<string | null> {
+  if (typeof document === 'undefined' || typeof fetch === 'undefined') {
+    return null;
+  }
+
+  const aspect = Math.max(0.3, Math.min(3.5, drawW / Math.max(10, drawH)));
+  const maxSide = 1800;
+  const cw = aspect >= 1 ? maxSide : Math.round(maxSide * aspect);
+  const ch = aspect >= 1 ? Math.round(maxSide / aspect) : maxSide;
+  const padM = Math.max(8, Math.round((sheet.maxE - sheet.minE) * 0.03));
+
+  const tiles = computeSatelliteTileGrid(
+    {
+      minE: sheet.minE - padM,
+      maxE: sheet.maxE + padM,
+      minN: sheet.minN - padM,
+      maxN: sheet.maxN + padM,
+    },
+    utmZone,
+    utmHemisphere,
+    cw,
+    provider,
+  );
+  if (tiles.length === 0) return null;
+
+  const loaded: Array<{ tile: (typeof tiles)[number]; dataUrl: string }> = [];
+  const batchSize = 6;
+  for (let i = 0; i < tiles.length; i += batchSize) {
+    const batch = tiles.slice(i, i + batchSize);
+    const results = await Promise.all(
+      batch.map(async (tile) => {
+        const dataUrl = await fetchTileWithFallback(
+          tile.url,
+          tile.z,
+          tile.x,
+          tile.y,
+          provider,
+        );
+        return dataUrl ? { tile, dataUrl } : null;
+      }),
+    );
+    for (const item of results) {
+      if (item) loaded.push(item);
+    }
+  }
+
+  if (loaded.length === 0) return null;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    canvas.width = 0;
+    canvas.height = 0;
+    return null;
+  }
+
+  try {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.fillStyle = '#0F172A';
+    ctx.fillRect(0, 0, cw, ch);
+
+    const spanE = Math.max(10, sheet.maxE - sheet.minE);
+    const spanN = Math.max(10, sheet.maxN - sheet.minN);
+    const pxPerME = cw / spanE;
+    const pxPerMN = ch / spanN;
+
+    for (const { tile, dataUrl } of loaded) {
+      try {
+        const img = await loadHtmlImage(dataUrl);
+        const x1 = (tile.nwEasting - sheet.minE) * pxPerME;
+        const y1 = (sheet.maxN - tile.nwNorthing) * pxPerMN;
+        const x2 = (tile.seEasting - sheet.minE) * pxPerME;
+        const y2 = (sheet.maxN - tile.seNorthing) * pxPerMN;
+        const tw = Math.max(1, x2 - x1);
+        const th = Math.max(1, y2 - y1);
+        ctx.drawImage(img, x1, y1, tw + 0.9, th + 0.9);
+      } catch {
+        // ignora tile corrompido isolado
+      }
+    }
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.10)';
+    ctx.fillRect(0, 0, cw, ch);
+
+    return canvas.toDataURL('image/jpeg', 0.88);
+  } catch {
+    return null;
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+// ============================================================================
+// 3. Opacidade Segura no jsPDF (Grade UTM ultrafina e preenchimentos translúcidos)
+// ============================================================================
+function setPdfOpacity(doc: jsPDF, opacity: number): boolean {
+  try {
+    const docAny = doc as unknown as {
+      GState?: new (opts: { opacity: number; 'stroke-opacity'?: number }) => unknown;
+      setGState?: (gs: unknown) => void;
+    };
+    if (typeof docAny.setGState === 'function' && typeof docAny.GState === 'function') {
+      docAny.setGState(new docAny.GState({ opacity, 'stroke-opacity': opacity }));
+      return true;
+    }
+  } catch {
+    // fallback RGB suave
+  }
+  return false;
+}
+
+function drawRoundedBoxFillStrokePdf(
+  doc: jsPDF,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+  fillRgb: [number, number, number],
+  fillOpacity: number,
+  strokeRgb: [number, number, number],
+  lineWidth: number,
+): void {
+  const hasAlpha = fillOpacity < 1 ? setPdfOpacity(doc, fillOpacity) : false;
+  doc.setFillColor(...fillRgb);
+  doc.roundedRect(x, y, w, h, r, r, 'F');
+  if (hasAlpha) setPdfOpacity(doc, 1.0);
+
+  doc.setDrawColor(...strokeRgb);
+  doc.setLineWidth(lineWidth);
+  doc.roundedRect(x, y, w, h, r, r, 'S');
+}
+
+function drawRotatedSpanLabelPdf(
+  doc: jsPDF,
+  cx: number,
+  cy: number,
+  boxW: number,
+  boxH: number,
+  text: string,
+  fontPt: number,
+  angleRad: number,
+  fillRgb: [number, number, number],
+  fillOpacity: number,
+  strokeRgb: [number, number, number],
+  withBox = true,
+): void {
+  if (withBox) {
+    const hw = boxW / 2;
+    const hh = boxH / 2;
+    const r = Math.min(0.7, hw * 0.25, hh * 0.35);
+
+    const corners: Array<{ cx: number; cy: number; start: number; end: number }> = [
+      { cx: hw - r, cy: -hh + r, start: -Math.PI / 2, end: 0 },
+      { cx: hw - r, cy: hh - r, start: 0, end: Math.PI / 2 },
+      { cx: -hw + r, cy: hh - r, start: Math.PI / 2, end: Math.PI },
+      { cx: -hw + r, cy: -hh + r, start: Math.PI, end: 1.5 * Math.PI },
+    ];
+
+    const polyPts: Array<{ x: number; y: number }> = [];
+    for (const corner of corners) {
+      for (let s = 0; s < 4; s++) {
+        const a = corner.start + ((corner.end - corner.start) * s) / 3;
+        const lx = corner.cx + Math.cos(a) * r;
+        const ly = corner.cy + Math.sin(a) * r;
+        polyPts.push(rotPt(cx, cy, lx, ly, angleRad));
+      }
+    }
+
+    const relDeltas: Array<[number, number]> = [];
+    for (let i = 1; i < polyPts.length; i++) {
+      relDeltas.push([
+        polyPts[i].x - polyPts[i - 1].x,
+        polyPts[i].y - polyPts[i - 1].y,
+      ]);
+    }
+
+    const hasAlpha = fillOpacity < 1 ? setPdfOpacity(doc, fillOpacity) : false;
+    doc.setFillColor(...fillRgb);
+    doc.lines(relDeltas, polyPts[0].x, polyPts[0].y, [1, 1], 'F', true);
+    if (hasAlpha) setPdfOpacity(doc, 1.0);
+
+    doc.setDrawColor(...strokeRgb);
+    doc.setLineWidth(0.28);
+    doc.lines(relDeltas, polyPts[0].x, polyPts[0].y, [1, 1], 'S', true);
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(fontPt);
+  const textW = doc.getTextWidth(text);
+  const capH = fontPt * 0.352778 * 0.7;
+  const textStart = rotPt(cx, cy, -textW / 2, capH / 2, angleRad);
+  const pdfAngleDeg = -((angleRad * 180) / Math.PI);
+
+  if (!withBox) {
+    // Leve contorno/halo de contraste para leitura sobre satélite sem caixa pesada
+    const haloOffsets: Array<[number, number]> = [
+      [-0.2, 0],
+      [0.2, 0],
+      [0, -0.2],
+      [0, 0.2],
+    ];
+    doc.setTextColor(...fillRgb);
+    for (const [hx, hy] of haloOffsets) {
+      doc.text(text, textStart.x + hx, textStart.y + hy, { angle: pdfAngleDeg });
+    }
+  }
+
+  doc.setTextColor(...strokeRgb);
+  doc.text(text, textStart.x, textStart.y, { angle: pdfAngleDeg });
+}
+
+// ============================================================================
+// 4. Desenho Vetorial Completo dos Equipamentos Elétricos/Mecânicos no PDF
+// ============================================================================
+function drawSwitchSymbolPdf(
+  doc: jsPDF,
+  cx: number,
+  cy: number,
+  swType: SwitchType,
+  angleDeg: number,
+  ratingLabel: string,
+  rgb: [number, number, number],
+  boxFill: [number, number, number],
+): void {
+  const rad = (angleDeg * Math.PI) / 180;
+  const pStem0 = rotPt(cx, cy, 1.6, 0, rad);
+  const pTerm1 = rotPt(cx, cy, 2.7, 0, rad);
+  const pTerm2 = rotPt(cx, cy, 4.7, 0, rad);
+  const pBladeTip = rotPt(cx, cy, 4.9, -1.65, rad);
+  const pExt = rotPt(cx, cy, 5.5, 0, rad);
+
+  doc.setDrawColor(...rgb);
+  doc.setFillColor(...boxFill);
+  doc.setLineWidth(0.32);
+  doc.line(pStem0.x, pStem0.y, pTerm1.x, pTerm1.y);
+  doc.line(pTerm2.x, pTerm2.y, pExt.x, pExt.y);
+  doc.circle(pTerm1.x, pTerm1.y, 0.45, 'FD');
+  doc.circle(pTerm2.x, pTerm2.y, 0.45, 'FD');
+  doc.setLineWidth(0.38);
+  doc.line(pTerm1.x, pTerm1.y, pBladeTip.x, pBladeTip.y);
+
+  if (swType === 'CHAVE_FUSIVEL') {
+    const f1 = rotPt(cx, cy, 3.25, -0.95, rad);
+    const f2 = rotPt(cx, cy, 4.35, -1.75, rad);
+    doc.setLineWidth(0.55);
+    doc.line(f1.x, f1.y, f2.x, f2.y);
+  } else if (swType === 'CHAVE_CAMARA_EXTINCAO') {
+    doc.setLineWidth(0.28);
+    doc.circle(pBladeTip.x, pBladeTip.y, 0.55, 'FD');
+  }
+
+  const pTxt = rotPt(cx, cy, 4.2, -2.85, rad);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(4.8);
+  doc.setTextColor(...rgb);
+  doc.text(ratingLabel, pTxt.x, pTxt.y, { align: 'center' });
+}
+
+function drawDeadEndArrowPdf(
+  doc: jsPDF,
+  cx: number,
+  cy: number,
+  angleDeg: number,
+  rgb: [number, number, number],
+): void {
+  const rad = (angleDeg * Math.PI) / 180;
+  const apex = rotPt(cx, cy, 1.65, 0, rad);
+  const w1 = rotPt(cx, cy, 3.15, -0.95, rad);
+  const w2 = rotPt(cx, cy, 3.15, 0.95, rad);
+  const tail = rotPt(cx, cy, 4.35, 0, rad);
+
+  doc.setFillColor(...rgb);
+  doc.setDrawColor(...rgb);
+  doc.setLineWidth(0.35);
+  doc.triangle(apex.x, apex.y, w1.x, w1.y, w2.x, w2.y, 'F');
+  doc.line(apex.x, apex.y, tail.x, tail.y);
+}
+
+function drawBtSectioningPdf(
+  doc: jsPDF,
+  cx: number,
+  cy: number,
+  angleDeg: number,
+  labelText: string | undefined,
+  rgb: [number, number, number],
+): void {
+  const rad = (angleDeg * Math.PI) / 180;
+  const s0 = rotPt(cx, cy, 1.6, 0, rad);
+  const s1 = rotPt(cx, cy, 2.25, 0, rad);
+  const b1a = rotPt(cx, cy, 2.25, -1.25, rad);
+  const b1b = rotPt(cx, cy, 2.25, 1.25, rad);
+  const b2a = rotPt(cx, cy, 2.95, -1.25, rad);
+  const b2b = rotPt(cx, cy, 2.95, 1.25, rad);
+  const s2 = rotPt(cx, cy, 2.95, 0, rad);
+  const s3 = rotPt(cx, cy, 3.85, 0, rad);
+
+  doc.setDrawColor(...rgb);
+  doc.setLineWidth(0.38);
+  doc.line(s0.x, s0.y, s1.x, s1.y);
+  doc.line(b1a.x, b1a.y, b1b.x, b1b.y);
+  doc.line(b2a.x, b2a.y, b2b.x, b2b.y);
+  doc.line(s2.x, s2.y, s3.x, s3.y);
+
+  if (labelText && labelText !== 'NONE') {
+    const pTxt = rotPt(cx, cy, 4.6, -1.6, rad);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(4.8);
+    doc.setTextColor(...rgb);
+    doc.text(labelText, pTxt.x, pTxt.y, { align: 'center' });
+  }
+}
+
+function drawGuyWirePdf(
+  doc: jsPDF,
+  cx: number,
+  cy: number,
+  guyType: string,
+  angleDeg: number,
+  lengthScale: number,
+  rgb: [number, number, number],
+): void {
+  const rad = (angleDeg * Math.PI) / 180;
+  const sc = Math.max(0.75, Math.min(1.5, lengthScale));
+  doc.setDrawColor(...rgb);
+  doc.setLineWidth(0.34);
+
+  if (guyType === 'SUBSOLO_PASSEIO') {
+    const p0 = rotPt(cx, cy, 1.6, 0, rad);
+    const p1 = rotPt(cx, cy, 4.2 * sc, 0, rad);
+    const u1 = rotPt(cx, cy, 5.2 * sc, -1.1 * sc, rad);
+    const u2 = rotPt(cx, cy, 4.2 * sc, -1.1 * sc, rad);
+    const u3 = rotPt(cx, cy, 4.2 * sc, 1.1 * sc, rad);
+    const u4 = rotPt(cx, cy, 5.2 * sc, 1.1 * sc, rad);
+    doc.line(p0.x, p0.y, p1.x, p1.y);
+    doc.line(u1.x, u1.y, u2.x, u2.y);
+    doc.line(u2.x, u2.y, u3.x, u3.y);
+    doc.line(u3.x, u3.y, u4.x, u4.y);
+    return;
+  }
+
+  const p0 = rotPt(cx, cy, 1.6, 0, rad);
+  const pEnd = rotPt(cx, cy, 5.2 * sc, 0, rad);
+  doc.line(p0.x, p0.y, pEnd.x, pEnd.y);
+  for (const [d, hw] of [
+    [3.9 * sc, 1.25 * sc],
+    [4.55 * sc, 0.85 * sc],
+    [5.2 * sc, 0.45 * sc],
+  ] as const) {
+    const ba = rotPt(cx, cy, d, -hw, rad);
+    const bb = rotPt(cx, cy, d, hw, rad);
+    doc.line(ba.x, ba.y, bb.x, bb.y);
+  }
+}
+
+function drawAxialTrafoGroundingMtPdf(
+  doc: jsPDF,
+  cx: number,
+  cy: number,
+  hasTrafo: boolean,
+  hasArresterMt: boolean,
+  hasGrounding: boolean,
+  isSolidImplantar: boolean,
+  trafoTag: string,
+  trafoAxisDeg: number,
+  rgb: [number, number, number],
+  boxFill: [number, number, number],
+): void {
+  const rad = (trafoAxisDeg * Math.PI) / 180;
+  const stemStart = 1.6;
+  const stemEnd = hasTrafo ? 7.8 : 4.8;
+  const branchX = stemStart + (stemEnd - stemStart) * 0.42;
+
+  doc.setDrawColor(...rgb);
+  doc.setLineWidth(0.35);
+  const s0 = rotPt(cx, cy, stemStart, 0, rad);
+  const s1 = rotPt(cx, cy, stemEnd, 0, rad);
+  doc.line(s0.x, s0.y, s1.x, s1.y);
+
+  if (hasArresterMt || hasGrounding) {
+    const b0 = rotPt(cx, cy, branchX, 0, rad);
+    const bMid = rotPt(cx, cy, branchX, hasArresterMt ? 1.2 : 2.6, rad);
+    doc.setLineWidth(0.28);
+    doc.line(b0.x, b0.y, bMid.x, bMid.y);
+
+    if (hasArresterMt) {
+      const zPts = [
+        rotPt(cx, cy, branchX - 0.5, 1.2, rad),
+        rotPt(cx, cy, branchX + 0.5, 1.65, rad),
+        rotPt(cx, cy, branchX - 0.5, 2.1, rad),
+        rotPt(cx, cy, branchX + 0.5, 2.55, rad),
+        rotPt(cx, cy, branchX, 3.0, rad),
+      ];
+      for (let i = 0; i < zPts.length - 1; i++) {
+        doc.line(zPts[i].x, zPts[i].y, zPts[i + 1].x, zPts[i + 1].y);
+      }
+      const pLbl = rotPt(cx, cy, branchX + 1.8, 1.9, rad);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(4.4);
+      doc.setTextColor(...rgb);
+      doc.text('PR-MT', pLbl.x, pLbl.y);
+    }
+
+    if (hasGrounding) {
+      const gStart = hasArresterMt ? 3.0 : 2.6;
+      for (const [gy, hw] of [
+        [gStart, 1.1],
+        [gStart + 0.55, 0.72],
+        [gStart + 1.1, 0.36],
+      ] as const) {
+        const ga = rotPt(cx, cy, branchX - hw, gy, rad);
+        const gb = rotPt(cx, cy, branchX + hw, gy, rad);
+        doc.line(ga.x, ga.y, gb.x, gb.y);
+      }
+    }
+  }
+
+  if (hasTrafo) {
+    const vTip = rotPt(cx, cy, stemEnd, 0, rad);
+    const vB1 = rotPt(cx, cy, stemEnd + 3.0, -1.8, rad);
+    const vB2 = rotPt(cx, cy, stemEnd + 3.0, 1.8, rad);
+    doc.setDrawColor(...rgb);
+    doc.setFillColor(...(isSolidImplantar ? rgb : boxFill));
+    doc.setLineWidth(0.38);
+    doc.triangle(vTip.x, vTip.y, vB1.x, vB1.y, vB2.x, vB2.y, 'FD');
+
+    if (trafoTag) {
+      const pTag = rotPt(cx, cy, stemEnd + 5.2, 0, rad);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(5.2);
+      doc.setTextColor(...rgb);
+      doc.text(trafoTag, pTag.x, pTag.y + 0.7, { align: 'center' });
+    }
+  }
+}
+
+function drawPrBtSymbolPdf(
+  doc: jsPDF,
+  cx: number,
+  cy: number,
+  angleDeg: number,
+  rgb: [number, number, number],
+): void {
+  const rad = (angleDeg * Math.PI) / 180;
+  doc.setDrawColor(...rgb);
+  doc.setLineWidth(0.28);
+  const p0 = rotPt(cx, cy, 1.6, 0, rad);
+  const p1 = rotPt(cx, cy, 2.7, 0, rad);
+  doc.line(p0.x, p0.y, p1.x, p1.y);
+  const zPts = [
+    p1,
+    rotPt(cx, cy, 3.05, -0.5, rad),
+    rotPt(cx, cy, 3.45, 0.5, rad),
+    rotPt(cx, cy, 3.85, -0.5, rad),
+    rotPt(cx, cy, 4.2, 0, rad),
+    rotPt(cx, cy, 4.7, 0, rad),
+  ];
+  for (let i = 0; i < zPts.length - 1; i++) {
+    doc.line(zPts[i].x, zPts[i].y, zPts[i + 1].x, zPts[i + 1].y);
+  }
+  for (const [d, hw] of [
+    [4.7, 1.05],
+    [5.2, 0.68],
+    [5.7, 0.34],
+  ] as const) {
+    const ba = rotPt(cx, cy, d, -hw, rad);
+    const bb = rotPt(cx, cy, d, hw, rad);
+    doc.line(ba.x, ba.y, bb.x, bb.y);
+  }
+  const pLbl = rotPt(cx, cy, 7.1, 0, rad);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(4.7);
+  doc.setTextColor(...rgb);
+  doc.text('PR-BT', pLbl.x, pLbl.y + 0.6, { align: 'center' });
+}
+
+function drawTreeSymbolPdf(doc: jsPDF, cx: number, cy: number): void {
+  doc.setFillColor(34, 197, 94);
+  doc.setDrawColor(21, 128, 61);
+  doc.setLineWidth(0.28);
+  const lobes = [
+    [0, -1.1],
+    [1.05, -0.35],
+    [0.65, 0.9],
+    [-0.65, 0.9],
+    [-1.05, -0.35],
+  ];
+  for (const [dx, dy] of lobes) {
+    doc.circle(cx + dx, cy + dy, 1.05, 'FD');
+  }
+  doc.setFillColor(22, 163, 74);
+  doc.circle(cx, cy, 0.55, 'F');
+}
+
+function resolveCemigPoleStatusRgb(status: PoleStatus): [number, number, number] {
+  switch (status) {
+    case 'IMPLANTAR':
+      return [239, 68, 68];
+    case 'EXISTENTE':
+      return [37, 99, 235];
+    case 'RETIRAR':
+      return [34, 197, 94];
+    case 'DESLOCAR':
+      return [245, 158, 11];
+  }
+}
+
+/**
+ * Desenha o símbolo técnico do poste em vetor puro respeitando o PoleType
+ * (`DUPLO_T`, `MADEIRA`, `CIRCULAR`, `ACO`, `ORNAMENTAL`, `PADRAO_ENTRADA`,
+ * `CAIXA_PASSAGEM`) em todos os status CEMIG (`IMPLANTAR`, `EXISTENTE`,
+ * `RETIRAR`, `DESLOCAR`), sem sobrepor bolinha vermelha nem selo numérico solto.
+ */
+export function drawPoleSymbolPdf(
+  doc: jsPDF,
+  cx: number,
+  cy: number,
+  poleType: PoleType,
+  status: PoleStatus,
+  rotRad: number,
+  isSatMode: boolean,
+  boxFill: [number, number, number],
+): void {
+  const statusRgb = resolveCemigPoleStatusRgb(status);
+  const contrastRgb: [number, number, number] = isSatMode
+    ? [255, 255, 255]
+    : [15, 23, 42];
+
+  const drawRetirarCross = (rx = 1.9, ry = 1.9, angleRad = 0): void => {
+    const p1a = rotPt(cx, cy, -rx, -ry, angleRad);
+    const p1b = rotPt(cx, cy, rx, ry, angleRad);
+    const p2a = rotPt(cx, cy, rx, -ry, angleRad);
+    const p2b = rotPt(cx, cy, -rx, ry, angleRad);
+    doc.setDrawColor(...statusRgb);
+    doc.setLineWidth(0.38);
+    doc.line(p1a.x, p1a.y, p1b.x, p1b.y);
+    doc.line(p2a.x, p2a.y, p2b.x, p2b.y);
+  };
+
+  const drawDisplaceArrow = (): void => {
+    const ax = Math.cos(rotRad) * 4.4;
+    const ay = Math.sin(rotRad) * 4.4;
+    doc.setDrawColor(...statusRgb);
+    doc.setLineWidth(0.48);
+    doc.line(cx - ax * 0.35, cy - ay * 0.35, cx + ax, cy + ay);
+    const tipX = cx + ax;
+    const tipY = cy + ay;
+    const backAng1 = rotRad + Math.PI * 0.82;
+    const backAng2 = rotRad - Math.PI * 0.82;
+    doc.setFillColor(...statusRgb);
+    doc.triangle(
+      tipX,
+      tipY,
+      tipX + Math.cos(backAng1) * 1.5,
+      tipY + Math.sin(backAng1) * 1.5,
+      tipX + Math.cos(backAng2) * 1.5,
+      tipY + Math.sin(backAng2) * 1.5,
+      'F',
+    );
+  };
+
+  if (poleType === 'PONTO_TOPOGRAFICO') {
+    const markerRgb: [number, number, number] = isSatMode
+      ? [245, 158, 11]
+      : [71, 85, 105];
+    doc.setDrawColor(...markerRgb);
+    doc.setLineWidth(0.32);
+    doc.line(cx - 1.4, cy, cx + 1.4, cy);
+    doc.line(cx, cy - 1.4, cx, cy + 1.4);
+    const triTop = { x: cx, y: cy - 1.05 };
+    const triBl = { x: cx - 0.9, y: cy + 0.72 };
+    const triBr = { x: cx + 0.9, y: cy + 0.72 };
+    doc.setFillColor(...boxFill);
+    doc.triangle(triTop.x, triTop.y, triBl.x, triBl.y, triBr.x, triBr.y, 'FD');
+    return;
+  }
+
+  if (poleType === 'DUPLO_T') {
+    const hw = 1.6;
+    const hh = 0.9;
+    const corners = [
+      [-hw, -hh],
+      [hw, -hh],
+      [hw, hh],
+      [-hw, hh],
+    ].map(([px, py]) => rotPt(cx, cy, px, py, rotRad));
+    const dtDeltas: Array<[number, number]> = [
+      [corners[1].x - corners[0].x, corners[1].y - corners[0].y],
+      [corners[2].x - corners[1].x, corners[2].y - corners[1].y],
+      [corners[3].x - corners[2].x, corners[3].y - corners[2].y],
+    ];
+
+    if (status === 'IMPLANTAR') {
+      doc.setDrawColor(...contrastRgb);
+      doc.setLineWidth(0.62);
+      doc.lines(dtDeltas, corners[0].x, corners[0].y, [1, 1], 'S', true);
+      doc.setFillColor(...statusRgb);
+      doc.setDrawColor(...statusRgb);
+      doc.setLineWidth(0.34);
+      doc.lines(dtDeltas, corners[0].x, corners[0].y, [1, 1], 'FD', true);
+    } else if (status === 'RETIRAR') {
+      doc.setFillColor(...boxFill);
+      doc.setDrawColor(...statusRgb);
+      doc.setLineWidth(0.38);
+      doc.lines(dtDeltas, corners[0].x, corners[0].y, [1, 1], 'FD', true);
+      drawRetirarCross(hw + 0.35, hh + 0.35, rotRad);
+    } else if (status === 'DESLOCAR') {
+      doc.setFillColor(...boxFill);
+      doc.setDrawColor(...statusRgb);
+      doc.setLineWidth(0.4);
+      if (typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([1.0, 0.7], 0);
+      }
+      doc.lines(dtDeltas, corners[0].x, corners[0].y, [1, 1], 'FD', true);
+      if (typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([], 0);
+      }
+      drawDisplaceArrow();
+    } else {
+      doc.setFillColor(...boxFill);
+      doc.setDrawColor(...statusRgb);
+      doc.setLineWidth(0.4);
+      doc.lines(dtDeltas, corners[0].x, corners[0].y, [1, 1], 'FD', true);
+    }
+    return;
+  }
+
+  if (poleType === 'MADEIRA') {
+    const r = 1.55;
+    if (status === 'IMPLANTAR') {
+      doc.setDrawColor(...contrastRgb);
+      doc.setLineWidth(0.58);
+      doc.circle(cx, cy, r, 'S');
+      doc.setFillColor(...statusRgb);
+      doc.setDrawColor(...statusRgb);
+      doc.setLineWidth(0.34);
+      doc.circle(cx, cy, r, 'FD');
+      doc.setFillColor(...boxFill);
+      doc.circle(cx, cy, 0.45, 'F');
+    } else if (status === 'RETIRAR') {
+      doc.setFillColor(...boxFill);
+      doc.setDrawColor(...statusRgb);
+      doc.setLineWidth(0.38);
+      doc.circle(cx, cy, r, 'FD');
+      drawRetirarCross(1.85, 1.85);
+    } else if (status === 'DESLOCAR') {
+      doc.setFillColor(...boxFill);
+      doc.setDrawColor(...statusRgb);
+      doc.setLineWidth(0.4);
+      if (typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([1.0, 0.7], 0);
+      }
+      doc.circle(cx, cy, r, 'FD');
+      if (typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([], 0);
+      }
+      drawDisplaceArrow();
+    } else {
+      doc.setFillColor(...boxFill);
+      doc.setDrawColor(...statusRgb);
+      doc.setLineWidth(0.4);
+      doc.circle(cx, cy, r, 'FD');
+    }
+    return;
+  }
+
+  if (poleType === 'ACO') {
+    const typeRgb: [number, number, number] =
+      status === 'EXISTENTE' ? [6, 182, 212] : statusRgb;
+    const r = 1.55;
+    if (status === 'IMPLANTAR') {
+      doc.setDrawColor(...contrastRgb);
+      doc.setLineWidth(0.58);
+      doc.circle(cx, cy, r, 'S');
+      doc.setFillColor(...typeRgb);
+      doc.setDrawColor(...typeRgb);
+      doc.setLineWidth(0.34);
+      doc.circle(cx, cy, r, 'FD');
+      doc.setDrawColor(...boxFill);
+    } else {
+      doc.setFillColor(...boxFill);
+      doc.setDrawColor(...typeRgb);
+      doc.setLineWidth(0.38);
+      if (status === 'DESLOCAR' && typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([1.0, 0.7], 0);
+      }
+      doc.circle(cx, cy, r, 'FD');
+      if (status === 'DESLOCAR' && typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([], 0);
+      }
+      doc.setDrawColor(...typeRgb);
+    }
+    doc.setLineWidth(0.3);
+    doc.line(cx - 1.05, cy, cx + 1.05, cy);
+    doc.line(cx, cy - 1.05, cx, cy + 1.05);
+    if (status === 'RETIRAR') drawRetirarCross(1.85, 1.85);
+    else if (status === 'DESLOCAR') drawDisplaceArrow();
+    return;
+  }
+
+  if (poleType === 'ORNAMENTAL') {
+    const typeRgb: [number, number, number] =
+      status === 'EXISTENTE' ? [6, 182, 212] : statusRgb;
+    const r = 1.65;
+    const hexPts: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i < 6; i++) {
+      const a = -Math.PI / 2 + (i * Math.PI) / 3;
+      hexPts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+    }
+    const hexDeltas: Array<[number, number]> = [];
+    for (let i = 1; i < hexPts.length; i++) {
+      hexDeltas.push([hexPts[i].x - hexPts[i - 1].x, hexPts[i].y - hexPts[i - 1].y]);
+    }
+    if (status === 'IMPLANTAR') {
+      doc.setDrawColor(...contrastRgb);
+      doc.setLineWidth(0.58);
+      doc.lines(hexDeltas, hexPts[0].x, hexPts[0].y, [1, 1], 'S', true);
+      doc.setFillColor(...typeRgb);
+      doc.setDrawColor(...typeRgb);
+      doc.setLineWidth(0.34);
+      doc.lines(hexDeltas, hexPts[0].x, hexPts[0].y, [1, 1], 'FD', true);
+    } else {
+      doc.setFillColor(...boxFill);
+      doc.setDrawColor(...typeRgb);
+      doc.setLineWidth(0.36);
+      if (status === 'DESLOCAR' && typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([1.0, 0.7], 0);
+      }
+      doc.lines(hexDeltas, hexPts[0].x, hexPts[0].y, [1, 1], 'FD', true);
+      if (status === 'DESLOCAR' && typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([], 0);
+      }
+    }
+    doc.setFillColor(250, 204, 21);
+    doc.circle(cx, cy, 0.55, 'F');
+    if (status === 'RETIRAR') drawRetirarCross(1.85, 1.85);
+    else if (status === 'DESLOCAR') drawDisplaceArrow();
+    return;
+  }
+
+  if (poleType === 'PADRAO_ENTRADA') {
+    const typeRgb: [number, number, number] =
+      status === 'EXISTENTE' ? [245, 158, 11] : statusRgb;
+    if (status === 'IMPLANTAR') {
+      doc.setDrawColor(...contrastRgb);
+      doc.setLineWidth(0.56);
+      doc.rect(cx - 1.4, cy - 1.4, 2.8, 2.8, 'S');
+      doc.setFillColor(...boxFill);
+      doc.rect(cx - 1.4, cy - 1.4, 2.8, 2.8, 'F');
+      const hasAlpha = setPdfOpacity(doc, 0.24);
+      doc.setFillColor(...typeRgb);
+      doc.rect(cx - 1.4, cy - 1.4, 2.8, 2.8, 'F');
+      if (hasAlpha) setPdfOpacity(doc, 1.0);
+      doc.setDrawColor(...typeRgb);
+      doc.setLineWidth(0.36);
+      doc.rect(cx - 1.4, cy - 1.4, 2.8, 2.8, 'S');
+    } else {
+      doc.setFillColor(...boxFill);
+      doc.setDrawColor(...typeRgb);
+      doc.setLineWidth(0.36);
+      if (status === 'DESLOCAR' && typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([1.0, 0.7], 0);
+      }
+      doc.rect(cx - 1.4, cy - 1.4, 2.8, 2.8, 'FD');
+      if (status === 'DESLOCAR' && typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([], 0);
+      }
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(4.2);
+    doc.setTextColor(...typeRgb);
+    doc.text('QM', cx, cy + 0.55, { align: 'center' });
+    if (status === 'RETIRAR') drawRetirarCross(1.75, 1.75);
+    else if (status === 'DESLOCAR') drawDisplaceArrow();
+    return;
+  }
+
+  if (poleType === 'CAIXA_PASSAGEM') {
+    const typeRgb: [number, number, number] =
+      status === 'EXISTENTE' ? [168, 85, 247] : statusRgb;
+    if (status === 'IMPLANTAR') {
+      doc.setDrawColor(...contrastRgb);
+      doc.setLineWidth(0.56);
+      doc.rect(cx - 1.4, cy - 1.05, 2.8, 2.1, 'S');
+      doc.setFillColor(...boxFill);
+      doc.rect(cx - 1.4, cy - 1.05, 2.8, 2.1, 'F');
+      const hasAlpha = setPdfOpacity(doc, 0.24);
+      doc.setFillColor(...typeRgb);
+      doc.rect(cx - 1.4, cy - 1.05, 2.8, 2.1, 'F');
+      if (hasAlpha) setPdfOpacity(doc, 1.0);
+      doc.setDrawColor(...typeRgb);
+      doc.setLineWidth(0.36);
+      doc.rect(cx - 1.4, cy - 1.05, 2.8, 2.1, 'S');
+    } else {
+      doc.setFillColor(...boxFill);
+      doc.setDrawColor(...typeRgb);
+      doc.setLineWidth(0.36);
+      if (status === 'DESLOCAR' && typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([1.0, 0.7], 0);
+      }
+      doc.rect(cx - 1.4, cy - 1.05, 2.8, 2.1, 'FD');
+      if (status === 'DESLOCAR' && typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([], 0);
+      }
+    }
+    doc.setDrawColor(...typeRgb);
+    doc.setLineWidth(0.24);
+    doc.line(cx - 1.4, cy - 1.05, cx + 1.4, cy + 1.05);
+    doc.line(cx + 1.4, cy - 1.05, cx - 1.4, cy + 1.05);
+    if (status === 'RETIRAR') drawRetirarCross(1.75, 1.4);
+    else if (status === 'DESLOCAR') drawDisplaceArrow();
+    return;
+  }
+
+  // CIRCULAR e demais tipos (METALICO, FIBRA, PONTO_TOPOGRAFICO)
+  const rOut = 1.65;
+  const rIn = 0.85;
+  if (status === 'IMPLANTAR') {
+    doc.setDrawColor(...contrastRgb);
+    doc.setLineWidth(0.58);
+    doc.circle(cx, cy, rOut, 'S');
+    const hasAlpha = setPdfOpacity(doc, 0.24);
+    doc.setFillColor(...statusRgb);
+    doc.circle(cx, cy, rOut, 'F');
+    if (hasAlpha) setPdfOpacity(doc, 1.0);
+    doc.setDrawColor(...statusRgb);
+    doc.setLineWidth(0.38);
+    doc.circle(cx, cy, rOut, 'S');
+    doc.setFillColor(...statusRgb);
+    doc.circle(cx, cy, 0.95, 'F');
+  } else if (status === 'RETIRAR') {
+    doc.setFillColor(...boxFill);
+    doc.setDrawColor(...statusRgb);
+    doc.setLineWidth(0.36);
+    doc.circle(cx, cy, rOut, 'FD');
+    doc.setLineWidth(0.26);
+    doc.circle(cx, cy, rIn, 'S');
+    drawRetirarCross(1.9, 1.9);
+  } else if (status === 'DESLOCAR') {
+    doc.setFillColor(...boxFill);
+    doc.setDrawColor(...statusRgb);
+    doc.setLineWidth(0.38);
+    if (typeof doc.setLineDashPattern === 'function') {
+      doc.setLineDashPattern([1.0, 0.7], 0);
+    }
+    doc.circle(cx, cy, rOut, 'FD');
+    if (typeof doc.setLineDashPattern === 'function') {
+      doc.setLineDashPattern([], 0);
+    }
+    doc.setLineWidth(0.26);
+    doc.circle(cx, cy, rIn, 'S');
+    drawDisplaceArrow();
+  } else {
+    doc.setFillColor(...boxFill);
+    doc.setDrawColor(...statusRgb);
+    doc.setLineWidth(0.38);
+    doc.circle(cx, cy, rOut, 'FD');
+    doc.setLineWidth(0.26);
+    doc.circle(cx, cy, rIn, 'S');
+  }
+}
+
+// ============================================================================
+// 5. Match Lines Deslocadas para Fora dos Postes + Linha de Chamada Tracejada
+// ============================================================================
+function drawVectorArrowHead(
+  doc: jsPDF,
+  x: number,
+  y: number,
+  direction: 'RIGHT' | 'LEFT',
+  color: [number, number, number],
+): void {
+  doc.setFillColor(...color);
+  if (direction === 'RIGHT') {
+    doc.triangle(x + 2.0, y, x - 0.6, y - 1.2, x - 0.6, y + 1.2, 'F');
+  } else {
+    doc.triangle(x - 2.0, y, x + 0.6, y - 1.2, x + 0.6, y + 1.2, 'F');
+  }
+}
+
+interface OccupiedBox {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+function boxesOverlap(a: OccupiedBox, b: OccupiedBox, gap = 0.8): boolean {
+  return !(
+    a.x2 + gap < b.x1 ||
+    a.x1 > b.x2 + gap ||
+    a.y2 + gap < b.y1 ||
+    a.y1 > b.y2 + gap
+  );
+}
+
+function drawMatchLineOnSheet(
+  doc: jsPDF,
+  link: SheetTransitionLink,
+  direction: 'OUT' | 'IN',
+  toMm: (e: number, n: number) => { x: number; y: number },
+  mmPerM: number,
+  drawX: number,
+  drawY: number,
+  drawW: number,
+  drawH: number,
+  occupiedBoxes: OccupiedBox[],
+  poleCentersMm: Array<{ x: number; y: number }>,
+): void {
+  const isBranch = Boolean(link.isBranch);
+  const col: [number, number, number] = isBranch ? [245, 158, 11] : [239, 68, 68];
+
+  let cx: number;
+  let cy: number;
+  let spanAnglePdfRad: number;
+
+  if (
+    link.cutWorldE !== undefined &&
+    link.cutWorldN !== undefined &&
+    link.spanAngleRad !== undefined
+  ) {
+    const projected = toMm(link.cutWorldE, link.cutWorldN);
+    cx = Math.max(drawX + 6, Math.min(drawX + drawW - 6, projected.x));
+    cy = Math.max(drawY + 6, Math.min(drawY + drawH - 6, projected.y));
+    spanAnglePdfRad = -link.spanAngleRad;
+  } else if (link.edge === 'RIGHT') {
+    cx = drawX + drawW - 4;
+    cy = drawY + drawH / 2;
+    spanAnglePdfRad = 0;
+  } else if (link.edge === 'LEFT') {
+    cx = drawX + 4;
+    cy = drawY + drawH / 2;
+    spanAnglePdfRad = Math.PI;
+  } else if (link.edge === 'TOP') {
+    cx = drawX + drawW / 2;
+    cy = drawY + 5;
+    spanAnglePdfRad = -Math.PI / 2;
+  } else {
+    cx = drawX + drawW / 2;
+    cy = drawY + drawH - 5;
+    spanAnglePdfRad = Math.PI / 2;
+  }
+
+  const perpAngle = spanAnglePdfRad + Math.PI / 2;
+  const halfCutLen = 20;
+  const lx1 = cx - Math.cos(perpAngle) * halfCutLen;
+  const ly1 = cy - Math.sin(perpAngle) * halfCutLen;
+  const lx2 = cx + Math.cos(perpAngle) * halfCutLen;
+  const ly2 = cy + Math.sin(perpAngle) * halfCutLen;
+
+  const clipped = clipSegmentToRect(
+    lx1,
+    ly1,
+    lx2,
+    ly2,
+    drawX + 0.8,
+    drawY + 0.8,
+    drawX + drawW - 0.8,
+    drawY + drawH - 0.8,
+  );
+
+  doc.setDrawColor(...col);
+  doc.setLineWidth(0.6);
+  if (typeof doc.setLineDashPattern === 'function') {
+    doc.setLineDashPattern([3.6, 1.5, 0.8, 1.5], 0);
+  }
+  if (clipped) {
+    doc.line(clipped[0], clipped[1], clipped[2], clipped[3]);
+  }
+  if (typeof doc.setLineDashPattern === 'function') {
+    doc.setLineDashPattern([], 0);
+  }
+
+  const cleanLabel = link.label.replace(/[➔→←⬅]/g, '').trim();
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.0);
+  const textW = doc.getTextWidth(cleanLabel);
+  const pillW = Math.min(94, textW + 9.5);
+  const pillH = 5.4;
+
+  const offsetMm = Math.max(15, Math.min(26, 17 * mmPerM));
+  const outDirRad = direction === 'OUT' ? spanAnglePdfRad : spanAnglePdfRad + Math.PI;
+  const candidateAngles = [
+    outDirRad + Math.PI * 0.28,
+    outDirRad - Math.PI * 0.28,
+    perpAngle,
+    perpAngle + Math.PI,
+    outDirRad,
+    outDirRad + Math.PI * 0.65,
+    outDirRad - Math.PI * 0.65,
+  ];
+
+  let bestPx = Math.max(drawX + 2, Math.min(drawX + drawW - pillW - 2, cx - pillW / 2));
+  let bestPy = Math.max(drawY + 2, Math.min(drawY + drawH - pillH - 2, cy - pillH - offsetMm));
+  let bestScore = -Infinity;
+
+  for (const distMult of [1.0, 1.35, 1.75]) {
+    for (const ang of candidateAngles) {
+      const centerX = cx + Math.cos(ang) * offsetMm * distMult;
+      const centerY = cy + Math.sin(ang) * offsetMm * distMult;
+      const candPx = Math.max(drawX + 2, Math.min(drawX + drawW - pillW - 2, centerX - pillW / 2));
+      const candPy = Math.max(drawY + 2, Math.min(drawY + drawH - pillH - 2, centerY - pillH / 2));
+      const candBox: OccupiedBox = {
+        x1: candPx,
+        y1: candPy,
+        x2: candPx + pillW,
+        y2: candPy + pillH,
+      };
+      const overlapsBox = occupiedBoxes.some((b) => boxesOverlap(candBox, b, 1.2));
+      let minPoleDist = Infinity;
+      for (const p of poleCentersMm) {
+        const nearestX = Math.max(candBox.x1, Math.min(candBox.x2, p.x));
+        const nearestY = Math.max(candBox.y1, Math.min(candBox.y2, p.y));
+        const d = Math.hypot(p.x - nearestX, p.y - nearestY);
+        if (d < minPoleDist) minPoleDist = d;
+      }
+      const score = (overlapsBox ? -1000 : 0) + Math.min(25, minPoleDist) - distMult * 2;
+      if (score > bestScore) {
+        bestScore = score;
+        bestPx = candPx;
+        bestPy = candPy;
+      }
+      if (!overlapsBox && minPoleDist >= 6.0) {
+        break;
+      }
+    }
+    if (bestScore >= 4.0) break;
+  }
+
+  const targetX = Math.max(bestPx, Math.min(bestPx + pillW, cx));
+  const targetY = Math.max(bestPy, Math.min(bestPy + pillH, cy));
+  doc.setDrawColor(...col);
+  doc.setLineWidth(0.32);
+  if (typeof doc.setLineDashPattern === 'function') {
+    doc.setLineDashPattern([1.6, 1.2], 0);
+  }
+  doc.line(cx, cy, targetX, targetY);
+  if (typeof doc.setLineDashPattern === 'function') {
+    doc.setLineDashPattern([], 0);
+  }
+  doc.setFillColor(...col);
+  doc.circle(cx, cy, 0.85, 'F');
+
+  doc.setFillColor(15, 23, 42);
+  doc.setDrawColor(...col);
+  doc.setLineWidth(0.35);
+  doc.roundedRect(bestPx, bestPy, pillW, pillH, 0.8, 0.8, 'FD');
+  doc.setTextColor(255, 255, 255);
+
+  if (direction === 'OUT') {
+    doc.text(cleanLabel, bestPx + 2.4, bestPy + 3.6);
+    drawVectorArrowHead(doc, bestPx + pillW - 3.6, bestPy + pillH / 2, 'RIGHT', col);
+  } else {
+    drawVectorArrowHead(doc, bestPx + 3.6, bestPy + pillH / 2, 'LEFT', col);
+    doc.text(cleanLabel, bestPx + 7.0, bestPy + 3.6);
+  }
+
+  occupiedBoxes.push({
+    x1: bestPx,
+    y1: bestPy,
+    x2: bestPx + pillW,
+    y2: bestPy + pillH,
+  });
+}
+
+// ============================================================================
+// 6. Renderização Completa das Folhas (Vãos, Equipamentos, Ramais, Podas, Afastamentos)
+// ============================================================================
+function renderCroquiPdfPages(
+  bundle: ExportBundle,
+  plan: SheetPaginationPlan,
+  options: CroquiMultipagePdfOptions,
+  satelliteBackdrops: Array<string | null>,
+): Blob {
+  const firstSheet = plan.sheets[0];
+  const firstSize = getSheetPageSizeMm(firstSheet);
+
+  const doc = new jsPDF({
+    orientation: firstSize.isLandscape ? 'landscape' : 'portrait',
+    unit: 'mm',
+    format: [firstSize.pageW, firstSize.pageH],
+    compress: true,
+  });
+
+  const isSatMode = options.mode === 'SATELLITE';
+  const marginMm = Math.max(6, options.marginMm ?? 10);
+  const includeStamp = options.includeCemigStamp ?? true;
+  const resolvedGridStyle: CroquiGridStyle =
+    options.gridStyle ??
+    bundle.project.croquiSettings?.gridStyle ??
+    (bundle.project.croquiSettings?.showGrid === false ? 'OFF' : 'SUBTLE');
+
+  const totalSpanM = bundle.spans.reduce(
+    (acc, s) => acc + resolveEffectiveSpanLengthM(s),
+    0,
+  );
+  const labelOffsets = bundle.project.croquiSettings?.labelOffsets ?? {};
+  const labelScale = Math.max(
+    0.7,
+    Math.min(2.0, bundle.project.croquiSettings?.labelScale ?? 1),
+  );
+  const ptMap = new Map(bundle.points.map((p) => [p.id, p]));
+
+  const surv = bundle.project.surveyor;
+  const respName = surv?.fullName || bundle.project.responsibleEngineer || '-';
+  const respCrea = surv?.registryNumber || bundle.project.crea || '-';
+  const respArt = surv?.artTrtNumber || '-';
+  const todayStr = new Date().toLocaleDateString('pt-BR');
+
+  const dirs8: Array<[number, number]> = [
+    [0, -1],
+    [0.75, -0.75],
+    [1, 0],
+    [0.75, 0.75],
+    [0, 1],
+    [-0.75, 0.75],
+    [-1, 0],
+    [-0.75, -0.75],
+  ];
+
+  // Pré-calcula TODOS os ângulos de vãos conectados a cada poste (idêntico ao poleSpanAnglesMap do CroquiCanvas)
+  const poleSpanAnglesPdf = new Map<string, { angles: number[]; btAngle?: number }>();
+  for (const pt of bundle.points) {
+    const angles: number[] = [];
+    let btAngle: number | undefined;
+    for (const sp of bundle.spans) {
+      if (sp.fromPointId !== pt.id && sp.toPointId !== pt.id) continue;
+      const otherId = sp.fromPointId === pt.id ? sp.toPointId : sp.fromPointId;
+      const other = ptMap.get(otherId);
+      if (!other) continue;
+      const degPdf =
+        (Math.atan2(-(other.northing - pt.northing), other.easting - pt.easting) * 180) /
+        Math.PI;
+      angles.push(degPdf);
+      if (pt.btSectioningSpanId && pt.btSectioningSpanId === sp.id) {
+        btAngle = degPdf;
+      }
+    }
+    poleSpanAnglesPdf.set(pt.id, { angles, btAngle });
+  }
+
+  // Pré-calcula os polígonos UTM de todos os Afastamentos Prediais (AF-001, AF-002...)
+  const clearanceFootprints = (bundle.clearances ?? []).map((record) => ({
+    record,
+    footprint: computeClearanceFootprintUtm(record, bundle.points),
+  }));
+
+  plan.sheets.forEach((sheet, sheetIdx) => {
+    const { pageW, pageH, isLandscape } = getSheetPageSizeMm(sheet);
+    if (sheetIdx > 0) {
+      doc.addPage([pageW, pageH], isLandscape ? 'landscape' : 'portrait');
+    }
+
+    const stampHeight = includeStamp ? 25 : 0;
+    const drawX = marginMm;
+    const drawY = marginMm;
+    const drawW = Math.max(40, pageW - marginMm * 2);
+    const drawH = Math.max(40, pageH - marginMm * 2 - stampHeight);
+
+    const backdrop = isSatMode ? satelliteBackdrops[sheetIdx] : null;
+    const boxFill: [number, number, number] = isSatMode
+      ? [9, 13, 24]
+      : [255, 255, 255];
+    const boxFillOpacity = isSatMode ? 0.90 : 0.96;
+    const txtMain: [number, number, number] = isSatMode
+      ? [248, 250, 252]
+      : [15, 23, 42];
+    const poleSubTxt: [number, number, number] = isSatMode
+      ? [241, 245, 249]
+      : [15, 23, 42];
+    const poleNoteTxt: [number, number, number] = isSatMode
+      ? [203, 213, 225]
+      : [51, 65, 85];
+
+    doc.setFillColor(255, 255, 255);
+    doc.rect(0, 0, pageW, pageH, 'F');
+
+    if (isSatMode) {
+      if (backdrop && backdrop.startsWith('data:image/')) {
+        try {
+          doc.addImage(backdrop, 'JPEG', drawX, drawY, drawW, drawH, undefined, 'FAST');
+        } catch {
+          doc.setFillColor(15, 23, 42);
+          doc.rect(drawX, drawY, drawW, drawH, 'F');
+        }
+      } else {
+        doc.setFillColor(15, 23, 42);
+        doc.rect(drawX, drawY, drawW, drawH, 'F');
+      }
+    } else {
+      doc.setFillColor(255, 255, 255);
+      doc.rect(drawX, drawY, drawW, drawH, 'F');
+    }
+
+    const mmPerME = drawW / Math.max(10, sheet.maxE - sheet.minE);
+    const mmPerMN = drawH / Math.max(10, sheet.maxN - sheet.minN);
+    const toMm = (e: number, n: number) => ({
+      x: drawX + (e - sheet.minE) * mmPerME,
+      y: drawY + (sheet.maxN - n) * mmPerMN,
+    });
+    const inDraw = (px: number, py: number, pad = 0.5) =>
+      px >= drawX - pad &&
+      px <= drawX + drawW + pad &&
+      py >= drawY - pad &&
+      py <= drawY + drawH + pad;
+
+    // Grade UTM SIRGAS 2000 Fuso 23S (Sutil | Cruzetas | Off) + Coordenadas na Moldura Externa
+    const groundSpan = Math.max(sheet.maxE - sheet.minE, sheet.maxN - sheet.minN);
+    const gridStepM = groundSpan > 800 ? 100 : sheet.scaleDenom <= 500 ? 25 : 50;
+    const gridEs: number[] = [];
+    const firstE = Math.ceil(sheet.minE / gridStepM) * gridStepM;
+    for (let ge = firstE; ge < sheet.maxE; ge += gridStepM) {
+      const gx = toMm(ge, sheet.minN).x;
+      if (gx > drawX + 6 && gx < drawX + drawW - 6) gridEs.push(ge);
+    }
+    const gridNs: number[] = [];
+    const firstN = Math.ceil(sheet.minN / gridStepM) * gridStepM;
+    for (let gn = firstN; gn < sheet.maxN; gn += gridStepM) {
+      const gy = toMm(sheet.minE, gn).y;
+      if (gy > drawY + 6 && gy < drawY + drawH - 6) gridNs.push(gn);
+    }
+
+    if (resolvedGridStyle === 'SUBTLE') {
+      const hasAlpha = setPdfOpacity(doc, isSatMode ? 0.18 : 0.25);
+      if (isSatMode) {
+        doc.setDrawColor(hasAlpha ? 255 : 100, hasAlpha ? 255 : 116, hasAlpha ? 255 : 139);
+      } else {
+        doc.setDrawColor(hasAlpha ? 148 : 226, hasAlpha ? 163 : 232, hasAlpha ? 184 : 240);
+      }
+      doc.setLineWidth(0.12);
+      for (const ge of gridEs) {
+        const gx = toMm(ge, sheet.minN).x;
+        doc.line(gx, drawY, gx, drawY + drawH);
+      }
+      for (const gn of gridNs) {
+        const gy = toMm(sheet.minE, gn).y;
+        doc.line(drawX, gy, drawX + drawW, gy);
+      }
+      if (hasAlpha) setPdfOpacity(doc, 1.0);
+    } else if (resolvedGridStyle === 'CROSSES') {
+      const hasAlpha = setPdfOpacity(doc, isSatMode ? 0.45 : 0.55);
+      if (isSatMode) doc.setDrawColor(255, 255, 255);
+      else doc.setDrawColor(100, 116, 139);
+      doc.setLineWidth(0.16);
+      const arm = 2.0;
+      for (const ge of gridEs) {
+        const gx = toMm(ge, sheet.minN).x;
+        for (const gn of gridNs) {
+          const gy = toMm(sheet.minE, gn).y;
+          doc.line(gx - arm, gy, gx + arm, gy);
+          doc.line(gx, gy - arm, gx, gy + arm);
+        }
+      }
+      if (hasAlpha) setPdfOpacity(doc, 1.0);
+    }
+
+    // Coordenadas UTM nítidas na moldura externa
+    doc.setDrawColor(71, 85, 105);
+    doc.setLineWidth(0.25);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(5.4);
+    doc.setTextColor(30, 41, 59);
+    for (const ge of gridEs) {
+      const gx = toMm(ge, sheet.minN).x;
+      doc.line(gx, drawY - 1.4, gx, drawY);
+      doc.line(gx, drawY + drawH, gx, drawY + drawH + 1.4);
+      doc.text(`${Math.round(ge)}E`, gx, drawY - 2.0, { align: 'center' });
+    }
+    for (const gn of gridNs) {
+      const gy = toMm(sheet.minE, gn).y;
+      doc.line(drawX - 1.4, gy, drawX, gy);
+      doc.line(drawX + drawW, gy, drawX + drawW + 1.4, gy);
+      doc.text(`${Math.round(gn)}N`, drawX - 1.8, gy + 0.9, { align: 'right' });
+    }
+
+    // KML overlay recortado à janela útil
+    if (options.includeKmlInPdf && bundle.project.kmlOverlay?.visible) {
+      doc.setDrawColor(245, 158, 11);
+      doc.setLineWidth(0.32);
+      for (const g of [
+        ...bundle.project.kmlOverlay.lines,
+        ...bundle.project.kmlOverlay.polygons,
+      ]) {
+        for (let i = 0; i < g.coords.length - 1; i++) {
+          const u1 = latLngToUtm(g.coords[i][0], g.coords[i][1], bundle.project.utmZone);
+          const u2 = latLngToUtm(g.coords[i + 1][0], g.coords[i + 1][1], bundle.project.utmZone);
+          const p1 = toMm(u1.easting, u1.northing);
+          const p2 = toMm(u2.easting, u2.northing);
+          const seg = clipSegmentToRect(p1.x, p1.y, p2.x, p2.y, drawX, drawY, drawX + drawW, drawY + drawH);
+          if (seg) doc.line(seg[0], seg[1], seg[2], seg[3]);
+        }
+      }
+    }
+
+    // Desenhos vetoriais livres / meio-fio / edificações
+    for (const stroke of bundle.vectorDrawings ?? []) {
+      if (!stroke.points || stroke.points.length < 2) continue;
+      doc.setDrawColor(isSatMode ? 248 : 71, isSatMode ? 250 : 85, isSatMode ? 252 : 105);
+      doc.setLineWidth(0.28);
+      for (let i = 0; i < stroke.points.length - 1; i++) {
+        const a = toMm(stroke.points[i].easting, stroke.points[i].northing);
+        const b = toMm(stroke.points[i + 1].easting, stroke.points[i + 1].northing);
+        const seg = clipSegmentToRect(a.x, a.y, b.x, b.y, drawX, drawY, drawX + drawW, drawY + drawH);
+        if (seg) doc.line(seg[0], seg[1], seg[2], seg[3]);
+      }
+    }
+
+    // Cercas FAF/FAL
+    for (const fn of bundle.fences ?? []) {
+      if (!fn.vertices || fn.vertices.length < 2) continue;
+      doc.setDrawColor(14, 165, 233);
+      doc.setLineWidth(0.32);
+      for (let i = 0; i < fn.vertices.length - 1; i++) {
+        const a = toMm(fn.vertices[i].easting, fn.vertices[i].northing);
+        const b = toMm(fn.vertices[i + 1].easting, fn.vertices[i + 1].northing);
+        const seg = clipSegmentToRect(a.x, a.y, b.x, b.y, drawX, drawY, drawX + drawW, drawY + drawH);
+        if (seg) doc.line(seg[0], seg[1], seg[2], seg[3]);
+      }
+    }
+
+    const occupiedBoxes: OccupiedBox[] = [];
+    if (plan.sheets.length > 1) {
+      occupiedBoxes.push({
+        x1: drawX + 1.5,
+        y1: drawY + 1.5,
+        x2: drawX + 50.5,
+        y2: drawY + 30.5,
+      });
+    }
+    const northX = drawX + drawW - 9;
+    const northY = drawY + 8;
+    occupiedBoxes.push({
+      x1: northX - 7,
+      y1: northY - 7,
+      x2: northX + 7,
+      y2: northY + 7,
+    });
+
+    const visiblePoints = bundle.points
+      .map((pt) => ({ pt, c: toMm(pt.easting, pt.northing) }))
+      .filter(({ c }) => inDraw(c.x, c.y, 0));
+
+    const poleCentersMm = visiblePoints.map(({ c }) => c);
+    for (const { c } of visiblePoints) {
+      occupiedBoxes.push({
+        x1: c.x - 2.4,
+        y1: c.y - 2.4,
+        x2: c.x + 2.4,
+        y2: c.y + 2.4,
+      });
+    }
+
+    const placeSmartBox = (
+      anchorX: number,
+      anchorY: number,
+      bw: number,
+      bh: number,
+      preferredPerpRad?: number,
+    ): { x: number; y: number } => {
+      const fits = (bx: number, by: number): boolean => {
+        if (
+          bx < drawX + 1.2 ||
+          by < drawY + 1.2 ||
+          bx + bw > drawX + drawW - 1.2 ||
+          by + bh > drawY + drawH - 1.2
+        ) {
+          return false;
+        }
+        const cand: OccupiedBox = { x1: bx, y1: by, x2: bx + bw, y2: by + bh };
+        return !occupiedBoxes.some((o) => boxesOverlap(cand, o, 0.9));
+      };
+
+      if (preferredPerpRad !== undefined) {
+        const perpCandidates = [
+          preferredPerpRad,
+          preferredPerpRad + Math.PI,
+          preferredPerpRad + Math.PI * 0.25,
+          preferredPerpRad - Math.PI * 0.25,
+          preferredPerpRad + Math.PI * 0.75,
+          preferredPerpRad - Math.PI * 0.75,
+        ];
+        for (const dist of [5.5, 10.5, 16.0, 22.5, 29.0]) {
+          for (const ang of perpCandidates) {
+            const dx = Math.cos(ang);
+            const dy = Math.sin(ang);
+            const cx = anchorX + dx * dist - (dx < -0.25 ? bw : dx > 0.25 ? 0 : bw / 2);
+            const cy = anchorY + dy * dist - (dy < -0.25 ? bh : dy > 0.25 ? 0 : bh / 2);
+            if (fits(cx, cy)) {
+              occupiedBoxes.push({ x1: cx, y1: cy, x2: cx + bw, y2: cy + bh });
+              return { x: cx, y: cy };
+            }
+          }
+        }
+      }
+
+      for (const dist of [5.0, 10.0, 15.5, 22.0, 30.0]) {
+        for (const [dx, dy] of dirs8) {
+          const cx = anchorX + dx * dist - (dx < 0 ? bw : dx === 0 ? bw / 2 : 0);
+          const cy = anchorY + dy * dist - (dy < 0 ? bh : dy === 0 ? bh / 2 : 0);
+          if (fits(cx, cy)) {
+            occupiedBoxes.push({ x1: cx, y1: cy, x2: cx + bw, y2: cy + bh });
+            return { x: cx, y: cy };
+          }
+        }
+      }
+
+      const fx = Math.max(drawX + 1.2, Math.min(drawX + drawW - bw - 1.2, anchorX + 3.5));
+      const fy = Math.max(drawY + 1.2, Math.min(drawY + drawH - bh - 1.2, anchorY - bh - 2.5));
+      occupiedBoxes.push({ x1: fx, y1: fy, x2: fx + bw, y2: fy + bh });
+      return { x: fx, y: fy };
+    };
+
+    // Pré-reserva de todos os blocos de poste movidos manualmente (manualOffsetUtmX / manualOffsetUtmY)
+    const titleFontPt = Number(Math.max(5.2, Math.min(8.0, 6.2 * labelScale)).toFixed(1));
+    const subFontPt = Number(Math.max(4.6, Math.min(7.0, 5.4 * labelScale)).toFixed(1));
+    const extraFontPt = Number(Math.max(4.4, Math.min(6.6, 5.1 * labelScale)).toFixed(1));
+    const padX = 1.6;
+    const padY = 1.2;
+    const lineStep = Number((2.45 * Math.max(0.85, Math.min(1.25, labelScale))).toFixed(2));
+
+    const preparedPoles = visiblePoints.map(({ pt, c }, idx) => {
+      if (pt.poleType === 'PONTO_TOPOGRAFICO') {
+        const topoLabel = pt.notes?.trim()
+          ? `${pt.code} - ${pt.notes.trim().slice(0, 24)}`
+          : pt.code;
+        const poleOff = resolveLabelWorldOffset(labelOffsets[`pole:${pt.id}`]);
+        let manualBox: { x: number; y: number } | null = null;
+        if (poleOff.isManuallyPositioned || poleOff.hasCustomOffset) {
+          const mPos = toMm(
+            pt.easting + poleOff.worldOffsetX,
+            pt.northing + poleOff.worldOffsetY,
+          );
+          manualBox = {
+            x: Math.max(drawX + 1, Math.min(drawX + drawW - 22, mPos.x)),
+            y: Math.max(drawY + 2.5, Math.min(drawY + drawH - 1.5, mPos.y)),
+          };
+        }
+        return {
+          pt,
+          c,
+          idx,
+          isTopoRef: true as const,
+          topoLabel,
+          poleColorHex: '#F59E0B',
+          ptRgb: [245, 158, 11] as [number, number, number],
+          blockLines: [],
+          boxW: 0,
+          boxH: 0,
+          manualBox,
+        };
+      }
+
+      const symKind = resolvePoleSymbolKind(pt.status, pt.poleType);
+      const poleColorHex = resolvePoleSymbolColor(symKind);
+      const ptRgb = hexToRgb(poleColorHex);
+      const blockLines = buildCroquiPoleBlockLines(pt).map((line) => ({
+        ...line,
+        text: line.text.replace(/→/g, '->'),
+      }));
+
+      let maxLineW = 0;
+      for (const ln of blockLines) {
+        const fs =
+          ln.role === 'TITLE'
+            ? titleFontPt
+            : ln.role === 'SUBTITLE'
+              ? subFontPt
+              : extraFontPt;
+        doc.setFont('helvetica', ln.role === 'NOTE' ? 'normal' : 'bold');
+        doc.setFontSize(fs);
+        maxLineW = Math.max(maxLineW, doc.getTextWidth(ln.text));
+      }
+      const boxW = Math.max(18, Math.min(48, maxLineW + padX * 2));
+      const boxH = padY * 2 + (blockLines.length - 1) * lineStep + 2.2;
+      const poleOff = resolveLabelWorldOffset(labelOffsets[`pole:${pt.id}`]);
+      let manualBox: { x: number; y: number } | null = null;
+      if (poleOff.isManuallyPositioned || poleOff.hasCustomOffset) {
+        const mPos = toMm(
+          pt.easting + poleOff.worldOffsetX,
+          pt.northing + poleOff.worldOffsetY,
+        );
+        const mx = Math.max(drawX + 1, Math.min(drawX + drawW - boxW - 1, mPos.x));
+        const my = Math.max(drawY + 1, Math.min(drawY + drawH - boxH - 1, mPos.y));
+        manualBox = { x: mx, y: my };
+        occupiedBoxes.push({ x1: mx, y1: my, x2: mx + boxW, y2: my + boxH });
+      }
+      return {
+        pt,
+        c,
+        idx,
+        isTopoRef: false as const,
+        topoLabel: '',
+        poleColorHex,
+        ptRgb,
+        blockLines,
+        boxW,
+        boxH,
+        manualBox,
+      };
+    });
+
+    // ========================================================================
+    // ITEM 1: VÃOS / CABOS — TODOS OS STATUS + ETIQUETAS ALINHADAS AO EIXO DA REDE
+    // ========================================================================
+    const spansToLabel: Array<{
+      sp: (typeof bundle.spans)[number];
+      a: NonNullable<ReturnType<typeof ptMap.get>>;
+      b: NonNullable<ReturnType<typeof ptMap.get>>;
+      p1: { x: number; y: number };
+      p2: { x: number; y: number };
+      spanColorRgb: [number, number, number];
+    }> = [];
+
+    for (const sp of bundle.spans) {
+      const a = ptMap.get(sp.fromPointId);
+      const b = ptMap.get(sp.toPointId);
+      if (!a || !b) continue;
+      const p1 = toMm(a.easting, a.northing);
+      const p2 = toMm(b.easting, b.northing);
+      const seg = clipSegmentToRect(
+        p1.x,
+        p1.y,
+        p2.x,
+        p2.y,
+        drawX,
+        drawY,
+        drawX + drawW,
+        drawY + drawH,
+      );
+      if (!seg) continue;
+
+      const isSubt = sp.installationType === 'SUBTERRANEO';
+      const spanColorRgb = hexToRgb(resolveCadStatusColor(sp.status));
+      const cableStrokeRgb: [number, number, number] = isSubt
+        ? [245, 158, 11]
+        : spanColorRgb;
+
+      doc.setDrawColor(...cableStrokeRgb);
+      doc.setLineWidth(sp.networkType === 'MT' || sp.networkType === 'MT_BT' ? 0.65 : 0.48);
+      if (typeof doc.setLineDashPattern === 'function') {
+        if (isSubt) {
+          doc.setLineDashPattern([2.4, 1.1, 0.7, 1.1], 0);
+        } else if (sp.status === 'RETIRAR' || sp.spanStyle === 'MT_RETIRAR') {
+          doc.setLineDashPattern([2.0, 1.3], 0);
+        } else if (sp.spanStyle === 'MT_PROJ') {
+          doc.setLineDashPattern([2.8, 1.1, 0.6, 1.1], 0);
+        } else {
+          doc.setLineDashPattern([], 0);
+        }
+      }
+      doc.line(seg[0], seg[1], seg[2], seg[3]);
+      if (typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([], 0);
+      }
+
+      if (sp.status === 'RETIRAR' || sp.spanStyle === 'MT_RETIRAR') {
+        const segLenMm = Math.hypot(seg[2] - seg[0], seg[3] - seg[1]);
+        if (segLenMm > 10) {
+          doc.setDrawColor(...spanColorRgb);
+          doc.setLineWidth(0.35);
+          for (const t of [0.33, 0.67]) {
+            const xmx = seg[0] + (seg[2] - seg[0]) * t;
+            const xmy = seg[1] + (seg[3] - seg[1]) * t;
+            doc.line(xmx - 1.1, xmy - 1.1, xmx + 1.1, xmy + 1.1);
+            doc.line(xmx - 1.1, xmy + 1.1, xmx + 1.1, xmy - 1.1);
+          }
+        }
+      }
+
+      spansToLabel.push({ sp, a, b, p1, p2, spanColorRgb });
+    }
+
+    for (const { sp, a, b, p1, p2, spanColorRgb } of spansToLabel) {
+      const spanTxt = formatSpanCroquiLabel(sp);
+      const midE = (a.easting + b.easting) / 2;
+      const midN = (a.northing + b.northing) / 2;
+      const baseMm = toMm(midE, midN);
+      if (!inDraw(baseMm.x, baseMm.y, -1)) continue;
+
+      const angleRad = normalizeReadableSpanAngleRad(p1.x, p1.y, p2.x, p2.y);
+      const upNx = Math.sin(angleRad);
+      const upNy = -Math.cos(angleRad);
+
+      const spOff = resolveLabelWorldOffset(labelOffsets[`span:${sp.id}`]);
+      const fontPt = Number(Math.max(5.0, Math.min(6.8, 5.6 * labelScale)).toFixed(1));
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(fontPt);
+      const boxW = Math.max(12, doc.getTextWidth(spanTxt) + 3.2);
+      const boxH = Math.max(3.6, fontPt * 0.352778 * 1.75);
+
+      const absCos = Math.abs(Math.cos(angleRad));
+      const absSin = Math.abs(Math.sin(angleRad));
+      const halfW = (boxW / 2) * absCos + (boxH / 2) * absSin;
+      const halfH = (boxW / 2) * absSin + (boxH / 2) * absCos;
+
+      let cx: number;
+      let cy: number;
+      if (spOff.isManuallyPositioned || spOff.hasCustomOffset) {
+        const mPos = toMm(midE + spOff.worldOffsetX, midN + spOff.worldOffsetY);
+        cx = Math.max(drawX + halfW + 1, Math.min(drawX + drawW - halfW - 1, mPos.x));
+        cy = Math.max(drawY + halfH + 1, Math.min(drawY + drawH - halfH - 1, mPos.y));
+        occupiedBoxes.push({ x1: cx - halfW, y1: cy - halfH, x2: cx + halfW, y2: cy + halfH });
+        if (Math.hypot(cx - baseMm.x, cy - baseMm.y) > 1.0) {
+          doc.setDrawColor(...spanColorRgb);
+          doc.setLineWidth(0.22);
+          if (typeof doc.setLineDashPattern === 'function') {
+            doc.setLineDashPattern([0.8, 0.65], 0);
+          }
+          doc.line(baseMm.x, baseMm.y, cx, cy);
+          if (typeof doc.setLineDashPattern === 'function') {
+            doc.setLineDashPattern([], 0);
+          }
+          doc.setFillColor(...spanColorRgb);
+          doc.circle(baseMm.x, baseMm.y, 0.45, 'F');
+        }
+      } else {
+        const candidates: Array<{ t: number; offsetUp: number }> = [
+          { t: 0.5, offsetUp: 2.8 },
+          { t: 0.5, offsetUp: -2.8 },
+          { t: 0.38, offsetUp: 3.0 },
+          { t: 0.62, offsetUp: -3.0 },
+          { t: 0.5, offsetUp: 5.0 },
+          { t: 0.5, offsetUp: -5.0 },
+        ];
+        const spanDx = p2.x - p1.x;
+        const spanDy = p2.y - p1.y;
+        let bestScore = Infinity;
+        let bestCx = baseMm.x + upNx * 2.8;
+        let bestCy = baseMm.y + upNy * 2.8;
+        let bestBox: OccupiedBox = {
+          x1: bestCx - halfW,
+          y1: bestCy - halfH,
+          x2: bestCx + halfW,
+          y2: bestCy + halfH,
+        };
+
+        for (const cand of candidates) {
+          const candCx = p1.x + spanDx * cand.t + upNx * cand.offsetUp;
+          const candCy = p1.y + spanDy * cand.t + upNy * cand.offsetUp;
+          const box: OccupiedBox = {
+            x1: candCx - halfW,
+            y1: candCy - halfH,
+            x2: candCx + halfW,
+            y2: candCy + halfH,
+          };
+          let penalty = Math.abs(cand.offsetUp) * 0.4 + Math.abs(cand.t - 0.5) * 40;
+          if (
+            box.x1 < drawX + 1.0 ||
+            box.x2 > drawX + drawW - 1.0 ||
+            box.y1 < drawY + 1.0 ||
+            box.y2 > drawY + drawH - 1.0
+          ) {
+            penalty += 400;
+          }
+          if (occupiedBoxes.some((o) => boxesOverlap(box, o, 0.7))) {
+            penalty += 200;
+          }
+          if (penalty < bestScore) {
+            bestScore = penalty;
+            bestCx = candCx;
+            bestCy = candCy;
+            bestBox = box;
+          }
+        }
+        cx = Math.max(drawX + halfW + 1, Math.min(drawX + drawW - halfW - 1, bestCx));
+        cy = Math.max(drawY + halfH + 1, Math.min(drawY + drawH - halfH - 1, bestCy));
+        occupiedBoxes.push(bestBox);
+      }
+
+      drawRotatedSpanLabelPdf(
+        doc,
+        cx,
+        cy,
+        boxW,
+        boxH,
+        spanTxt,
+        fontPt,
+        angleRad,
+        boxFill,
+        boxFillOpacity,
+        spanColorRgb,
+        sp.status === 'IMPLANTAR',
+      );
+    }
+
+    // Ligações de Contraposte
+    for (const pt of bundle.points) {
+      if (!pt.isCounterPole || !pt.counterPoleTargetId) continue;
+      const mainPt = ptMap.get(pt.counterPoleTargetId);
+      if (!mainPt) continue;
+      const pA = toMm(pt.easting, pt.northing);
+      const pB = toMm(mainPt.easting, mainPt.northing);
+      const seg = clipSegmentToRect(pA.x, pA.y, pB.x, pB.y, drawX, drawY, drawX + drawW, drawY + drawH);
+      if (!seg) continue;
+      const cpRgb: [number, number, number] =
+        pt.status === 'IMPLANTAR' ? [239, 68, 68] : [37, 99, 235];
+      doc.setDrawColor(...cpRgb);
+      doc.setLineWidth(0.32);
+      if (typeof doc.setLineDashPattern === 'function') doc.setLineDashPattern([1.5, 1.0], 0);
+      doc.line(seg[0], seg[1], seg[2], seg[3]);
+      if (typeof doc.setLineDashPattern === 'function') doc.setLineDashPattern([], 0);
+      const mx = (seg[0] + seg[2]) / 2;
+      const my = (seg[1] + seg[3]) / 2;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(4.8);
+      doc.setTextColor(...cpRgb);
+      doc.text(
+        `CONTRAPOSTE ${mainPt.code} - ${formatCounterPoleTieLabel(pt.counterPoleTieType)}`,
+        mx,
+        my - 1.2,
+        { align: 'center' },
+      );
+    }
+
+    // ========================================================================
+    // ITEM 2: POSTES + EQUIPAMENTOS ELÉTRICOS/MECÂNICOS + ENCABEÇAMENTOS + SECCIONAMENTOS
+    // ========================================================================
+    const sheetPointsCount = preparedPoles.length;
+    for (const item of preparedPoles) {
+      const {
+        pt,
+        c,
+        idx,
+        isTopoRef,
+        topoLabel,
+        poleColorHex,
+        ptRgb,
+        blockLines,
+        boxW,
+        boxH,
+        manualBox,
+      } = item;
+
+      const spanAngleInfo = poleSpanAnglesPdf.get(pt.id);
+      const spanAngles = spanAngleInfo?.angles ?? [];
+      const primarySpanDeg = spanAngles[0] ?? 0;
+      const rotDeg =
+        pt.rotationDeg !== undefined
+          ? pt.rotationDeg
+          : pt.blockRotationDeg !== undefined && pt.blockRotationDeg !== 0
+            ? pt.blockRotationDeg
+            : pt.poleType === 'DUPLO_T'
+              ? primarySpanDeg
+              : 0;
+      const rotRad = (rotDeg * Math.PI) / 180;
+
+      // 2.1. Símbolo Técnico do Poste (respeita PoleType em TODOS os status CEMIG)
+      drawPoleSymbolPdf(
+        doc,
+        c.x,
+        c.y,
+        pt.poleType,
+        pt.status,
+        rotRad,
+        isSatMode,
+        boxFill,
+      );
+
+      // Ponto Topográfico / Interferência: apenas marcador discreto + ID/descrição curta sem caixa pesada
+      if (isTopoRef) {
+        const tx = manualBox
+          ? manualBox.x
+          : Math.max(drawX + 1.5, Math.min(drawX + drawW - 24, c.x + 2.0));
+        const ty = manualBox
+          ? manualBox.y
+          : Math.max(drawY + 3.0, Math.min(drawY + drawH - 1.5, c.y + 0.7));
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(subFontPt);
+        doc.setTextColor(...boxFill);
+        for (const [hx, hy] of [
+          [-0.2, 0],
+          [0.2, 0],
+          [0, -0.2],
+          [0, 0.2],
+        ] as const) {
+          doc.text(topoLabel, tx + hx, ty + hy);
+        }
+        doc.setTextColor(
+          isSatMode ? 253 : 51,
+          isSatMode ? 230 : 65,
+          isSatMode ? 138 : 85,
+        );
+        doc.text(topoLabel, tx, ty);
+        continue;
+      }
+
+      // 2.2. Setas de Encabeçamento (Fim de Linha / Ancoragem MT e BT)
+      if (isDeadEndStructure(pt)) {
+        const deadEndAngles = spanAngles.length > 0 ? spanAngles : [0, 180];
+        for (const ang of deadEndAngles) {
+          drawDeadEndArrowPdf(doc, c.x, c.y, ang, ptRgb);
+        }
+      }
+
+      // 2.3. Seccionamento BT / MT (—||—) alinhado ao vão
+      if (pt.hasBtSectioning) {
+        drawBtSectioningPdf(
+          doc,
+          c.x,
+          c.y,
+          spanAngleInfo?.btAngle ?? primarySpanDeg,
+          pt.btSectioningLabel,
+          ptRgb,
+        );
+      }
+
+      // 2.4. Estais (Âncora / Subsolo)
+      const guyingAnchors = resolvePointGuyingAnchors(pt);
+      for (const anc of guyingAnchors) {
+        const guyAng =
+          anc.id === 'legacy-guy-1' && !pt.guyingAnchors?.length
+            ? anc.angleDeg + rotDeg
+            : anc.angleDeg;
+        const lenScale = Math.max(0.75, Math.min(1.5, (anc.lengthM ?? 6) / 6));
+        drawGuyWirePdf(doc, c.x, c.y, anc.type ?? 'ANCORA_SOLO', guyAng, lenScale, ptRgb);
+      }
+
+      // 2.5. Conjunto Axial ND-3.1: Transformador + Para-raios MT + Aterramento
+      const hasTrafo = Boolean(pt.transformerKva || pt.transformerCode || pt.transformerNumber);
+      const hasArresterMt = hasTrafo ? pt.hasSurgeArrester !== false : Boolean(pt.hasSurgeArrester);
+      const hasGrounding = Boolean(pt.grounding) || hasArresterMt || hasTrafo;
+      if (hasTrafo || hasArresterMt || hasGrounding) {
+        drawAxialTrafoGroundingMtPdf(
+          doc,
+          c.x,
+          c.y,
+          hasTrafo,
+          hasArresterMt,
+          hasGrounding,
+          pt.status === 'IMPLANTAR',
+          formatCemigTransformerLabel(pt) ?? '',
+          rotDeg - 90,
+          ptRgb,
+          boxFill,
+        );
+      }
+
+      // 2.6. Chave Fusível / Câmara e Chave Faca
+      const switchTag = formatRemoSwitchTag(pt);
+      const hasFuseSwitch =
+        pt.switchType === 'CHAVE_FUSIVEL' ||
+        pt.switchType === 'CHAVE_CAMARA_EXTINCAO' ||
+        Boolean(pt.specialEquipment?.includes('CHAVE_FUSIVEL'));
+      const hasKnifeSwitch = pt.switchType === 'CHAVE_FACA';
+      if (hasFuseSwitch) {
+        const swKind: SwitchType =
+          pt.switchType === 'CHAVE_CAMARA_EXTINCAO' ? 'CHAVE_CAMARA_EXTINCAO' : 'CHAVE_FUSIVEL';
+        const fuseDeg = resolveEquipmentSideAngleDeg(
+          pt.ladoChaveFusivel,
+          rotDeg,
+          primarySpanDeg,
+        );
+        drawSwitchSymbolPdf(
+          doc,
+          c.x,
+          c.y,
+          swKind,
+          fuseDeg,
+          switchTag || 'CH-FUS',
+          ptRgb,
+          boxFill,
+        );
+      }
+      if (hasKnifeSwitch) {
+        const knifeDeg = resolveEquipmentSideAngleDeg(
+          pt.ladoChaveFaca,
+          rotDeg,
+          primarySpanDeg,
+        );
+        drawSwitchSymbolPdf(
+          doc,
+          c.x,
+          c.y,
+          'CHAVE_FACA',
+          knifeDeg,
+          switchTag || 'CH-FACA',
+          ptRgb,
+          boxFill,
+        );
+      }
+
+      // 2.7. Para-raios BT (PR-BT) na geometria do aterramento
+      if (pt.hasSurgeArresterBt) {
+        drawPrBtSymbolPdf(doc, c.x, c.y, resolvePrBtAngleDeg(pt), ptRgb);
+      }
+
+      // 2.8. Equipamentos especiais (Religador RA / Medição BIT)
+      if (pt.specialEquipment?.includes('RELIGADOR')) {
+        doc.setFillColor(...boxFill);
+        doc.setDrawColor(...ptRgb);
+        doc.setLineWidth(0.32);
+        doc.roundedRect(c.x + 2.2, c.y - 2.6, 3.4, 3.0, 0.4, 0.4, 'FD');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(4.6);
+        doc.setTextColor(...ptRgb);
+        doc.text('RA', c.x + 3.9, c.y - 0.6, { align: 'center' });
+      }
+      if (pt.specialEquipment?.includes('MEDICAO_BIT')) {
+        doc.setFillColor(...boxFill);
+        doc.setDrawColor(...ptRgb);
+        doc.setLineWidth(0.3);
+        doc.circle(c.x - 3.2, c.y - 2.4, 1.5, 'FD');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(4.2);
+        doc.setTextColor(...ptRgb);
+        doc.text('BIT', c.x - 3.2, c.y - 1.9, { align: 'center' });
+      }
+
+      // 2.9. Bloco do poste (100% idêntico ao CroquiCanvas + manualOffsetUtmX/Y)
+      let lblX: number;
+      let lblY: number;
+      if (manualBox) {
+        lblX = manualBox.x;
+        lblY = manualBox.y;
+      } else {
+        const sideSign = idx % 2 === 0 ? 1 : -1;
+        const preferredPerpRad = ((primarySpanDeg + sideSign * 90) * Math.PI) / 180;
+        const placed = placeSmartBox(c.x, c.y, boxW, boxH, preferredPerpRad);
+        lblX = placed.x;
+        lblY = placed.y;
+      }
+
+      doc.setDrawColor(...ptRgb);
+      doc.setLineWidth(0.24);
+      if (typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([0.85, 0.7], 0);
+      }
+      doc.line(c.x, c.y, lblX + 2.4, lblY + 2.0);
+      if (typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([], 0);
+      }
+
+      drawRoundedBoxFillStrokePdf(
+        doc,
+        lblX,
+        lblY,
+        boxW,
+        boxH,
+        0.65,
+        boxFill,
+        boxFillOpacity,
+        ptRgb,
+        0.28,
+      );
+
+      const greenRgb = hexToRgb(CAD_COLORS.GREEN);
+      const orangeRgb = hexToRgb(CAD_COLORS.ORANGE);
+      blockLines.forEach((ln, li) => {
+        const fs =
+          ln.role === 'TITLE'
+            ? titleFontPt
+            : ln.role === 'SUBTITLE'
+              ? subFontPt
+              : extraFontPt;
+        doc.setFont('helvetica', ln.role === 'NOTE' ? 'normal' : 'bold');
+        doc.setFontSize(fs);
+        if (ln.role === 'TITLE' || ln.role === 'IMPLANTAR_STRUCT') {
+          doc.setTextColor(...ptRgb);
+        } else if (ln.role === 'SUBTITLE') {
+          doc.setTextColor(...poleSubTxt);
+        } else if (ln.role === 'DISPLACE') {
+          doc.setTextColor(...orangeRgb);
+        } else if (ln.role === 'REMOVAL') {
+          doc.setTextColor(...greenRgb);
+        } else {
+          doc.setTextColor(...poleNoteTxt);
+        }
+        doc.text(ln.text, lblX + padX, lblY + padY + 1.85 + li * lineStep);
+      });
+
+      // 2.10. Rótulo da Luminária IP (`IP NOVA:` em destaque vermelho + `IP EX:` limpo em azul discreto)
+      const lumInfo = formatCroquiLuminaireTag(pt);
+      if (lumInfo) {
+        const isNewIp = lumInfo.status === 'IMPLANTAR';
+        const lumRgb: [number, number, number] = isNewIp
+          ? [239, 68, 68]
+          : lumInfo.status === 'EXISTENTE'
+            ? isSatMode
+              ? [96, 165, 250]
+              : [37, 99, 235]
+            : hexToRgb(resolveCadStatusColor(lumInfo.status));
+        const ipFontPt = Number(Math.max(4.6, Math.min(6.4, (isNewIp ? 5.3 : 4.9) * labelScale)).toFixed(1));
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(ipFontPt);
+        const ipW = Math.max(12, doc.getTextWidth(lumInfo.text) + 3.0);
+        const ipH = 3.4;
+        const ipOff = resolveLabelWorldOffset(labelOffsets[`ip:${pt.id}`]);
+        let ipX: number;
+        let ipY: number;
+        if (ipOff.isManuallyPositioned || ipOff.hasCustomOffset) {
+          const mPos = toMm(pt.easting + ipOff.worldOffsetX, pt.northing + ipOff.worldOffsetY);
+          ipX = Math.max(drawX + 1, Math.min(drawX + drawW - ipW - 1, mPos.x));
+          ipY = Math.max(drawY + 1, Math.min(drawY + drawH - ipH - 1, mPos.y));
+          occupiedBoxes.push({ x1: ipX, y1: ipY, x2: ipX + ipW, y2: ipY + ipH });
+        } else {
+          const cornerCandidates: Array<[number, number]> = [
+            [c.x - ipW - 1.6, c.y - ipH - 1.6],
+            [c.x - ipW - 1.6, c.y + 1.8],
+            [c.x + 1.8, c.y - ipH - 1.6],
+            [c.x + 1.8, c.y + 1.8],
+          ];
+          let chosen: [number, number] | null = null;
+          for (const [cxCand, cyCand] of cornerCandidates) {
+            if (
+              cxCand >= drawX + 1 &&
+              cyCand >= drawY + 1 &&
+              cxCand + ipW <= drawX + drawW - 1 &&
+              cyCand + ipH <= drawY + drawH - 1
+            ) {
+              const candBox: OccupiedBox = {
+                x1: cxCand,
+                y1: cyCand,
+                x2: cxCand + ipW,
+                y2: cyCand + ipH,
+              };
+              if (!occupiedBoxes.some((o) => boxesOverlap(candBox, o, 0.5))) {
+                chosen = [cxCand, cyCand];
+                break;
+              }
+            }
+          }
+          if (!chosen) {
+            chosen = [
+              Math.max(drawX + 1, Math.min(drawX + drawW - ipW - 1, c.x - ipW - 1.6)),
+              Math.max(drawY + 1, Math.min(drawY + drawH - ipH - 1, c.y - ipH - 1.6)),
+            ];
+          }
+          ipX = chosen[0];
+          ipY = chosen[1];
+          occupiedBoxes.push({ x1: ipX, y1: ipY, x2: ipX + ipW, y2: ipY + ipH });
+        }
+
+        if (isNewIp) {
+          doc.setDrawColor(...lumRgb);
+          doc.setLineWidth(0.22);
+          if (typeof doc.setLineDashPattern === 'function') {
+            doc.setLineDashPattern([0.85, 0.7], 0);
+          }
+          doc.line(c.x, c.y, ipX + ipW / 2, ipY + ipH / 2);
+          if (typeof doc.setLineDashPattern === 'function') {
+            doc.setLineDashPattern([], 0);
+          }
+
+          drawRoundedBoxFillStrokePdf(
+            doc,
+            ipX,
+            ipY,
+            ipW,
+            ipH,
+            0.65,
+            boxFill,
+            isSatMode ? 0.90 : 1.0,
+            lumRgb,
+            0.26,
+          );
+          doc.setTextColor(...lumRgb);
+          doc.text(lumInfo.text, ipX + ipW / 2, ipY + 2.4, { align: 'center' });
+        } else {
+          // Luminária existente/demais: texto discreto sem caixa pesada com halo de contraste
+          doc.setTextColor(...boxFill);
+          for (const [hx, hy] of [
+            [-0.2, 0],
+            [0.2, 0],
+            [0, -0.2],
+            [0, 0.2],
+          ] as const) {
+            doc.text(lumInfo.text, ipX + ipW / 2 + hx, ipY + 2.4 + hy, { align: 'center' });
+          }
+          doc.setTextColor(...lumRgb);
+          doc.text(lumInfo.text, ipX + ipW / 2, ipY + 2.4, { align: 'center' });
+        }
+      }
+    }
+
+    // Blocos manuais carimbados da biblioteca CEMIG (cemigBlocks)
+    for (const blk of bundle.cemigBlocks ?? []) {
+      const c = toMm(blk.easting, blk.northing);
+      if (!inDraw(c.x, c.y, 0)) continue;
+      const bRgb: [number, number, number] =
+        blk.status === 'IMPLANTAR'
+          ? [239, 68, 68]
+          : blk.status === 'RETIRAR'
+            ? [34, 197, 94]
+            : blk.status === 'DESLOCAR'
+              ? [245, 158, 11]
+              : [37, 99, 235];
+      doc.setDrawColor(...bRgb);
+      doc.setFillColor(...boxFill);
+      doc.setLineWidth(0.32);
+      doc.circle(c.x, c.y, 1.5, 'FD');
+      const bLbl = blk.label || blk.kind.replace(/_/g, ' ');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(4.8);
+      doc.setTextColor(...bRgb);
+      doc.text(bLbl, c.x + 2.0, c.y - 1.0);
+    }
+
+    // ========================================================================
+    // ITEM 4: PODAS (PD-001, PD-002...) — SÍMBOLO ÁRVORE VERDE + CAIXA ID/ESPÉCIE/DISTÂNCIA
+    // ========================================================================
+    for (const pd of bundle.prunings ?? []) {
+      const c = toMm(pd.easting, pd.northing);
+      if (!inDraw(c.x, c.y, 0)) continue;
+
+      drawTreeSymbolPdf(doc, c.x, c.y);
+
+      const shortSpecies = pd.species.split('(')[0].trim().slice(0, 16);
+      const actionLabel =
+        pd.pruningType === 'SUPRESSAO'
+          ? 'PODAR (Supressao)'
+          : pd.pruningType === 'PESADA'
+            ? 'PODAR (Pesada)'
+            : 'PODAR';
+      const pdLine1 = `${pd.code} | ${shortSpecies}`;
+      const pdLine2 = `${actionLabel} - MT ${pd.distanceMtM}m`;
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(5.6);
+      const w1 = doc.getTextWidth(pdLine1);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(5.1);
+      const w2 = doc.getTextWidth(pdLine2);
+      const pdW = Math.max(22, Math.min(44, Math.max(w1, w2) + 4.0));
+      const pdH = 6.8;
+
+      const pdOff = resolveLabelWorldOffset(labelOffsets[`pruning:${pd.id}`]);
+      const pdPos =
+        pdOff.isManuallyPositioned || pdOff.hasCustomOffset
+          ? {
+              x: Math.max(
+                drawX + 1,
+                Math.min(
+                  drawX + drawW - pdW - 1,
+                  toMm(pd.easting + pdOff.worldOffsetX, pd.northing + pdOff.worldOffsetY).x,
+                ),
+              ),
+              y: Math.max(
+                drawY + 1,
+                Math.min(
+                  drawY + drawH - pdH - 1,
+                  toMm(pd.easting + pdOff.worldOffsetX, pd.northing + pdOff.worldOffsetY).y,
+                ),
+              ),
+            }
+          : placeSmartBox(c.x, c.y, pdW, pdH);
+
+      if (pdOff.isManuallyPositioned || pdOff.hasCustomOffset) {
+        occupiedBoxes.push({ x1: pdPos.x, y1: pdPos.y, x2: pdPos.x + pdW, y2: pdPos.y + pdH });
+      }
+
+      const pdNearX = Math.max(pdPos.x, Math.min(pdPos.x + pdW, c.x));
+      const pdNearY = Math.max(pdPos.y, Math.min(pdPos.y + pdH, c.y));
+      doc.setDrawColor(22, 163, 74);
+      doc.setLineWidth(0.26);
+      doc.line(c.x, c.y, pdNearX, pdNearY);
+
+      doc.setFillColor(...boxFill);
+      doc.setDrawColor(22, 163, 74);
+      doc.setLineWidth(0.32);
+      doc.roundedRect(pdPos.x, pdPos.y, pdW, pdH, 0.6, 0.6, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(5.6);
+      doc.setTextColor(22, 163, 74);
+      doc.text(pdLine1, pdPos.x + 1.9, pdPos.y + 2.8);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(5.1);
+      doc.setTextColor(...txtMain);
+      doc.text(pdLine2, pdPos.x + 1.9, pdPos.y + 5.6);
+    }
+
+    // ========================================================================
+    // ITEM 5: AFASTAMENTOS PREDIAIS (AF-001, AF-002...) — RETÂNGULO TRACEJADO + ETIQUETA
+    // ========================================================================
+    for (const { record, footprint } of clearanceFootprints) {
+      const polyMm = footprint.buildingPoly.map((pt) => toMm(pt.easting, pt.northing));
+      if (polyMm.length < 3) continue;
+      const anyInside = polyMm.some((p) => inDraw(p.x, p.y, 8));
+      if (!anyInside) continue;
+
+      const afRgb: [number, number, number] = footprint.unsafe
+        ? [239, 68, 68]
+        : [245, 158, 11];
+
+      const hasAlpha = setPdfOpacity(doc, 0.16);
+      if (hasAlpha) {
+        doc.setFillColor(...afRgb);
+        const relDeltas: Array<[number, number]> = [];
+        for (let i = 1; i < polyMm.length; i++) {
+          relDeltas.push([polyMm[i].x - polyMm[i - 1].x, polyMm[i].y - polyMm[i - 1].y]);
+        }
+        doc.lines(relDeltas, polyMm[0].x, polyMm[0].y, [1, 1], 'F', true);
+        setPdfOpacity(doc, 1.0);
+      }
+
+      doc.setDrawColor(...afRgb);
+      doc.setLineWidth(0.42);
+      if (typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([2.0, 1.1], 0);
+      }
+      for (let i = 0; i < polyMm.length; i++) {
+        const a = polyMm[i];
+        const b = polyMm[(i + 1) % polyMm.length];
+        const seg = clipSegmentToRect(a.x, a.y, b.x, b.y, drawX, drawY, drawX + drawW, drawY + drawH);
+        if (seg) doc.line(seg[0], seg[1], seg[2], seg[3]);
+      }
+
+      if (footprint.avancoPoly && footprint.avancoPoly.length >= 3) {
+        const avMm = footprint.avancoPoly.map((pt) => toMm(pt.easting, pt.northing));
+        doc.setDrawColor(249, 115, 22);
+        doc.setLineWidth(0.32);
+        for (let i = 0; i < avMm.length; i++) {
+          const a = avMm[i];
+          const b = avMm[(i + 1) % avMm.length];
+          const seg = clipSegmentToRect(a.x, a.y, b.x, b.y, drawX, drawY, drawX + drawW, drawY + drawH);
+          if (seg) doc.line(seg[0], seg[1], seg[2], seg[3]);
+        }
+      }
+      if (typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([], 0);
+      }
+
+      const anchorMm = toMm(footprint.labelAnchor.easting, footprint.labelAnchor.northing);
+      const afTxt =
+        footprint.summaryText.length > 52
+          ? `${footprint.summaryText.slice(0, 51)}…`
+          : footprint.summaryText;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(5.4);
+      const afW = Math.max(24, Math.min(58, doc.getTextWidth(afTxt) + 4.2));
+      const afH = 4.2;
+
+      const clOff = resolveLabelWorldOffset(labelOffsets[`clearance:${record.id}`]);
+      let afX: number;
+      let afY: number;
+      if (clOff.isManuallyPositioned || clOff.hasCustomOffset) {
+        const mPos = toMm(
+          footprint.labelAnchor.easting + clOff.worldOffsetX,
+          footprint.labelAnchor.northing + clOff.worldOffsetY,
+        );
+        afX = Math.max(drawX + 1, Math.min(drawX + drawW - afW - 1, mPos.x - afW / 2));
+        afY = Math.max(drawY + 1, Math.min(drawY + drawH - afH - 1, mPos.y - afH / 2));
+        occupiedBoxes.push({ x1: afX, y1: afY, x2: afX + afW, y2: afY + afH });
+      } else {
+        const placed = placeSmartBox(anchorMm.x, anchorMm.y, afW, afH);
+        afX = placed.x;
+        afY = placed.y;
+      }
+
+      const afNearX = Math.max(afX, Math.min(afX + afW, anchorMm.x));
+      const afNearY = Math.max(afY, Math.min(afY + afH, anchorMm.y));
+      doc.setDrawColor(...afRgb);
+      doc.setLineWidth(0.25);
+      doc.line(anchorMm.x, anchorMm.y, afNearX, afNearY);
+
+      doc.setFillColor(...boxFill);
+      doc.setDrawColor(...afRgb);
+      doc.setLineWidth(0.32);
+      doc.roundedRect(afX, afY, afW, afH, 0.6, 0.6, 'FD');
+      doc.setTextColor(...afRgb);
+      doc.text(afTxt, afX + afW / 2, afY + 2.85, { align: 'center' });
+    }
+
+    // Textos livres na janela da folha (respeitando manualOffsetUtmX/Y)
+    for (const ann of bundle.annotations ?? []) {
+      if (!ann.text) continue;
+      const e =
+        ann.utmE ??
+        (Math.abs(ann.lat) > 90
+          ? ann.lat
+          : latLngToUtm(ann.lat, ann.lng, bundle.project.utmZone).easting);
+      const n =
+        ann.utmN ??
+        (Math.abs(ann.lng) > 180
+          ? ann.lng
+          : latLngToUtm(ann.lat, ann.lng, bundle.project.utmZone).northing);
+      const annOff = resolveLabelWorldOffset(labelOffsets[`ann:${ann.id}`]);
+      const c =
+        annOff.isManuallyPositioned || annOff.hasCustomOffset
+          ? toMm(e + annOff.worldOffsetX, n + annOff.worldOffsetY)
+          : toMm(e, n);
+      if (!inDraw(c.x, c.y, 0)) continue;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.2);
+      const annW = Math.max(12, doc.getTextWidth(ann.text) + 3.8);
+      const annH = 4.0;
+      const ax = Math.max(drawX + 1, Math.min(drawX + drawW - annW - 1, c.x - 1));
+      const ay = Math.max(drawY + 1, Math.min(drawY + drawH - annH - 1, c.y - annH + 1));
+      doc.setFillColor(...boxFill);
+      doc.setDrawColor(245, 158, 11);
+      doc.setLineWidth(0.28);
+      doc.roundedRect(ax, ay, annW, annH, 0.6, 0.6, 'FD');
+      doc.setTextColor(...txtMain);
+      doc.text(ann.text, ax + 1.8, ay + 2.8);
+    }
+
+    // Linhas de Corte Técnico (Match Lines perpendiculares ao vão + etiqueta deslocada fora dos postes)
+    if (sheet.prevSheet) {
+      drawMatchLineOnSheet(
+        doc,
+        sheet.prevSheet,
+        'IN',
+        toMm,
+        mmPerME,
+        drawX,
+        drawY,
+        drawW,
+        drawH,
+        occupiedBoxes,
+        poleCentersMm,
+      );
+    }
+    if (sheet.nextSheet) {
+      drawMatchLineOnSheet(
+        doc,
+        sheet.nextSheet,
+        'OUT',
+        toMm,
+        mmPerME,
+        drawX,
+        drawY,
+        drawW,
+        drawH,
+        occupiedBoxes,
+        poleCentersMm,
+      );
+    }
+    for (const br of sheet.branchLinks ?? []) {
+      drawMatchLineOnSheet(
+        doc,
+        br,
+        'OUT',
+        toMm,
+        mmPerME,
+        drawX,
+        drawY,
+        drawW,
+        drawH,
+        occupiedBoxes,
+        poleCentersMm,
+      );
+    }
+
+    // Mini Planta de Articulação (Key Plan) no canto superior esquerdo interno
+    if (plan.sheets.length > 1) {
+      const kx = drawX + 3;
+      const ky = drawY + 3;
+      const kw = 46;
+      const kh = 26;
+      doc.setFillColor(255, 255, 255);
+      doc.setDrawColor(15, 23, 42);
+      doc.setLineWidth(0.35);
+      doc.rect(kx, ky, kw, kh, 'FD');
+      doc.setFillColor(15, 23, 42);
+      doc.rect(kx, ky, kw, 4.0, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(5.0);
+      doc.setTextColor(245, 158, 11);
+      doc.text('PLANTA DE ARTICULAÇÃO (KEY PLAN)', kx + kw / 2, ky + 2.8, {
+        align: 'center',
+      });
+
+      const pb = plan.projectBounds;
+      const kSpanE = Math.max(20, pb.maxE - pb.minE + 60);
+      const kSpanN = Math.max(20, pb.maxN - pb.minN + 60);
+      const kScale = Math.min((kw - 4) / kSpanE, (kh - 6.5) / kSpanN);
+      const kOffX = kx + (kw - kSpanE * kScale) / 2;
+      const kOffY = ky + 4.8 + (kh - 5.6 - kSpanN * kScale) / 2;
+      const toKey = (e: number, n: number) => ({
+        x: kOffX + (e - (pb.minE - 30)) * kScale,
+        y: kOffY + (pb.maxN + 30 - n) * kScale,
+      });
+
+      doc.setDrawColor(37, 99, 235);
+      doc.setLineWidth(0.32);
+      for (const sp of bundle.spans) {
+        const a = ptMap.get(sp.fromPointId);
+        const b = ptMap.get(sp.toPointId);
+        if (!a || !b) continue;
+        const ka = toKey(a.easting, a.northing);
+        const kb = toKey(b.easting, b.northing);
+        doc.line(ka.x, ka.y, kb.x, kb.y);
+      }
+
+      for (const s of plan.sheets) {
+        const tl = toKey(s.minE, s.maxN);
+        const br = toKey(s.maxE, s.minN);
+        const isCur = s.index === sheet.index;
+        const rw = Math.max(2.2, br.x - tl.x);
+        const rh = Math.max(1.8, br.y - tl.y);
+        if (isCur) {
+          doc.setFillColor(254, 243, 199);
+          doc.setDrawColor(245, 158, 11);
+          doc.setLineWidth(0.6);
+          doc.rect(tl.x, tl.y, rw, rh, 'FD');
+        } else {
+          doc.setDrawColor(100, 116, 139);
+          doc.setLineWidth(0.22);
+          doc.rect(tl.x, tl.y, rw, rh, 'S');
+        }
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(4.2);
+        doc.setTextColor(isCur ? 180 : 71, isCur ? 83 : 85, isCur ? 9 : 105);
+        doc.text(
+          String(s.index).padStart(2, '0'),
+          tl.x + rw / 2,
+          tl.y + rh / 2 + 1.1,
+          { align: 'center' },
+        );
+      }
+    }
+
+    // Norte Geográfico (N) no canto superior direito interno
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.3);
+    doc.circle(northX, northY, 4.0, 'FD');
+    doc.setFillColor(239, 68, 68);
+    doc.triangle(northX, northY - 3.1, northX - 1.2, northY + 1.2, northX + 1.2, northY + 1.2, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.2);
+    doc.setTextColor(15, 23, 42);
+    doc.text('N', northX, northY - 4.4, { align: 'center' });
+
+    // Moldura técnica externa exata da janela útil
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.5);
+    doc.rect(drawX, drawY, drawW, drawH, 'S');
+
+    // Carimbo Inferior Limpo
+    if (includeStamp) {
+      const stampTop = drawY + drawH + 4;
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(15, 23, 42);
+      doc.setLineWidth(0.35);
+      doc.rect(drawX, stampTop, drawW, stampHeight, 'FD');
+      doc.setFillColor(15, 23, 42);
+      doc.rect(drawX, stampTop, drawW, 4.8, 'F');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.5);
+      doc.setTextColor(245, 158, 11);
+      doc.text(
+        `${HAVOC_CEMIG_HEADER_TITLE} (${isSatMode ? 'SATÉLITE FULL-BLEED' : 'CROQUI CAD LIMPO'} • ${sheet.format} ${isLandscape ? 'PAISAGEM' : 'RETRATO'} • 300 DPI)`,
+        drawX + 2.5,
+        stampTop + 3.3,
+      );
+
+      doc.setTextColor(15, 23, 42);
+      doc.setFontSize(7.0);
+      doc.text(
+        `SERVIÇO / OBRA: ${bundle.project.name}  |  OS: ${bundle.project.serviceOrder || '-'}  |  MUNICÍPIO: ${bundle.project.municipality}`,
+        drawX + 2.5,
+        stampTop + 8.2,
+      );
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.6);
+      doc.text(
+        `DATUM: ${bundle.project.datum} UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}  |  ESCALA: ${plan.scaleLabel} (Escala Real)  |  POSTES TRECHO: ${sheetPointsCount} / TOTAL: ${bundle.points.length}  |  EXTENSÃO TOTAL: ${totalSpanM.toFixed(1)}m`,
+        drawX + 2.5,
+        stampTop + 12.8,
+      );
+
+      doc.text(
+        `RESP. TÉCNICO: ${respName}  |  CREA/CFT: ${respCrea}  |  ART/TRT: ${respArt}  |  DATA: ${todayStr}  |  FOLHA: ${sheet.sheetCode}`,
+        drawX + 2.5,
+        stampTop + 17.4,
+      );
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.3);
+      doc.setTextColor(71, 85, 105);
+      doc.text(HAVOC_AUTHORSHIP_FOOTER, drawX + 2.5, stampTop + 22.8);
+    }
+  });
+
+  return doc.output('blob');
+}
+
+export async function generateCroquiMultipagePdf(
+  bundle: ExportBundle,
+  options: CroquiMultipagePdfOptions,
+): Promise<CroquiMultipagePdfResult> {
+  const plan = planDynamicA4CorridorSheets({
+    project: bundle.project,
+    points: bundle.points,
+    spans: bundle.spans,
+    prunings: bundle.prunings,
+    clearances: bundle.clearances,
+    preferredScaleDenom: options.scaleDenom,
+    sheetFormat: options.sheetFormat,
+    orientation: options.orientation,
+    marginMm: options.marginMm,
+    includeCemigStamp: options.includeCemigStamp,
+  });
+
+  const provider: SatelliteProvider = options.satelliteProvider ?? 'GOOGLE_HYBRID';
+  const marginMm = Math.max(6, options.marginMm ?? 10);
+  const stampHeight = options.includeCemigStamp === false ? 0 : 25;
+  const satelliteBackdrops: Array<string | null> = [];
+
+  for (let i = 0; i < plan.sheets.length; i++) {
+    const sheet = plan.sheets[i];
+    const { pageW, pageH } = getSheetPageSizeMm(sheet);
+    const drawW = Math.max(40, pageW - marginMm * 2);
+    const drawH = Math.max(40, pageH - marginMm * 2 - stampHeight);
+    options.onProgress?.(i + 1, plan.sheets.length, sheet.sheetCode);
+    if (options.mode === 'SATELLITE') {
+      const dataUrl = await renderSheetSatelliteBackdropDataUrl(
+        sheet,
+        drawW,
+        drawH,
+        bundle.project.utmZone || 23,
+        bundle.project.utmHemisphere || 'S',
+        provider,
+      );
+      satelliteBackdrops.push(dataUrl);
+    } else {
+      satelliteBackdrops.push(null);
+    }
+  }
+
+  const blob = renderCroquiPdfPages(bundle, plan, options, satelliteBackdrops);
+  return { blob, plan };
+}
+
+export function generateCroquiMultipagePdfSync(
+  bundle: ExportBundle,
+  options: CroquiMultipagePdfOptions,
+): CroquiMultipagePdfResult {
+  const plan = planDynamicA4CorridorSheets({
+    project: bundle.project,
+    points: bundle.points,
+    spans: bundle.spans,
+    prunings: bundle.prunings,
+    clearances: bundle.clearances,
+    preferredScaleDenom: options.scaleDenom,
+    sheetFormat: options.sheetFormat,
+    orientation: options.orientation,
+    marginMm: options.marginMm,
+    includeCemigStamp: options.includeCemigStamp,
+  });
+  const blob = renderCroquiPdfPages(
+    bundle,
+    plan,
+    options,
+    plan.sheets.map(() => null),
+  );
+  return { blob, plan };
+}

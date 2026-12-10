@@ -13,7 +13,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { db } from './db/database';
-import { ensureDemoProject } from './db/seedDemo';
+// Sem seed automático de serviço de teste em produção (Empty State limpo)
 import {
   createNewProject,
   deleteProjectCascade,
@@ -177,6 +177,9 @@ export function App() {
   const [bootError, setBootError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<MainTab>('MAP');
   const [fieldSubTab, setFieldSubTab] = useState<FieldSubTab>('WEATHER');
+  const [selectedDropPointId, setSelectedDropPointId] = useState<string | null>(
+    null,
+  );
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
@@ -387,45 +390,33 @@ export function App() {
     [resetActiveServiceState],
   );
 
-  const activateEmergencyBlankProject = useCallback(async () => {
-    const fallbackNow = new Date().toISOString();
-    const blankProj: Project = {
-      id: `svc-${Date.now().toString(36)}`,
-      name: 'Novo Serviço Offline',
-      serviceStatus: 'em_andamento',
-      serviceModality: 'DISTRIBUICAO_CEMIG',
-      municipality: 'Minas Gerais',
-      concessionaire: 'CEMIG-D',
-      utmZone: 23,
-      utmHemisphere: 'S',
-      datum: 'SIRGAS 2000',
-      centerLat: -19.9227,
-      centerLng: -43.9451,
-      createdAt: fallbackNow,
-      updatedAt: fallbackNow,
-    };
-    setProjects((prev) => (prev.length > 0 ? prev : [blankProj]));
-    setSettings((prev) =>
-      prev.activeProjectId ? prev : { ...prev, activeProjectId: blankProj.id },
-    );
-    setDem((prev) =>
-      prev ?? createSyntheticMgDem(blankProj.centerLat, blankProj.centerLng),
-    );
-    void db.projects.put(blankProj).catch(() => {});
-    setReady(true);
-  }, []);
-
-  // Boot offline-first DB and DEM com timeout de 2000ms para zero travamento na abertura
+  // Boot offline-first DB sem criação automática de serviço de teste (Empty State limpo)
   useEffect(() => {
     let cancelled = false;
     const bootRoutine = async () => {
-      const initialSettings = await ensureDemoProject();
+      const existingSettings = await db.settings.get('default');
       const envKey = getEnvGeminiApiKey();
-      let hydratedSettings = initialSettings;
-      if (!initialSettings.geminiApiKey?.trim() && envKey) {
-        hydratedSettings = { ...initialSettings, geminiApiKey: envKey };
-        await db.settings.put(hydratedSettings);
-      }
+      const hydratedSettings: AppSettings = existingSettings
+        ? {
+            ...existingSettings,
+            geminiApiKey: existingSettings.geminiApiKey?.trim()
+              ? existingSettings.geminiApiKey
+              : envKey,
+            satelliteProvider: existingSettings.satelliteProvider ?? 'GOOGLE_HYBRID',
+          }
+        : {
+            id: 'default',
+            activeProjectId: '',
+            geminiApiKey: envKey,
+            sunlightMode: false,
+            contourIntervalM: 5,
+            showContours: false,
+            showHypsometry: false,
+            baseLayer: 'SATELLITE',
+            satelliteProvider: 'GOOGLE_HYBRID',
+            voiceTtsEnabled: true,
+          };
+      await db.settings.put(hydratedSettings);
       await migrateOrphanRecordsToDefaultService();
       const allProjects = await db.projects.toArray();
       if (cancelled) return;
@@ -440,7 +431,7 @@ export function App() {
         setDem(localDem);
         await loadProjectData(proj.id);
       } else {
-        await activateEmergencyBlankProject();
+        setDem(createSyntheticMgDem(-19.9227, -43.9451));
       }
     };
 
@@ -455,14 +446,10 @@ export function App() {
           timeoutGuard,
         ]);
         if (outcome === 'TIMEOUT' && !cancelled) {
-          console.warn('[Havoc] Boot excedeu 2000ms — liberando serviço em branco imediato.');
-          await activateEmergencyBlankProject();
+          console.warn('[Havoc] Boot excedeu 2000ms — liberando tela inicial.');
         }
       } catch (err) {
         console.error('[Havoc] Erro no boot:', err);
-        if (!cancelled) {
-          await activateEmergencyBlankProject();
-        }
       } finally {
         if (!cancelled) {
           setReady(true);
@@ -473,7 +460,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [loadProjectData, activateEmergencyBlankProject]);
+  }, [loadProjectData]);
 
   // Global modal focusin guard: smooth-scroll active input into center above virtual keyboard
   useEffect(() => {
@@ -2670,7 +2657,7 @@ export function App() {
     );
   }
 
-  if (!ready || !activeProject) {
+  if (!ready) {
     return (
       <div className="h-[100dvh] w-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-6 text-center select-none">
         <div className="w-16 h-16 rounded-2xl bg-amber-500 text-slate-950 font-black text-3xl flex items-center justify-center shadow-2xl mb-4">
@@ -2687,7 +2674,7 @@ export function App() {
         </div>
         <button
           type="button"
-          onClick={() => void activateEmergencyBlankProject()}
+          onClick={() => setReady(true)}
           className="mt-4 px-5 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-black text-xs shadow-lg hover:bg-amber-400 transition cursor-pointer"
         >
           Entrar Agora
@@ -2695,6 +2682,55 @@ export function App() {
         <div className="mt-10 text-xs font-bold text-slate-300 border-t border-slate-800 pt-3">
           Desenvolvido por <span className="text-amber-400">Brayan Silva e Neudson Miranda</span>
         </div>
+      </div>
+    );
+  }
+
+  if (!activeProject || projects.length === 0) {
+    return (
+      <div className="h-[100dvh] w-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-6 text-center select-none">
+        <div className="w-20 h-20 rounded-2xl bg-amber-500 text-slate-950 font-black text-4xl flex items-center justify-center shadow-2xl mb-5">
+          H
+        </div>
+        <h1 className="text-2xl font-black tracking-[0.2em] text-amber-400">
+          HAVOC
+        </h1>
+        <p className="text-xs text-slate-300 mt-1.5 max-w-md">
+          Engenharia & Topografia de Redes • Padrão Técnico CEMIG (ND-2.1 / ND-2.2 / ND-2.7 / ND-2.9 / ND-3.1 / ND-3.2 / ND-5.1 / ND-5.2) • SIRGAS 2000 UTM 23S
+        </p>
+        <p className="text-xs text-slate-400 mt-4 max-w-sm">
+          Nenhum serviço ou levantamento cadastrado neste dispositivo. Inicie uma nova obra para começar a levantar postes, vãos, podas e afastamentos.
+        </p>
+        <div className="mt-6 flex flex-col sm:flex-row items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setServicesModalOpen(true)}
+            className="px-6 py-3.5 rounded-xl bg-amber-500 text-slate-950 font-black text-sm shadow-xl hover:bg-amber-400 transition cursor-pointer"
+          >
+            + Criar Novo Serviço / Levantamento
+          </button>
+        </div>
+        <div className="mt-10 text-xs font-bold text-slate-400 border-t border-slate-800 pt-3">
+          Havoc — Engenharia & Topografia de Redes | Desenvolvido por{' '}
+          <span className="text-amber-400">Brayan Silva e Neudson Miranda</span>
+        </div>
+
+        <ServicesManagerModal
+          isOpen={servicesModalOpen}
+          activeProjectId={settings.activeProjectId}
+          defaultSurveyor={settings.defaultSurveyorProfile}
+          sunlightMode={settings.sunlightMode}
+          isClientControlledByHost={syncRole === 'CLIENT'}
+          onClose={() => setServicesModalOpen(false)}
+          onSelectProject={handleSelectProject}
+          onCreateService={handleCreateServiceFromModal}
+          onUpdateServiceHeader={handleUpdateServiceHeader}
+          onDuplicateService={handleDuplicateService}
+          onDeleteService={handleDeleteService}
+          onCompleteService={handleCompleteService}
+          onExportHavocPackage={handleExportHavocPackage}
+          onImportHavocPackage={handleImportHavocPackage}
+        />
       </div>
     );
   }
@@ -3146,6 +3182,8 @@ export function App() {
           <FieldModulesPanel
             key={fieldSubTab}
             initialSubTab={fieldSubTab}
+            initialDropPointId={selectedDropPointId}
+            onClearInitialDropPointId={() => setSelectedDropPointId(null)}
             project={activeProject}
             points={points}
             spans={spans}
@@ -3205,9 +3243,27 @@ export function App() {
               setServiceDrops((prev) => [...prev, sd]);
               showToast('Ramal cadastrado!');
             }}
+            onUpdateServiceDrop={async (sd) => {
+              await db.serviceDrops.put(sd);
+              setServiceDrops((prev) =>
+                prev.map((d) => (d.id === sd.id ? sd : d)),
+              );
+              showToast('Ramal atualizado!');
+            }}
             onDeleteServiceDrop={async (id) => {
               await db.serviceDrops.delete(id);
               setServiceDrops((prev) => prev.filter((d) => d.id !== id));
+            }}
+            onUpdatePoint={async (updated) => {
+              const next: SurveyPoint = {
+                ...updated,
+                updatedAt: new Date().toISOString(),
+              };
+              await db.points.put(next);
+              setPoints((prev) =>
+                prev.map((p) => (p.id === next.id ? next : p)),
+              );
+              emitLocalDelta('POINT_UPSERT', next, next.projectId);
             }}
             onSaveClearance={async (cl) => {
               await db.clearances.put(cl);
@@ -3582,6 +3638,18 @@ export function App() {
           onClose={() => {
             setCaptureModalOpen(false);
             setVoiceDraft(null);
+          }}
+          linkedServiceDrops={
+            editingPoint
+              ? serviceDrops.filter((sd) => sd.pointId === editingPoint.id)
+              : []
+          }
+          onManageRamais={(pointId) => {
+            setCaptureModalOpen(false);
+            setVoiceDraft(null);
+            setSelectedDropPointId(pointId);
+            setFieldSubTab('DROPS');
+            setActiveTab('FIELD');
           }}
           onSavePoint={handleSavePoint}
         />
