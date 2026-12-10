@@ -4,12 +4,18 @@ import type {
   EquipmentSide,
   FenceType,
   GuyWireType,
+  IpSupportType,
   PoleStatus,
   PoleType,
   SurveyPoint,
   SwitchType,
   TransformerCategory,
 } from '../types/models';
+import {
+  CALIBRATED_ATTACHMENT_CLEARANCE_PX,
+  CALIBRATED_POLE_OUTER_RADIUS_PX,
+  computeIpPetalAngles,
+} from '../lib/cemigCadGeometry';
 
 export function resolveEquipmentSideAngleDeg(
   side: EquipmentSide | undefined,
@@ -168,13 +174,59 @@ interface CroquiSymbolProps {
   scale?: number;
   rotationDeg?: number;
   status?: PoleStatus;
+  poleType?: PoleType;
+  isConcreted?: boolean;
+  ipSupportType?: IpSupportType;
 }
+
+/** Pétalas / Projetores de Iluminação Pública ancorados fora da borda externa do poste */
+export const IpSupportPetalsSymbol: React.FC<{
+  supportType?: IpSupportType;
+  color: string;
+  status?: PoleStatus;
+  isConcreted?: boolean;
+  rotationDeg?: number;
+}> = ({ supportType, color, status, isConcreted = false, rotationDeg = 0 }) => {
+  const angles = computeIpPetalAngles(supportType);
+  if (angles.length === 0) return null;
+  const rInner = isConcreted
+    ? CALIBRATED_POLE_OUTER_RADIUS_PX + 5.0
+    : CALIBRATED_POLE_OUTER_RADIUS_PX + CALIBRATED_ATTACHMENT_CLEARANCE_PX;
+  const rOuter = rInner + 6.8;
+  const isRetirar = status === 'RETIRAR';
+
+  return (
+    <g transform={rotationDeg !== 0 ? `rotate(${rotationDeg})` : undefined}>
+      {angles.map((ang) => (
+        <g key={`ip-petal-${ang}`} transform={`rotate(${ang})`}>
+          <line x1={rInner - 2.2} y1={0} x2={rInner} y2={0} stroke={color} strokeWidth={1.3} />
+          <polygon
+            points={`${rInner},-2.4 ${rOuter},-4.4 ${rOuter},4.4 ${rInner},2.4`}
+            fill={status === 'IMPLANTAR' ? `${color}33` : 'none'}
+            stroke={color}
+            strokeWidth={1.4}
+            strokeLinejoin="round"
+          />
+          {isRetirar && (
+            <g stroke={CAD_COLORS.GREEN} strokeWidth={1.35} strokeLinecap="round">
+              <line x1={rInner - 0.5} y1={-4.2} x2={rOuter + 0.5} y2={4.2} />
+              <line x1={rInner - 0.5} y1={4.2} x2={rOuter + 0.5} y2={-4.2} />
+            </g>
+          )}
+        </g>
+      ))}
+    </g>
+  );
+};
 
 export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({
   kind,
   scale = 1,
   rotationDeg = 0,
   status,
+  poleType,
+  isConcreted = false,
+  ipSupportType,
 }) => {
   const transform = scale !== 1 ? `scale(${scale})` : undefined;
   const rotTransform =
@@ -184,22 +236,155 @@ export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({
         : `rotate(${rotationDeg})`
       : transform;
 
+  const effStatus: PoleStatus =
+    status ??
+    (kind === 'POSTE_NOVO'
+      ? 'IMPLANTAR'
+      : kind === 'REMOVER_EXISTENTE'
+        ? 'RETIRAR'
+        : kind === 'POSTE_DESLOCAR'
+          ? 'DESLOCAR'
+          : 'EXISTENTE');
+  const effColor = resolvePoleSymbolColor(kind, effStatus);
+
+  const renderRetirarX = (r = 9.5) => (
+    <g stroke={CAD_COLORS.GREEN} strokeWidth={1.85} strokeLinecap="round">
+      <line x1={-r} y1={-r} x2={r} y2={r} />
+      <line x1={r} y1={-r} x2={-r} y2={r} />
+    </g>
+  );
+
+  const renderConcretingRing = () => {
+    if (!isConcreted) return null;
+    const ticks = Array.from({ length: 12 }, (_, idx) => {
+      const rad = (idx * 30 * Math.PI) / 180;
+      return {
+        x1: Math.cos(rad) * 10.6,
+        y1: Math.sin(rad) * 10.6,
+        x2: Math.cos(rad) * 13.4,
+        y2: Math.sin(rad) * 13.4,
+      };
+    });
+    return (
+      <g>
+        <circle
+          r={13.5}
+          fill="none"
+          stroke={effColor}
+          strokeWidth={1.45}
+          strokeDasharray="3.2 2.2"
+        />
+        {ticks.map((tk, i) => (
+          <line
+            key={`concr-${i}`}
+            x1={tk.x1}
+            y1={tk.y1}
+            x2={tk.x2}
+            y2={tk.y2}
+            stroke={effColor}
+            strokeWidth={1.25}
+          />
+        ))}
+        {effStatus === 'RETIRAR' && renderRetirarX(13.8)}
+      </g>
+    );
+  };
+
+  const renderPetals = () =>
+    ipSupportType ? (
+      <IpSupportPetalsSymbol
+        supportType={ipSupportType}
+        color={effColor}
+        status={effStatus}
+        isConcreted={isConcreted}
+        rotationDeg={rotationDeg}
+      />
+    ) : null;
+
+  // Respeitar poleType explícito (DT / Madeira / Circular) mesmo quando status é IMPLANTAR ou RETIRAR
+  if (
+    poleType === 'DUPLO_T' &&
+    kind !== 'CAIXA_CP' &&
+    kind !== 'PADRAO_QM' &&
+    kind !== 'PONTO_TOPOGRAFICO' &&
+    kind !== 'ARVORE'
+  ) {
+    return (
+      <g transform={transform}>
+        <g transform={rotationDeg !== 0 ? `rotate(${rotationDeg})` : undefined}>
+          <rect
+            x={-4.5}
+            y={-9}
+            width={9}
+            height={18}
+            fill="none"
+            stroke={effColor}
+            strokeWidth={1.9}
+          />
+          {effStatus === 'EXISTENTE' && (
+            <rect x={0} y={-9} width={4.5} height={18} fill={effColor} fillOpacity={0.28} />
+          )}
+          {effStatus === 'IMPLANTAR' && (
+            <rect x={0} y={-9} width={4.5} height={18} fill={effColor} />
+          )}
+          {effStatus === 'RETIRAR' && (
+            <g stroke={CAD_COLORS.GREEN} strokeWidth={1.8} strokeLinecap="round">
+              <line x1={-6} y1={-10} x2={6} y2={10} />
+              <line x1={6} y1={-10} x2={-6} y2={10} />
+            </g>
+          )}
+        </g>
+        {effStatus === 'DESLOCAR' && (
+          <g transform={rotationDeg !== 0 ? `rotate(${rotationDeg})` : undefined}>
+            <line x1={-10} y1={0} x2={13} y2={0} stroke={CAD_COLORS.ORANGE} strokeWidth={1.8} />
+            <polyline points="8.5,-4 13.5,0 8.5,4" fill="none" stroke={CAD_COLORS.ORANGE} strokeWidth={1.8} />
+          </g>
+        )}
+        {renderConcretingRing()}
+        {renderPetals()}
+      </g>
+    );
+  }
+
+  if (
+    poleType === 'MADEIRA' &&
+    (kind === 'POSTE_NOVO' || kind === 'REMOVER_EXISTENTE' || kind === 'MADEIRA')
+  ) {
+    return (
+      <g transform={transform}>
+        <circle r={8.5} fill="none" stroke={effColor} strokeWidth={1.9} />
+        {effStatus === 'IMPLANTAR' && (
+          <path d="M 0 -8.5 A 8.5 8.5 0 0 1 0 8.5 Z" fill={effColor} />
+        )}
+        {effStatus === 'RETIRAR' && renderRetirarX(9.2)}
+        {renderConcretingRing()}
+        {renderPetals()}
+      </g>
+    );
+  }
+
   switch (kind) {
     case 'MADEIRA':
-      // 1. Madeira (Existente): Círculo simples (contorno externo, sem círculo interno/preenchimento) - Azul #0000FF
+      // Madeira (Existente): Círculo simples vazado - Azul #0000FF
       return (
         <g transform={transform}>
           <circle
             r={8.5}
             fill="none"
-            stroke={CAD_COLORS.BLUE}
+            stroke={effColor}
             strokeWidth={2}
           />
+          {effStatus === 'IMPLANTAR' && (
+            <path d="M 0 -8.5 A 8.5 8.5 0 0 1 0 8.5 Z" fill={effColor} />
+          )}
+          {effStatus === 'RETIRAR' && renderRetirarX(9.2)}
+          {renderConcretingRing()}
+          {renderPetals()}
         </g>
       );
 
     case 'DT_EXISTENTE':
-      // 2. DT Existente (Duplo T): Retângulo alinhado ao eixo da rua/vão via rotationDeg - Azul #0000FF
+      // DT Existente (Duplo T): Retângulo alinhado ao eixo da rua/vão via rotationDeg
       return (
         <g transform={rotTransform}>
           <rect
@@ -211,11 +396,14 @@ export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({
             stroke={CAD_COLORS.BLUE}
             strokeWidth={2}
           />
+          <rect x={0} y={-9} width={4.5} height={18} fill={CAD_COLORS.BLUE} fillOpacity={0.28} />
+          {renderConcretingRing()}
+          {renderPetals()}
         </g>
       );
 
     case 'CIRCULAR_EXISTENTE':
-      // 3. Circular Existente: Dois círculos concêntricos (apenas contornos, sem preenchimento) - Azul #0000FF
+      // Circular Existente: Dois círculos concêntricos vazados - Azul #0000FF
       return (
         <g transform={transform}>
           <circle
@@ -230,11 +418,13 @@ export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({
             stroke={CAD_COLORS.BLUE}
             strokeWidth={1.6}
           />
+          {renderConcretingRing()}
+          {renderPetals()}
         </g>
       );
 
     case 'REMOVER_EXISTENTE':
-      // 4. Remover Existente: Dois círculos concêntricos atravessados por "X" diagonal ultrapassando o anel externo - Verde #00FF00
+      // Remover Existente: Dois círculos concêntricos atravessados por "X" diagonal - Verde #00FF00
       return (
         <g transform={transform}>
           <circle
@@ -249,44 +439,39 @@ export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({
             stroke={CAD_COLORS.GREEN}
             strokeWidth={1.5}
           />
-          <line
-            x1={-9.2}
-            y1={-9.2}
-            x2={9.2}
-            y2={9.2}
-            stroke={CAD_COLORS.GREEN}
-            strokeWidth={1.9}
-            strokeLinecap="round"
-          />
-          <line
-            x1={9.2}
-            y1={-9.2}
-            x2={-9.2}
-            y2={9.2}
-            stroke={CAD_COLORS.GREEN}
-            strokeWidth={1.9}
-            strokeLinecap="round"
-          />
+          {renderRetirarX(9.4)}
+          {renderConcretingRing()}
+          {renderPetals()}
         </g>
       );
 
     case 'POSTE_NOVO':
-      // 5. Postes Novos / Projetados (Implantar): Círculo sólido preenchido no padrão CEMIG / Remo - Vermelho #FF0000
+      // Poste Circular A Instalar (Padrão CAD CEMIG): dois círculos concêntricos com meia-lua direita preenchida em vermelho
       return (
         <g transform={transform}>
           <circle
             r={9}
-            fill={CAD_COLORS.RED}
-            fillOpacity={0.22}
+            fill="none"
             stroke={CAD_COLORS.RED}
             strokeWidth={1.9}
           />
-          <circle r={6.2} fill={CAD_COLORS.RED} />
+          <path
+            d="M 0 -9 A 9 9 0 0 1 0 9 L 0 4.5 A 4.5 4.5 0 0 0 0 -4.5 Z"
+            fill={CAD_COLORS.RED}
+          />
+          <circle
+            r={4.5}
+            fill="none"
+            stroke={CAD_COLORS.RED}
+            strokeWidth={1.6}
+          />
+          {renderConcretingRing()}
+          {renderPetals()}
         </g>
       );
 
     case 'POSTE_DESLOCAR':
-      // 5b. Poste a Deslocar (Remanejar): Dois círculos concêntricos laranja + seta direcional rotacionável
+      // Poste a Deslocar (Remanejar): Dois círculos concêntricos laranja + seta direcional rotacionável
       return (
         <g transform={transform}>
           <circle
@@ -306,45 +491,46 @@ export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({
             <line x1={-11} y1={0} x2={13} y2={0} stroke={CAD_COLORS.ORANGE} strokeWidth={1.8} strokeLinecap="round" />
             <polyline points="8.5,-4 13.5,0 8.5,4" fill="none" stroke={CAD_COLORS.ORANGE} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
           </g>
+          {renderConcretingRing()}
+          {renderPetals()}
         </g>
       );
 
     case 'ACO_IP': {
-      const col =
-        status && status !== 'EXISTENTE' ? resolveCadStatusColor(status) : '#06B6D4';
-      const fillCol =
-        status === 'IMPLANTAR'
-          ? 'rgba(255,0,0,0.22)'
-          : status === 'DESLOCAR'
-            ? 'rgba(245,158,11,0.2)'
-            : 'rgba(6,182,212,0.18)';
+      // Poste de Aço Seção Circular/Poligonal (CN, ES, PG, CT): Círculo com núcleo interno
+      const col = effColor;
       return (
         <g transform={transform}>
-          <circle r={8} fill={fillCol} stroke={col} strokeWidth={2} />
-          <line x1={-5.5} y1={0} x2={5.5} y2={0} stroke={col} strokeWidth={1.6} />
-          <line x1={0} y1={-5.5} x2={0} y2={5.5} stroke={col} strokeWidth={1.6} />
+          <circle r={8.5} fill="none" stroke={col} strokeWidth={1.9} />
+          {effStatus === 'IMPLANTAR' ? (
+            <circle r={4.2} fill={col} stroke={col} strokeWidth={1.4} />
+          ) : effStatus === 'RETIRAR' ? (
+            <>
+              <rect x={-3.6} y={-3.6} width={7.2} height={7.2} fill="none" stroke={col} strokeWidth={1.4} />
+              {renderRetirarX(9.2)}
+            </>
+          ) : (
+            <circle r={4.2} fill="none" stroke={col} strokeWidth={1.5} />
+          )}
+          {renderConcretingRing()}
+          {renderPetals()}
         </g>
       );
     }
 
     case 'ORNAMENTAL_IP': {
-      const col =
-        status && status !== 'EXISTENTE' ? resolveCadStatusColor(status) : '#06B6D4';
-      const fillCol =
-        status === 'IMPLANTAR'
-          ? 'rgba(255,0,0,0.22)'
-          : status === 'DESLOCAR'
-            ? 'rgba(245,158,11,0.2)'
-            : 'rgba(6,182,212,0.22)';
+      // Poste de Aço para IP Ornamental: Círculo bipartido verticalmente
+      const col = effColor;
       return (
         <g transform={transform}>
-          <polygon
-            points="0,-9 8,-4 8,4 0,9 -8,4 -8,-4"
-            fill={fillCol}
-            stroke={col}
-            strokeWidth={1.8}
-          />
-          <circle r={3} fill="#FACC15" />
+          <circle r={8.5} fill="none" stroke={col} strokeWidth={1.9} />
+          <line x1={0} y1={-8.5} x2={0} y2={8.5} stroke={col} strokeWidth={1.5} />
+          {effStatus === 'IMPLANTAR' && (
+            <path d="M 0 -8.5 A 8.5 8.5 0 0 1 0 8.5 Z" fill={col} />
+          )}
+          {effStatus === 'RETIRAR' && renderRetirarX(9.2)}
+          {renderConcretingRing()}
+          {renderPetals()}
         </g>
       );
     }
@@ -363,15 +549,34 @@ export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({
     }
 
     case 'CAIXA_CP': {
-      const col =
-        status && status !== 'EXISTENTE' ? resolveCadStatusColor(status) : '#A855F7';
-      const fillCol =
-        status === 'IMPLANTAR' ? 'rgba(255,0,0,0.22)' : 'rgba(168,85,247,0.2)';
+      // Caixa de Passagem CAD CEMIG:
+      // EXISTENTE (Azul): quadrado vazado simples | IMPLANTAR (Vermelho): quadrado dividido na diagonal c/ triângulo preenchido | RETIRAR (Verde): quadrado com X
+      const col = resolveCadStatusColor(effStatus);
       return (
-        <g transform={transform}>
-          <rect x={-8} y={-6} width={16} height={12} fill={fillCol} stroke={col} strokeWidth={1.8} />
-          <line x1={-8} y1={-6} x2={8} y2={6} stroke={col} strokeWidth={1.2} />
-          <line x1={8} y1={-6} x2={-8} y2={6} stroke={col} strokeWidth={1.2} />
+        <g transform={rotTransform}>
+          {effStatus === 'IMPLANTAR' ? (
+            <>
+              <rect x={-7.5} y={-7.5} width={15} height={15} fill="none" stroke={col} strokeWidth={1.8} />
+              <polygon points="-7.5,-7.5 7.5,-7.5 7.5,7.5" fill={col} />
+            </>
+          ) : effStatus === 'RETIRAR' ? (
+            <>
+              <rect x={-7.5} y={-7.5} width={15} height={15} fill="none" stroke={col} strokeWidth={1.8} />
+              <line x1={-7.5} y1={-7.5} x2={7.5} y2={7.5} stroke={col} strokeWidth={1.6} />
+              <line x1={7.5} y1={-7.5} x2={-7.5} y2={7.5} stroke={col} strokeWidth={1.6} />
+            </>
+          ) : (
+            <rect
+              x={-7.5}
+              y={-7.5}
+              width={15}
+              height={15}
+              fill="none"
+              stroke={col}
+              strokeWidth={1.8}
+              strokeDasharray={effStatus === 'DESLOCAR' ? '3 2' : undefined}
+            />
+          )}
         </g>
       );
     }
@@ -426,52 +631,78 @@ export const GuyWireSymbol: React.FC<{
   color: string;
   angleDeg?: number;
   scale?: number;
-}> = ({ type, color, angleDeg = 0, scale = 1 }) => {
+  status?: PoleStatus;
+  rStart?: number;
+}> = ({ type, color, angleDeg = 0, scale = 1, status, rStart = 0 }) => {
   const parts: string[] = [];
   if (angleDeg !== 0) parts.push(`rotate(${angleDeg})`);
   if (scale !== 1) parts.push(`scale(${scale})`);
   const transform = parts.length > 0 ? parts.join(' ') : undefined;
+  const x0 = rStart;
 
   if (type === 'SUBSOLO_PASSEIO') {
     // Estai de Subsolo / Passeio: Linha terminando em gancho / U quadrado
     return (
       <g transform={transform}>
         <line
-          x1={0}
+          x1={x0}
           y1={0}
           x2={18}
           y2={0}
           stroke={color}
-          strokeWidth={1.7}
+          strokeWidth={1.65}
           strokeLinecap="round"
         />
         <path
-          d="M 23 -5 L 18 -5 L 18 5 L 23 5"
+          d="M 23 -4.8 L 18 -4.8 L 18 4.8 L 23 4.8"
           fill="none"
           stroke={color}
-          strokeWidth={1.7}
+          strokeWidth={1.65}
           strokeLinejoin="miter"
           strokeLinecap="round"
         />
+        {status === 'IMPLANTAR' && (
+          <circle cx={20} cy={0} r={5.8} fill="none" stroke={color} strokeWidth={1.15} />
+        )}
+        {status === 'RETIRAR' && (
+          <g stroke={CAD_COLORS.GREEN} strokeWidth={1.3}>
+            <line x1={15.5} y1={-4.5} x2={23.5} y2={4.5} />
+            <line x1={23.5} y1={-4.5} x2={15.5} y2={4.5} />
+          </g>
+        )}
       </g>
     );
   }
 
-  // Estai de Âncora / Solo: Linha saindo do poste com 3 barras transversais decrescentes na extremidade
+  // Estai de Âncora / Solo: Linha com "Y" na ponta (cápsula circular se A Instalar, X se A Retirar)
   return (
     <g transform={transform}>
       <line
-        x1={0}
+        x1={x0}
         y1={0}
-        x2={23}
+        x2={18.5}
         y2={0}
         stroke={color}
-        strokeWidth={1.7}
+        strokeWidth={1.65}
         strokeLinecap="round"
       />
-      <line x1={17} y1={-5.5} x2={17} y2={5.5} stroke={color} strokeWidth={1.7} />
-      <line x1={20} y1={-3.8} x2={20} y2={3.8} stroke={color} strokeWidth={1.7} />
-      <line x1={23} y1={-2} x2={23} y2={2} stroke={color} strokeWidth={1.7} />
+      <polyline
+        points="23,-4.6 18.5,0 23,4.6"
+        fill="none"
+        stroke={color}
+        strokeWidth={1.65}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      {status === 'IMPLANTAR' && (
+        <circle cx={20.5} cy={0} r={5.8} fill="none" stroke={color} strokeWidth={1.15} />
+      )}
+      {status === 'RETIRAR' && (
+        <g stroke={CAD_COLORS.GREEN} strokeWidth={1.3}>
+          <line x1={15.5} y1={-4.5} x2={23.5} y2={4.5} />
+          <line x1={23.5} y1={-4.5} x2={15.5} y2={4.5} />
+        </g>
+      )}
     </g>
   );
 };
@@ -930,7 +1161,8 @@ export const FuseCutoutOnSpanSymbol: React.FC<{
   ratingLabel?: string;
   color: string;
   angleDeg?: number;
-}> = ({ type, ratingLabel, color, angleDeg = 0 }) => (
+  status?: PoleStatus;
+}> = ({ type, ratingLabel, color, angleDeg = 0, status }) => (
   <g transform={`rotate(${angleDeg})`}>
     <g transform="translate(17, 0)">
       {/* Semicírculo/círculo base na linha do condutor + haste inclinada ND-3.1 */}
@@ -951,6 +1183,15 @@ export const FuseCutoutOnSpanSymbol: React.FC<{
       )}
       {type === 'CHAVE_CAMARA_EXTINCAO' && (
         <circle cx={5.5} cy={-7.5} r={2.3} fill="#FFFFFF" stroke={color} strokeWidth={1.3} />
+      )}
+      {status === 'IMPLANTAR' && (
+        <ellipse cx={1.2} cy={-2.8} rx={7.5} ry={6.2} fill="none" stroke={color} strokeWidth={1.05} />
+      )}
+      {status === 'RETIRAR' && (
+        <g stroke={CAD_COLORS.GREEN} strokeWidth={1.25}>
+          <line x1={-4.5} y1={-7} x2={6.5} y2={2.5} />
+          <line x1={6.5} y1={-7} x2={-4.5} y2={2.5} />
+        </g>
       )}
       {ratingLabel && (
         <g transform="translate(2, -12)">
@@ -997,79 +1238,193 @@ export const GroupedRemoTrafoAssembly: React.FC<{
   const hasTrafo = Boolean(pt.transformerKva || pt.transformerCode || pt.transformerNumber);
   const hasArrester = hasTrafo ? pt.hasSurgeArrester !== false : Boolean(pt.hasSurgeArrester);
   const hasGrounding = Boolean(pt.grounding) || hasArrester || hasTrafo;
+  const hasSwitch = Boolean(pt.switchType || pt.switchRating);
   const trafoTag = formatCemigTransformerLabel(pt);
+  const switchTag = formatRemoSwitchTag(pt);
   const counterRot = rot ? `rotate(${-rot})` : undefined;
 
   if (!hasTrafo && !hasArrester && !hasGrounding) {
     return null;
   }
 
-  const stemEndX = hasTrafo ? 43 : 28;
-  const branchX = 9 + Math.round((stemEndX - 9) * 0.4); // 40% do comprimento da haste
-  const isSolid = pt.status === 'IMPLANTAR';
+  const isImplantar = pt.status === 'IMPLANTAR';
+  const isRetirar = pt.status === 'RETIRAR';
+  const isThreePhase = pt.transformerPhase !== 'MONOFASICO';
+  const rBase = pt.isConcreted
+    ? CALIBRATED_POLE_OUTER_RADIUS_PX + 5.0
+    : CALIBRATED_POLE_OUTER_RADIUS_PX + 1.8; // nunca sobrepõe a borda do poste
+  const stemEndX = hasTrafo ? rBase + 28 : rBase + 20;
 
   return (
     <g>
-      {/* Haste reta axial alinhada ao centro do poste */}
-      <line x1={9} y1={0} x2={stemEndX} y2={0} stroke={color} strokeWidth={1.7} strokeLinecap="round" />
+      {/* 1) HASTE CENTRAL: do offset calibrado do poste até o triângulo do Trafo */}
+      <line x1={rBase} y1={0} x2={stemEndX} y2={0} stroke={color} strokeWidth={1.65} strokeLinecap="round" />
 
-      {/* Ramo lateral perpendicular (90°) a 40% da haste: Para-raios MT + Aterramento (sem chave fusível) */}
-      {(hasArrester || hasGrounding) && (
-        <g>
-          <line
-            x1={branchX}
-            y1={0}
-            x2={branchX}
-            y2={hasArrester ? 6 : 14}
-            stroke={color}
-            strokeWidth={1.4}
-          />
-          {hasArrester && (
-            <g>
-              <path
-                d={`M ${branchX - 2} 6 L ${branchX + 2} 8 L ${branchX - 2} 10 L ${branchX + 2} 12`}
-                fill="none"
-                stroke={color}
-                strokeWidth={1.35}
-                strokeLinejoin="round"
-              />
-              <line x1={branchX} y1={12} x2={branchX} y2={15} stroke={color} strokeWidth={1.4} />
-            </g>
+      {/* 2) HASTE ESQUERDA (-22°): Para-raios BT (retângulo + diagonal S) -> Garfo U (Chave Fusível) */}
+      {(hasSwitch || pt.hasSurgeArresterBt || hasTrafo) && (
+        <g transform={`translate(${rBase}, 0) rotate(-22)`}>
+          <line x1={0} y1={0} x2={27} y2={0} stroke={color} strokeWidth={1.4} />
+          {/* Bloco Para-raios BT */}
+          <rect x={8} y={-2.8} width={8.5} height={5.6} fill="none" stroke={color} strokeWidth={1.25} />
+          <path d="M 8 -2.8 L 16.5 2.8" stroke={color} strokeWidth={1.15} fill="none" />
+          {/* Garfo U (Chave / Porta-fusível) */}
+          <path d="M 27 -4.2 L 32.5 -4.2 M 27 4.2 L 32.5 4.2 M 27 -4.2 L 27 4.2" fill="none" stroke={color} strokeWidth={1.4} />
+          {isImplantar && (
+            <>
+              <rect x={6.5} y={-4.8} width={11.5} height={9.6} rx={4.5} fill="none" stroke={color} strokeWidth={1.05} />
+              <rect x={24.5} y={-6.2} width={10.5} height={12.4} rx={5.0} fill="none" stroke={color} strokeWidth={1.05} />
+            </>
           )}
-          {hasGrounding && (
-            <g stroke={color} strokeWidth={1.45} strokeLinecap="round">
-              <line x1={branchX - 5} y1={15} x2={branchX + 5} y2={15} />
-              <line x1={branchX - 3.3} y1={17.5} x2={branchX + 3.3} y2={17.5} />
-              <line x1={branchX - 1.6} y1={20} x2={branchX + 1.6} y2={20} />
+          {isRetirar && (
+            <g stroke={CAD_COLORS.GREEN} strokeWidth={1.25} strokeLinecap="round">
+              <line x1={7} y1={-4.5} x2={17} y2={4.5} />
+              <line x1={7} y1={4.5} x2={17} y2={-4.5} />
+              <line x1={25} y1={-5.5} x2={34} y2={5.5} />
+              <line x1={25} y1={5.5} x2={34} y2={-5.5} />
             </g>
           )}
         </g>
       )}
 
-      {/* Triângulo Equilátero ND-3.1 com vértice conectado em stemEndX (100%) e base plana para fora */}
+      {/* 3) HASTE DIREITA (+22°): Para-raios AT + Aterramento (3 traços paralelos) */}
+      {(hasArrester || hasGrounding) && (
+        <g transform={`translate(${rBase}, 0) rotate(22)`}>
+          <line x1={0} y1={0} x2={29} y2={0} stroke={color} strokeWidth={1.4} />
+          {/* Para-raios AT (3 barras paralelas) */}
+          {hasArrester && (
+            <g stroke={color} strokeWidth={1.3} strokeLinecap="round">
+              <line x1={10.5} y1={-4.2} x2={10.5} y2={4.2} />
+              <line x1={12.8} y1={-3.6} x2={12.8} y2={3.6} />
+              <line x1={15.1} y1={-3.0} x2={15.1} y2={3.0} />
+            </g>
+          )}
+          {/* Aterramento (3 traços paralelos horizontais) */}
+          {hasGrounding && (
+            <g stroke={color} strokeWidth={1.35} strokeLinecap="round">
+              <line x1={25.5} y1={-4.8} x2={25.5} y2={4.8} />
+              <line x1={28.0} y1={-3.3} x2={28.0} y2={3.3} />
+              <line x1={30.5} y1={-1.8} x2={30.5} y2={1.8} />
+            </g>
+          )}
+          {isImplantar && (
+            <>
+              {hasArrester && (
+                <rect x={8.2} y={-5.8} width={9.5} height={11.6} rx={4.5} fill="none" stroke={color} strokeWidth={1.05} />
+              )}
+              <rect x={23.2} y={-6.2} width={9.6} height={12.4} rx={4.6} fill="none" stroke={color} strokeWidth={1.05} />
+            </>
+          )}
+          {isRetirar && (
+            <g stroke={CAD_COLORS.GREEN} strokeWidth={1.25} strokeLinecap="round">
+              <line x1={9} y1={-5} x2={17} y2={5} />
+              <line x1={9} y1={5} x2={17} y2={-5} />
+              <line x1={24} y1={-5.5} x2={32} y2={5.5} />
+              <line x1={24} y1={5.5} x2={32} y2={-5.5} />
+            </g>
+          )}
+        </g>
+      )}
+
+      {/* Triângulo invertido do Trafo (vazado Mono / metade preenchida Trifásico) */}
       {hasTrafo && (
         <g>
           <polygon
-            points={`${stemEndX},0 ${stemEndX + 15},-8.8 ${stemEndX + 15},8.8`}
-            fill={isSolid ? color : '#FFFFFF'}
+            points={`${stemEndX},0 ${stemEndX + 11.5},-7.0 ${stemEndX + 11.5},7.0`}
+            fill="none"
             stroke={color}
-            strokeWidth={1.85}
+            strokeWidth={1.75}
             strokeLinejoin="miter"
           />
-          {trafoTag && (
-            <g transform={`translate(${stemEndX + 25}, 0)`}>
-              <text
-                x={0}
-                y={0}
-                dominantBaseline="middle"
-                transform={counterRot}
-                textAnchor="middle"
-                fontSize={7.6}
-                fontWeight="900"
-                fill={color}
-              >
-                {trafoTag}
-              </text>
+          {isThreePhase && (
+            <polygon
+              points={`${stemEndX},0 ${stemEndX + 11.5},0 ${stemEndX + 11.5},7.0`}
+              fill={color}
+            />
+          )}
+          {isRetirar && (
+            <g stroke={CAD_COLORS.GREEN} strokeWidth={1.45} strokeLinecap="round">
+              <line x1={stemEndX - 1} y1={-7.5} x2={stemEndX + 12.5} y2={7.5} />
+              <line x1={stemEndX - 1} y1={7.5} x2={stemEndX + 12.5} y2={-7.5} />
+            </g>
+          )}
+          {(trafoTag || switchTag) && (
+            <g transform={`translate(${stemEndX + 20}, 0)`}>
+              <g transform={counterRot}>
+                {trafoTag && (
+                  <g>
+                    {isImplantar && (
+                      <rect
+                        x={-Math.max(16, trafoTag.length * 2.5 + 4)}
+                        y={-5.5}
+                        width={Math.max(32, trafoTag.length * 5.0 + 8)}
+                        height={10.5}
+                        rx={5.2}
+                        fill="none"
+                        stroke={color}
+                        strokeWidth={1.0}
+                      />
+                    )}
+                    <text
+                      x={0}
+                      y={0}
+                      dominantBaseline="middle"
+                      textAnchor="middle"
+                      fontSize={7.1}
+                      fontWeight="900"
+                      fill={color}
+                    >
+                      {trafoTag}
+                    </text>
+                    {isRetirar && (
+                      <line
+                        x1={-Math.max(14, trafoTag.length * 2.4)}
+                        y1={0}
+                        x2={Math.max(14, trafoTag.length * 2.4)}
+                        y2={0}
+                        stroke={CAD_COLORS.GREEN}
+                        strokeWidth={1.2}
+                      />
+                    )}
+                  </g>
+                )}
+                {switchTag && (
+                  <g transform="translate(0, -11.5)">
+                    {isImplantar && (
+                      <rect
+                        x={-Math.max(18, switchTag.length * 2.4 + 4)}
+                        y={-5.0}
+                        width={Math.max(36, switchTag.length * 4.8 + 8)}
+                        height={9.8}
+                        rx={4.8}
+                        fill="none"
+                        stroke={color}
+                        strokeWidth={0.95}
+                      />
+                    )}
+                    <text
+                      x={0}
+                      y={0}
+                      dominantBaseline="middle"
+                      textAnchor="middle"
+                      fontSize={6.2}
+                      fontWeight="900"
+                      fill={color}
+                    >
+                      {switchTag}
+                    </text>
+                    {isRetirar && (
+                      <line
+                        x1={-Math.max(16, switchTag.length * 2.3)}
+                        y1={0}
+                        x2={Math.max(16, switchTag.length * 2.3)}
+                        y2={0}
+                        stroke={CAD_COLORS.GREEN}
+                        strokeWidth={1.15}
+                      />
+                    )}
+                  </g>
+                )}
+              </g>
             </g>
           )}
         </g>
@@ -1117,29 +1472,36 @@ export const CompositePoleAttachments: React.FC<{
   if (!hasAttachments) return null;
 
   const scaleTransform = scl !== 1 ? `scale(${scl})` : undefined;
+  const isAssemblyLocked = pt.assemblyLocked !== false;
+  const calibratedEdgeR = pt.isConcreted
+    ? CALIBRATED_POLE_OUTER_RADIUS_PX + CALIBRATED_ATTACHMENT_CLEARANCE_PX + 1.3
+    : CALIBRATED_POLE_OUTER_RADIUS_PX + 1.2;
   const primarySpanAngle = spanAnglesDeg[0] ?? 0;
   const deadEndAngles =
     spanAnglesDeg.length > 0 ? spanAnglesDeg : [0, 180];
   const switchKind: SwitchType = pt.switchType ?? 'CHAVE_FUSIVEL';
   const fuseAngleDeg = resolveEquipmentSideAngleDeg(
     pt.ladoChaveFusivel,
-    rot,
+    isAssemblyLocked ? rot : primarySpanAngle,
     primarySpanAngle,
   );
   const knifeAngleDeg = resolveEquipmentSideAngleDeg(
     pt.ladoChaveFaca,
-    rot,
+    isAssemblyLocked ? rot : primarySpanAngle,
     primarySpanAngle,
   );
-  const prBtAngleDeg = resolvePrBtAngleDeg(pt);
+  const prBtAngleDeg = isAssemblyLocked
+    ? resolvePrBtAngleDeg(pt)
+    : resolvePrBtAngleDeg({ ...pt, rotationDeg: 0, blockRotationDeg: 0 });
 
   return (
     <g transform={scaleTransform}>
       {guyingAnchors.map((anc) => {
-        const ang =
-          anc.id === 'legacy-guy-1' && !pt.guyingAnchors?.length
+        const ang = isAssemblyLocked
+          ? anc.id === 'legacy-guy-1' && !pt.guyingAnchors?.length
             ? anc.angleDeg + rot
-            : anc.angleDeg;
+            : anc.angleDeg
+          : anc.angleDeg;
         const ancScale =
           0.85 * Math.max(0.75, Math.min(1.65, (anc.lengthM ?? 6) / 6));
         return (
@@ -1149,6 +1511,8 @@ export const CompositePoleAttachments: React.FC<{
             color={statusCol}
             angleDeg={ang}
             scale={ancScale}
+            status={pt.status}
+            rStart={calibratedEdgeR}
           />
         );
       })}
@@ -1170,6 +1534,7 @@ export const CompositePoleAttachments: React.FC<{
           ratingLabel={switchTag || 'CH-FUS 100A'}
           color={statusCol}
           angleDeg={fuseAngleDeg}
+          status={pt.status}
         />
       )}
 
@@ -1180,6 +1545,7 @@ export const CompositePoleAttachments: React.FC<{
           ratingLabel={switchTag || 'CH-FACA'}
           color={statusCol}
           angleDeg={knifeAngleDeg}
+          status={pt.status}
         />
       )}
 
@@ -1353,6 +1719,104 @@ export const CemigBlockSymbol: React.FC<{
           <rect x={-12} y={-8} width={24} height={16} fill={`${color}18`} stroke={color} strokeWidth={1.4} />
           <line x1={-12} y1={-8} x2={12} y2={8} stroke={color} strokeWidth={0.8} strokeDasharray="2 2" />
           <line x1={-12} y1={8} x2={12} y2={-8} stroke={color} strokeWidth={0.8} strokeDasharray="2 2" />
+        </g>
+      )}
+      {kind === 'TORRE_LT' && (
+        <g stroke={color} fill="none">
+          {[12, 9, 6, 3].map((hs, idx) => (
+            <rect
+              key={`lt-sq-${idx}`}
+              x={-hs}
+              y={-hs}
+              width={hs * 2}
+              height={hs * 2}
+              strokeWidth={idx === 0 ? 1.8 : 1.15}
+            />
+          ))}
+          <line x1={-12} y1={-12} x2={12} y2={12} strokeWidth={1.1} />
+          <line x1={12} y1={-12} x2={-12} y2={12} strokeWidth={1.1} />
+        </g>
+      )}
+      {kind === 'CAIXA_PASSAGEM_CAD' && (
+        <CroquiSymbol kind="CAIXA_CP" status={status} />
+      )}
+      {kind === 'CONCRETAGEM' && (
+        <CroquiSymbol kind="CIRCULAR_EXISTENTE" status={status} isConcreted />
+      )}
+      {kind === 'ATERRAMENTO_TEMPORARIO' && (
+        <g stroke={color} strokeWidth={1.5} fill="none">
+          <line x1={0} y1={-10} x2={0} y2={2} />
+          <polyline points="-5,8 -5,2 5,2 5,8" />
+          {status === 'IMPLANTAR' && (
+            <ellipse cx={0} cy={4} rx={8} ry={7.5} strokeWidth={1.1} />
+          )}
+          {status === 'RETIRAR' && (
+            <g stroke={CAD_COLORS.GREEN}>
+              <line x1={-6} y1={-6} x2={6} y2={6} />
+              <line x1={6} y1={-6} x2={-6} y2={6} />
+            </g>
+          )}
+        </g>
+      )}
+      {kind === 'ANCORA' && (
+        <g>
+          <polygon points="-8,0 7,-4 7,4" fill={color} />
+          {status === 'RETIRAR' && (
+            <g stroke={CAD_COLORS.GREEN} strokeWidth={1.3}>
+              <line x1={-7} y1={-5} x2={7} y2={5} />
+              <line x1={7} y1={-5} x2={-7} y2={5} />
+            </g>
+          )}
+        </g>
+      )}
+      {kind === 'SECCIONADOR' && (
+        <g stroke={color} strokeWidth={1.7} fill="none">
+          <line x1={-2.2} y1={-6} x2={-2.2} y2={6} />
+          <line x1={2.2} y1={-6} x2={2.2} y2={6} />
+          {status === 'IMPLANTAR' && (
+            <ellipse cx={0} cy={0} rx={6.5} ry={9.5} strokeWidth={1.15} />
+          )}
+          {status === 'RETIRAR' && (
+            <g stroke={CAD_COLORS.GREEN} strokeWidth={1.4}>
+              <line x1={-5.5} y1={-7} x2={5.5} y2={7} />
+              <line x1={5.5} y1={-7} x2={-5.5} y2={7} />
+            </g>
+          )}
+        </g>
+      )}
+      {kind === 'ESTAI_DUPLO' && (
+        <g>
+          <GuyWireSymbol type="ANCORA_SOLO" color={color} angleDeg={0} scale={0.78} status={status} />
+          <GuyWireSymbol type="ANCORA_SOLO" color={color} angleDeg={180} scale={0.78} status={status} />
+        </g>
+      )}
+      {kind === 'ESTAI_CRUZ' && (
+        <g>
+          {[0, 90, 180, 270].map((a) => (
+            <GuyWireSymbol key={a} type="ANCORA_SOLO" color={color} angleDeg={a} scale={0.72} status={status} />
+          ))}
+        </g>
+      )}
+      {(kind === 'FIM_REDE_R' ||
+        kind === 'FIM_REDE_R1' ||
+        kind === 'FIM_REDE_R2' ||
+        kind === 'FIM_REDE_S2') && (
+        <g>
+          <line x1={-14} y1={0} x2={-5} y2={0} stroke={color} strokeWidth={1.6} />
+          {kind === 'FIM_REDE_R' ? (
+            <circle cx={2} cy={0} r={6.5} fill="none" stroke={color} strokeWidth={1.6} />
+          ) : (
+            <rect x={-5} y={-6} width={13} height={12} fill="none" stroke={color} strokeWidth={1.6} />
+          )}
+          <text x={1.5} y={2.5} textAnchor="middle" fontSize={7.2} fontWeight="900" fill={color}>
+            {kind === 'FIM_REDE_R'
+              ? 'R'
+              : kind === 'FIM_REDE_R1'
+                ? 'R1'
+                : kind === 'FIM_REDE_R2'
+                  ? 'R2'
+                  : 'S2'}
+          </text>
         </g>
       )}
       {label &&

@@ -255,11 +255,144 @@ export const CEMIG_BLOCK_CATALOG: CemigBlockDefinition[] = [
   },
 ];
 
+/**
+ * Blocos estendidos da Biblioteca CAD CEMIG (Bloco 4): Torre LT, Concretagem,
+ * Caixa de Passagem CAD, Aterramento Temporário, Seccionador, Âncora, Estai Duplo/Cruz
+ * e Blocos de Fim de Rede (R, R1, R2, S2).
+ */
+export const CEMIG_EXTENDED_CAD_BLOCKS: CemigBlockDefinition[] = [
+  {
+    kind: 'TORRE_LT',
+    category: 'REFERENCIAS',
+    name: 'Torre "LT" (4 Quadrados + X)',
+    shortLabel: 'Torre LT',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'TORRE_LT',
+    dxfLayer: 'CEMIG_LT',
+    defaultLabel: 'TORRE LT',
+  },
+  {
+    kind: 'CAIXA_PASSAGEM_CAD',
+    category: 'POSTES',
+    name: 'Caixa de Passagem CAD',
+    shortLabel: 'Cx. Passagem',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'CAIXA_PASSAGEM_CAD',
+    dxfLayer: 'CEMIG_SUBT',
+    defaultLabel: 'CP',
+  },
+  {
+    kind: 'CONCRETAGEM',
+    category: 'POSTES',
+    name: 'Concretagem de Poste',
+    shortLabel: 'Concret.',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'CONCRETAGEM_POSTE',
+    dxfLayer: 'CEMIG_POSTES',
+    defaultLabel: 'CONCR.',
+  },
+  {
+    kind: 'ATERRAMENTO_TEMPORARIO',
+    category: 'PROTECAO',
+    name: 'Aterramento Temporário',
+    shortLabel: 'Aterr. Temp.',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'ATERR_TEMP',
+    dxfLayer: 'CEMIG_PROTECAO',
+    defaultLabel: 'A.T.',
+  },
+  {
+    kind: 'ANCORA',
+    category: 'PROTECAO',
+    name: 'Âncora de Estai',
+    shortLabel: 'Âncora',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'ANCORA_ESTAI',
+    dxfLayer: 'ESTAIS',
+    defaultLabel: 'ANC.',
+  },
+  {
+    kind: 'SECCIONADOR',
+    category: 'MANOBRA_IP',
+    name: 'Seccionador (||)',
+    shortLabel: 'Seccionador',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'SECCIONADOR',
+    dxfLayer: 'CHAVES',
+    defaultLabel: 'SECC.',
+  },
+  {
+    kind: 'ESTAI_DUPLO',
+    category: 'PROTECAO',
+    name: 'Estai Duplo (U1 / N1)',
+    shortLabel: 'Estai Duplo',
+    defaultStatus: 'EXISTENTE',
+    dxfBlockName: 'ESTAI_DUPLO',
+    dxfLayer: 'ESTAIS',
+    defaultLabel: 'U1-10.150',
+  },
+  {
+    kind: 'ESTAI_CRUZ',
+    category: 'PROTECAO',
+    name: 'Estai em Cruz (4 Direções)',
+    shortLabel: 'Estai Cruz',
+    defaultStatus: 'EXISTENTE',
+    dxfBlockName: 'ESTAI_CRUZ',
+    dxfLayer: 'ESTAIS',
+    defaultLabel: 'ESTAI 4x',
+  },
+  {
+    kind: 'FIM_REDE_R',
+    category: 'MANOBRA_IP',
+    name: 'Fim de Rede / Secc. (R)',
+    shortLabel: 'Bloco R',
+    defaultStatus: 'EXISTENTE',
+    dxfBlockName: 'FIM_REDE_R',
+    dxfLayer: 'CHAVES',
+    defaultLabel: 'R',
+  },
+  {
+    kind: 'FIM_REDE_R1',
+    category: 'MANOBRA_IP',
+    name: 'Fim de Rede / Secc. (R1)',
+    shortLabel: 'Bloco R1',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'FIM_REDE_R1',
+    dxfLayer: 'CHAVES',
+    defaultLabel: 'R1',
+  },
+  {
+    kind: 'FIM_REDE_R2',
+    category: 'MANOBRA_IP',
+    name: 'Fim de Rede / Secc. (R2)',
+    shortLabel: 'Bloco R2',
+    defaultStatus: 'RETIRAR',
+    dxfBlockName: 'FIM_REDE_R2',
+    dxfLayer: 'CHAVES',
+    defaultLabel: 'R2',
+  },
+  {
+    kind: 'FIM_REDE_S2',
+    category: 'MANOBRA_IP',
+    name: 'Seccionamento / Bloco S2',
+    shortLabel: 'Bloco S2',
+    defaultStatus: 'EXISTENTE',
+    dxfBlockName: 'FIM_REDE_S2',
+    dxfLayer: 'CHAVES',
+    defaultLabel: 'S2',
+  },
+];
+
+export const ALL_CEMIG_CAD_BLOCKS: CemigBlockDefinition[] = [
+  ...CEMIG_BLOCK_CATALOG,
+  ...CEMIG_EXTENDED_CAD_BLOCKS,
+];
+
 export function findCemigBlockDefinition(
   kind: CemigBlockKind,
 ): CemigBlockDefinition {
   return (
-    CEMIG_BLOCK_CATALOG.find((b) => b.kind === kind) ?? CEMIG_BLOCK_CATALOG[0]
+    ALL_CEMIG_CAD_BLOCKS.find((b) => b.kind === kind) ?? ALL_CEMIG_CAD_BLOCKS[0]
   );
 }
 

@@ -136,10 +136,18 @@ import {
   resolvePoleSymbolKind,
 } from './CroquiSymbols';
 import {
-  CEMIG_BLOCK_CATALOG,
+  ALL_CEMIG_CAD_BLOCKS,
   CEMIG_BLOCK_CATEGORY_LABELS,
   findCemigBlockDefinition,
 } from '../lib/cemigBlocksCatalog';
+import {
+  buildPolylineSvgD,
+  buildSmoothSvgPath,
+  computeParallelOffsetPolyline,
+  computeSubterraneanHashMarks,
+  evaluatePolylineMidAndAngle,
+  sampleSpanCurvePoints,
+} from '../lib/cemigCadGeometry';
 import {
   collectProjectLuminaireLegend,
   formatCleanLuminaireBalloon,
@@ -289,6 +297,7 @@ interface CroquiWorkspaceProps {
       blockRotationDeg?: number;
       rotationDeg?: number;
       blockScale?: number;
+      assemblyLocked?: boolean;
       guyingAnchors?: GuyingAnchor[];
       guyWireAzimuthDeg?: number;
       ladoPrBt?: PrBtSide;
@@ -467,6 +476,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     active: boolean;
     points: VectorDrawingPoint[];
   } | null>(null);
+  const spanCurveDragRef = useRef<{
+    active: boolean;
+    spanId: string;
+    easting: number;
+    northing: number;
+  } | null>(null);
   const labelDragRef = useRef<{
     active: boolean;
     key: string;
@@ -504,9 +519,16 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     deg: number;
   } | null>(null);
   const [drawLayer, setDrawLayer] = useState<VectorDrawingLayer>('MEIO_FIO_RUA');
-  const [drawWidth, setDrawWidth] = useState<number>(2.5);
-  const [drawColor, setDrawColor] = useState<string>('#F8FAFC');
+  const [drawWidth, setDrawWidth] = useState<number>(3);
+  const [drawColor, setDrawColor] = useState<string>('#2563EB');
   const [drawDashStyle, setDrawDashStyle] = useState<'SOLID' | 'DASHED'>('SOLID');
+  const [showVectorDrawings, setShowVectorDrawings] = useState<boolean>(true);
+  const [activeCurveSpanId, setActiveCurveSpanId] = useState<string | null>(null);
+  const [draggingSpanCurvePos, setDraggingSpanCurvePos] = useState<{
+    spanId: string;
+    easting: number;
+    northing: number;
+  } | null>(null);
   const [activeDrawPoints, setActiveDrawPoints] = useState<VectorDrawingPoint[]>([]);
   const [hoverSvgPos, setHoverSvgPos] = useState<{ x: number; y: number } | null>(null);
   const [snapEnabled, setSnapEnabled] = useState<boolean>(true);
@@ -544,6 +566,25 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       const clamped = Math.max(0.7, Math.min(2.0, Number(nextScale.toFixed(2))));
       setLabelScale(clamped);
       onUpdateProjectCroquiSettings?.({ labelScale: clamped });
+    },
+    [onUpdateProjectCroquiSettings],
+  );
+  const [symbolScale, setSymbolScale] = useState<number>(() =>
+    Math.max(0.5, Math.min(2.5, project.croquiSettings?.symbolScale ?? 1)),
+  );
+  useEffect(() => {
+    const saved = project.croquiSettings?.symbolScale;
+    if (typeof saved === 'number' && Number.isFinite(saved)) {
+      setSymbolScale(Math.max(0.5, Math.min(2.5, saved)));
+    } else {
+      setSymbolScale(1);
+    }
+  }, [project.id, project.croquiSettings?.symbolScale]);
+  const applySymbolScale = useCallback(
+    (nextScale: number) => {
+      const clamped = Math.max(0.5, Math.min(2.5, Number(nextScale.toFixed(2))));
+      setSymbolScale(clamped);
+      onUpdateProjectCroquiSettings?.({ symbolScale: clamped });
     },
     [onUpdateProjectCroquiSettings],
   );
@@ -670,6 +711,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   const [editSpanCrossing, setEditSpanCrossing] = useState('');
   const [editSpanLowestHeight, setEditSpanLowestHeight] = useState('');
   const [editSpanNeutralHeight, setEditSpanNeutralHeight] = useState('');
+  const [editSpanInvertParallel, setEditSpanInvertParallel] = useState(false);
+  const [editSpanDeadEndStart, setEditSpanDeadEndStart] = useState<'NONE' | 'MT' | 'BT' | 'BOTH'>('NONE');
+  const [editSpanDeadEndEnd, setEditSpanDeadEndEnd] = useState<'NONE' | 'MT' | 'BT' | 'BOTH'>('NONE');
   const [editSpanVegInterference, setEditSpanVegInterference] = useState<
     'SEM_INTERFERENCIA' | 'PODA_LEVE' | 'PODA_PESADA_SUPRESSAO'
   >('SEM_INTERFERENCIA');
@@ -995,6 +1039,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   // raio equivalente a 2.2m no mundo UTM, limitado entre 4px (mín.) e 10px (máx.) na tela (raio nativo do símbolo = 9px).
   const poleRadiusPx = Math.max(4, Math.min(10, 2.2 * proj.scalePxPerM));
   const visualZoomScale = Number((poleRadiusPx / 9).toFixed(3));
+  const effectiveSymbolScale = Number((visualZoomScale * symbolScale).toFixed(3));
 
   // Escala compacta proporcional dos blocos de informação / etiquetas:
   // acompanha diretamente o controle manual A- (70%) .. 1:1 .. A+ (200%) sem cobrir postes vizinhos.
@@ -1377,6 +1422,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     setEditSpanNeutralHeight(
       sp.neutralHeightM !== undefined ? String(sp.neutralHeightM) : '',
     );
+    setEditSpanInvertParallel(Boolean(sp.invertParallelOrder));
+    setEditSpanDeadEndStart(sp.deadEndStart ?? 'NONE');
+    setEditSpanDeadEndEnd(sp.deadEndEnd ?? 'NONE');
     setEditSpanVegInterference(sp.vegetationInterference ?? 'SEM_INTERFERENCIA');
     setEditSpanBuildingClearance(
       sp.buildingClearance ?? createDefaultBuildingClearance(),
@@ -1417,6 +1465,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         editSpanNeutralHeight.trim() && Number.isFinite(parsedNeutral) && parsedNeutral > 0
           ? Number(parsedNeutral.toFixed(2))
           : undefined,
+      invertParallelOrder: editSpanNet === 'MT_BT' && editSpanInvertParallel ? true : undefined,
+      deadEndStart: editSpanDeadEndStart !== 'NONE' ? editSpanDeadEndStart : undefined,
+      deadEndEnd: editSpanDeadEndEnd !== 'NONE' ? editSpanDeadEndEnd : undefined,
       vegetationInterference:
         editSpanVegInterference === 'SEM_INTERFERENCIA'
           ? undefined
@@ -1772,8 +1823,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       tool: strokeTool,
       colorHex: drawColor,
       strokeWidth: drawWidth,
-      dashStyle:
-        drawLayer === 'CERCA_DIVISA' ? drawDashStyle : undefined,
+      dashStyle: drawDashStyle,
       closed,
       points: pts,
       createdAt: new Date().toISOString(),
@@ -2168,6 +2218,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               ...latestLabelOffsetsRef.current,
             },
             labelScale,
+            symbolScale,
             gridStyle,
             showGrid: gridStyle !== 'OFF',
           },
@@ -2748,6 +2799,27 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       return;
     }
 
+    if (spanCurveDragRef.current?.active) {
+      setInteractingState(true);
+      const { x: svgX, y: svgY } = clientPointToSvgCoords(
+        svgEl,
+        e.clientX,
+        e.clientY,
+        W,
+        H,
+      );
+      const utm = proj.toUtm(svgX, svgY);
+      const nextPos = {
+        spanId: spanCurveDragRef.current.spanId,
+        easting: Number(utm.easting.toFixed(3)),
+        northing: Number(utm.northing.toFixed(3)),
+      };
+      spanCurveDragRef.current.easting = nextPos.easting;
+      spanCurveDragRef.current.northing = nextPos.northing;
+      setDraggingSpanCurvePos(nextPos);
+      return;
+    }
+
     if (poleDragRef.current?.active) {
       const dxPx = e.clientX - poleDragRef.current.startX;
       const dyPx = e.clientY - poleDragRef.current.startY;
@@ -2980,6 +3052,24 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         });
       }
       setDraggingLabel(null);
+      return;
+    }
+
+    if (spanCurveDragRef.current?.active) {
+      const activeCurve = spanCurveDragRef.current;
+      spanCurveDragRef.current = null;
+      setDraggingSpanCurvePos(null);
+      setInteractingState(false);
+      const targetSp = spans.find((s) => s.id === activeCurve.spanId);
+      if (targetSp) {
+        void onUpdateSpan({
+          ...targetSp,
+          curveControlUtm: {
+            easting: activeCurve.easting,
+            northing: activeCurve.northing,
+          },
+        });
+      }
       return;
     }
 
@@ -3622,6 +3712,54 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               title="Aumentar blocos de informação (máx. 200%)"
             >
               A+
+            </button>
+          </div>
+
+          {/* Escala Global dos Símbolos de Postes e Acessórios (0.5x a 2.5x) */}
+          <div
+            className="flex items-center gap-1 border-l border-slate-700 pl-1.5"
+            title="Escala manual dos símbolos de postes e acessórios (0.5x a 2.5x)"
+          >
+            <span className="hidden lg:inline text-[10px] font-bold opacity-70">Símbolos:</span>
+            <button
+              type="button"
+              onClick={() => applySymbolScale(symbolScale - 0.15)}
+              disabled={symbolScale <= 0.5}
+              className="px-1.5 py-1 rounded-lg border border-slate-700 text-[11px] font-black disabled:opacity-40 hover:border-amber-400"
+              title="Reduzir símbolos (mín. 0.5x)"
+            >
+              -
+            </button>
+            <input
+              type="range"
+              min={0.5}
+              max={2.5}
+              step={0.1}
+              value={symbolScale}
+              onChange={(e) => applySymbolScale(Number(e.target.value))}
+              className="w-16 accent-amber-500 hidden sm:inline"
+              title={`Escala de símbolos: ${symbolScale.toFixed(1)}x`}
+            />
+            <button
+              type="button"
+              onClick={() => applySymbolScale(1)}
+              className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold ${
+                symbolScale === 1
+                  ? 'border-amber-500/60 text-amber-300 bg-amber-500/10'
+                  : 'border-slate-700 hover:border-amber-400'
+              }`}
+              title="Restaurar escala padrão 1.0x dos símbolos"
+            >
+              {symbolScale.toFixed(1)}x
+            </button>
+            <button
+              type="button"
+              onClick={() => applySymbolScale(symbolScale + 0.15)}
+              disabled={symbolScale >= 2.5}
+              className="px-1.5 py-1 rounded-lg border border-slate-700 text-[11px] font-black disabled:opacity-40 hover:border-amber-400"
+              title="Ampliar símbolos (máx. 2.5x)"
+            >
+              +
             </button>
           </div>
 
@@ -4383,41 +4521,76 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     <option value="CERCA_DIVISA">Camada: Muro / Divisa Lote (DXF DIVISAS_LOTES)</option>
                     <option value="ANOTACAO">Camada: Anotação Livre</option>
                   </select>
-                  {drawLayer === 'CERCA_DIVISA' && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDrawDashStyle((d) => (d === 'DASHED' ? 'SOLID' : 'DASHED'))
-                      }
-                      className="px-2 py-1 rounded border border-slate-600 text-[11px] font-bold"
-                    >
-                      Traço: {drawDashStyle === 'DASHED' ? 'Tracejado' : 'Contínuo'}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDrawDashStyle((d) => (d === 'DASHED' ? 'SOLID' : 'DASHED'))
+                    }
+                    className={`px-2 py-1 rounded border text-[11px] font-bold ${
+                      drawDashStyle === 'DASHED'
+                        ? 'bg-sky-500/20 border-sky-400 text-sky-300'
+                        : 'border-slate-600'
+                    }`}
+                  >
+                    Traço: {drawDashStyle === 'DASHED' ? 'Tracejado' : 'Contínuo'}
+                  </button>
                   <select
                     value={drawWidth}
                     onChange={(e) => setDrawWidth(Number(e.target.value))}
                     className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs"
                   >
-                    <option value={1.5}>Espessura 1.5px</option>
-                    <option value={2.5}>Espessura 2.5px</option>
-                    <option value={4}>Espessura 4px</option>
-                    <option value={6}>Espessura 6px</option>
+                    <option value={1.5}>Espessura: Fina (1.5px)</option>
+                    <option value={3}>Espessura: Média (3px)</option>
+                    <option value={5}>Espessura: Grossa (5px)</option>
                   </select>
-                  <div className="flex items-center gap-1">
-                    {['#F8FAFC', '#FACC15', '#38BDF8', '#F97316', '#0F172A'].map((c) => (
+                  <div className="flex items-center gap-1" title="Cores da Caneta Livre">
+                    {(
+                      [
+                        ['#2563EB', 'Azul'],
+                        ['#EF4444', 'Vermelho'],
+                        ['#22C55E', 'Verde'],
+                        ['#FACC15', 'Amarelo'],
+                        ['#F8FAFC', 'Branco'],
+                        ['#0F172A', 'Preto'],
+                        ['#06B6D4', 'Ciano'],
+                      ] as const
+                    ).map(([c, lbl]) => (
                       <button
                         key={c}
                         type="button"
                         onClick={() => setDrawColor(c)}
                         className={`w-5 h-5 rounded-full border-2 ${
-                          drawColor === c ? 'border-emerald-400 scale-110' : 'border-slate-600'
+                          drawColor === c ? 'border-amber-400 scale-110' : 'border-slate-600'
                         }`}
                         style={{ backgroundColor: c }}
-                        title={`Cor ${c}`}
+                        title={lbl}
                       />
                     ))}
                   </div>
+                  {onDeleteVectorDrawing && vectorDrawings.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const lastStroke = vectorDrawings[vectorDrawings.length - 1];
+                        if (lastStroke) void onDeleteVectorDrawing(lastStroke.id);
+                      }}
+                      className="px-2 py-1 rounded border border-amber-500/50 bg-amber-500/15 text-amber-300 text-[11px] font-bold"
+                      title="Desfazer último traço livre desenhado"
+                    >
+                      Desfazer Traço
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowVectorDrawings((v) => !v)}
+                    className={`px-2 py-1 rounded border text-[11px] font-bold ${
+                      showVectorDrawings
+                        ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                        : 'border-slate-600 opacity-70'
+                    }`}
+                  >
+                    {showVectorDrawings ? 'Traços: Visíveis' : 'Traços: Ocultos'}
+                  </button>
                 </>
               )}
               {(tool === 'DRAW_POLYLINE' || tool === 'DRAW_POLYGON') &&
@@ -4728,7 +4901,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
           </div>
 
           <div className="flex gap-2 overflow-x-auto pb-1 havoc-scroll">
-            {CEMIG_BLOCK_CATALOG.filter(
+            {ALL_CEMIG_CAD_BLOCKS.filter(
               (b) =>
                 blocksCategoryFilter === 'ALL' ||
                 b.category === blocksCategoryFilter,
@@ -4874,6 +5047,42 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   className="w-24 accent-amber-500"
                   title="Ângulo de rotação em graus"
                 />
+                <input
+                  type="number"
+                  min={0}
+                  max={359}
+                  step={1}
+                  value={curDeg}
+                  onChange={(e) => applyDeg(Number(e.target.value) || 0)}
+                  className="w-14 px-1.5 py-0.5 rounded border border-slate-700 bg-slate-950 font-mono text-[11px] text-center"
+                  title="Ângulo exato (0° a 359°)"
+                />
+                <button
+                  type="button"
+                  onClick={() => applyDeg(curDeg + 180)}
+                  className="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/60 text-cyan-300 font-bold text-[10px]"
+                  title="Espelhar/girar todo o conjunto em 180° para o lado oposto da via"
+                >
+                  Lado Oposto (180°)
+                </button>
+                {polePt && onUpdatePointBlockTransform && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onUpdatePointBlockTransform(polePt.id, {
+                        assemblyLocked: !(polePt.assemblyLocked !== false),
+                      })
+                    }
+                    className={`px-2 py-0.5 rounded border font-bold text-[10px] ${
+                      polePt.assemblyLocked !== false
+                        ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+                        : 'bg-amber-500/20 border-amber-400/60 text-amber-300'
+                    }`}
+                    title="Travado: gira postes e acessórios em bloco único | Solto: permite orientar equipamentos separado"
+                  >
+                    {polePt.assemblyLocked !== false ? 'Conjunto: Travado' : 'Conjunto: Solto'}
+                  </button>
+                )}
                 <div className="flex items-center gap-1">
                   {([-90, -45, -15, 15, 45, 90] as const).map((delta) => (
                     <button
@@ -5533,85 +5742,92 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
             )}
 
             {/* User-Drawn Vector Strokes (Streets, Curbs, Lots, Dividers) */}
-            {vectorDrawings
-              .filter((stroke) => {
-                if (stroke.layer === 'MEIO_FIO_RUA') return layerVisibility.curbs;
-                if (
-                  stroke.layer === 'EDIFICACAO_LOTE' ||
-                  stroke.layer === 'CERCA_DIVISA'
-                ) {
-                  return layerVisibility.buildingsAndFences;
-                }
-                return true;
-              })
-              .map((stroke) => {
-              if (stroke.points.length < 2) return null;
-              const ptsSvg = stroke.points.map((p) => proj.toSvg(p.easting, p.northing));
-              const d = ptsSvg
-                .map((s, idx) => `${idx === 0 ? 'M' : 'L'} ${s.x.toFixed(1)} ${s.y.toFixed(1)}`)
-                .join(' ');
-              const pathD = stroke.closed ? `${d} Z` : d;
-              const col = mapStrokeColorForBg(stroke.colorHex, isLightPaper);
-              const isBuildingFill = stroke.layer === 'EDIFICACAO_LOTE' && stroke.closed;
-              const isDashed =
-                stroke.layer === 'CERCA_DIVISA' && stroke.dashStyle !== 'SOLID';
-              return (
-                <g
-                  key={stroke.id}
-                  onClick={(ev) => {
-                    if (tool === 'ERASE_DRAWING' && onDeleteVectorDrawing) {
-                      ev.stopPropagation();
-                      historyRef.current.push({ type: 'DELETE_VECTOR', stroke });
-                      bumpHistory();
-                      void onDeleteVectorDrawing(stroke.id);
-                    }
-                  }}
-                  className={tool === 'ERASE_DRAWING' ? 'cursor-pointer' : undefined}
-                >
-                  {tool === 'ERASE_DRAWING' && (
+            {(showVectorDrawings || tool === 'ERASE_DRAWING') &&
+              vectorDrawings
+                .filter((stroke) => {
+                  if (stroke.layer === 'MEIO_FIO_RUA') return layerVisibility.curbs;
+                  if (
+                    stroke.layer === 'EDIFICACAO_LOTE' ||
+                    stroke.layer === 'CERCA_DIVISA'
+                  ) {
+                    return layerVisibility.buildingsAndFences;
+                  }
+                  return true;
+                })
+                .map((stroke) => {
+                if (stroke.points.length < 2) return null;
+                const ptsSvg = stroke.points.map((p) => proj.toSvg(p.easting, p.northing));
+                const pathD =
+                  stroke.tool === 'FREEHAND'
+                    ? buildSmoothSvgPath(ptsSvg, Boolean(stroke.closed))
+                    : buildPolylineSvgD(ptsSvg, Boolean(stroke.closed));
+                const col = mapStrokeColorForBg(stroke.colorHex, isLightPaper);
+                const isBuildingFill = stroke.layer === 'EDIFICACAO_LOTE' && stroke.closed;
+                const isDashed =
+                  stroke.dashStyle === 'DASHED' ||
+                  (stroke.layer === 'CERCA_DIVISA' && stroke.dashStyle !== 'SOLID');
+                return (
+                  <g
+                    key={stroke.id}
+                    onClick={(ev) => {
+                      if (tool === 'ERASE_DRAWING' && onDeleteVectorDrawing) {
+                        ev.stopPropagation();
+                        historyRef.current.push({ type: 'DELETE_VECTOR', stroke });
+                        bumpHistory();
+                        void onDeleteVectorDrawing(stroke.id);
+                      }
+                    }}
+                    className={tool === 'ERASE_DRAWING' ? 'cursor-pointer' : undefined}
+                  >
+                    {tool === 'ERASE_DRAWING' && (
+                      <path
+                        d={pathD}
+                        fill="none"
+                        stroke="transparent"
+                        strokeWidth={Math.max(14, stroke.strokeWidth + 8)}
+                      />
+                    )}
                     <path
                       d={pathD}
-                      fill="none"
-                      stroke="transparent"
-                      strokeWidth={Math.max(14, stroke.strokeWidth + 8)}
+                      fill={
+                        isBuildingFill
+                          ? 'url(#croqui-building-hatch)'
+                          : stroke.closed
+                            ? `${col}18`
+                            : 'none'
+                      }
+                      stroke={col}
+                      strokeWidth={stroke.strokeWidth}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeDasharray={isDashed ? '6 4' : undefined}
                     />
-                  )}
-                  <path
-                    d={pathD}
-                    fill={
-                      isBuildingFill
-                        ? 'url(#croqui-building-hatch)'
-                        : stroke.closed
-                          ? `${col}18`
-                          : 'none'
-                    }
-                    stroke={col}
-                    strokeWidth={stroke.strokeWidth}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeDasharray={isDashed ? '6 4' : undefined}
-                  />
-                </g>
-              );
-            })}
+                  </g>
+                );
+              })}
 
             {/* Live Active Vector Drawing Draft */}
             {activeDrawPoints.length > 0 && (
               <g data-havoc-ui-only="true" pointerEvents="none">
                 {activeDrawPoints.length >= 2 && (
                   <path
-                    d={activeDrawPoints
-                      .map((p, idx) => {
-                        const s = proj.toSvg(p.easting, p.northing);
-                        return `${idx === 0 ? 'M' : 'L'} ${s.x.toFixed(1)} ${s.y.toFixed(1)}`;
-                      })
-                      .join(' ')}
+                    d={
+                      tool === 'DRAW_FREEHAND'
+                        ? buildSmoothSvgPath(
+                            activeDrawPoints.map((p) => proj.toSvg(p.easting, p.northing)),
+                            false,
+                          )
+                        : buildPolylineSvgD(
+                            activeDrawPoints.map((p) => proj.toSvg(p.easting, p.northing)),
+                            false,
+                          )
+                    }
                     fill={tool === 'DRAW_POLYGON' ? `${drawColor}22` : 'none'}
                     stroke={mapStrokeColorForBg(drawColor, isLightPaper)}
                     strokeWidth={drawWidth}
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    strokeDasharray="4 3"
+                    strokeDasharray={drawDashStyle === 'DASHED' ? '6 4' : '4 3'}
                   />
                 )}
                 {activeDrawPoints.map((p, idx) => {
@@ -5829,6 +6045,19 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   : b;
               const p1 = proj.toSvg(effA.easting, effA.northing);
               const p2 = proj.toSvg(effB.easting, effB.northing);
+              const liveCtrlUtm =
+                draggingSpanCurvePos?.spanId === sp.id
+                  ? { easting: draggingSpanCurvePos.easting, northing: draggingSpanCurvePos.northing }
+                  : sp.curveControlUtm;
+              const ctrlSvg = liveCtrlUtm
+                ? proj.toSvg(liveCtrlUtm.easting, liveCtrlUtm.northing)
+                : null;
+              const vertsSvg = (sp.curveVerticesUtm ?? []).map((v) =>
+                proj.toSvg(v.easting, v.northing),
+              );
+              const spanPts = sampleSpanCurvePoints(p1, p2, ctrlSvg, vertsSvg, 22);
+              const spanPathD = buildPolylineSvgD(spanPts, false);
+              const curveMidInfo = evaluatePolylineMidAndAngle(spanPts);
               const color =
                 sp.status === 'IMPLANTAR'
                   ? CAD_COLORS.RED
@@ -5842,12 +6071,16 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               const midWorldE = (effA.easting + effB.easting) / 2;
               const midWorldN = (effA.northing + effB.northing) / 2;
               const defaultSpanDx =
-                isMovingSpan || !layout ? 0 : layout.x - (p1.x + p2.x) / 2;
+                isMovingSpan || ctrlSvg || !layout ? 0 : layout.x - (p1.x + p2.x) / 2;
               const defaultSpanDy =
-                isMovingSpan || !layout ? 0 : layout.y - (p1.y + p2.y) / 2;
+                isMovingSpan || ctrlSvg || !layout ? 0 : layout.y - (p1.y + p2.y) / 2;
+              const midAnchorUtm =
+                ctrlSvg || vertsSvg.length > 0
+                  ? proj.toUtm(curveMidInfo.mid.x, curveMidInfo.mid.y)
+                  : { easting: midWorldE, northing: midWorldN };
               const spanLbl = resolveLabelPosition(
-                midWorldE,
-                midWorldN,
+                midAnchorUtm.easting,
+                midAnchorUtm.northing,
                 defaultSpanDx,
                 defaultSpanDy,
                 `span:${sp.id}`,
@@ -5858,16 +6091,25 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               const ly = spanLbl.y;
               const spanNeedsLeader =
                 spanLbl.hasCustomOffset && Math.hypot(spanLbl.dx, spanLbl.dy) > 5;
-              const angle = layout?.angleDeg ?? 0;
+              const angle =
+                ctrlSvg || vertsSvg.length > 0
+                  ? curveMidInfo.angleDeg
+                  : layout?.angleDeg ?? curveMidInfo.angleDeg;
               const liveLengthM = isMovingSpan
                 ? Number(utmDistanceM(effA, effB).toFixed(2))
                 : sp.lengthM;
-              const labelText = formatSpanCroquiLabel({
+              const rawSpanLbl = formatSpanCroquiLabel({
                 ...sp,
                 lengthM: liveLengthM,
               });
-              const boxW = Math.max(88, Math.min(260, labelText.length * 6.5 + 18));
+              const labelText =
+                sp.neutralHeightM && (sp.networkType === 'MT_BT' || sp.networkType === 'BT')
+                  ? `${rawSpanLbl} | H(N):${sp.neutralHeightM}m`
+                  : rawSpanLbl;
+              const boxW = Math.max(88, Math.min(280, labelText.length * 6.5 + 18));
               const isEditingThis = editingSpan?.id === sp.id;
+              const showCurveHandle =
+                activeCurveSpanId === sp.id || isEditingThis || Boolean(ctrlSvg);
 
               return (
                 <g
@@ -5880,32 +6122,28 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   className="cursor-pointer"
                 >
                   {/* Halo stroke for high visibility over satellite */}
-                  <line
-                    x1={p1.x}
-                    y1={p1.y}
-                    x2={p2.x}
-                    y2={p2.y}
+                  <path
+                    d={spanPathD}
+                    fill="none"
                     stroke={isEditingThis ? '#F59E0B' : '#090D16'}
                     strokeWidth={isEditingThis ? 7 : 5.5}
                     opacity={isEditingThis ? 0.9 : basemapMode === 'SATELLITE' ? 0.55 : 0}
                   />
                   {/* Invisible wide hit target for easy touch selection */}
-                  <line
-                    x1={p1.x}
-                    y1={p1.y}
-                    x2={p2.x}
-                    y2={p2.y}
+                  <path
+                    d={spanPathD}
+                    fill="none"
                     stroke="transparent"
                     strokeWidth={14}
                   />
                   {(() => {
                     const isSubterranean = sp.installationType === 'SUBTERRANEO';
-                    const dashPattern = isSubterranean
-                      ? '9 4 3 4'
-                      : sp.spanStyle === 'MT_PROJ'
-                        ? '10 4 2 4'
-                        : sp.spanStyle === 'MT_RETIRAR' || sp.status === 'RETIRAR'
-                          ? '7 5'
+                    const isMtBtParallel = !isSubterranean && sp.networkType === 'MT_BT';
+                    const dashPattern =
+                      sp.spanStyle === 'MT_RETIRAR' || sp.status === 'RETIRAR'
+                        ? '7 5'
+                        : sp.networkType === 'MT' || sp.spanStyle === 'MT_PROJ'
+                          ? '8 5'
                           : sp.spanStyle === 'ESTAI'
                             ? '4 3'
                             : sp.spanStyle === 'REDE_IP'
@@ -5913,32 +6151,98 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                               : undefined;
                     const strokeW =
                       sp.spanStyle === 'MT_EXIST'
-                        ? 4
+                        ? 3.8
                         : sp.spanStyle === 'ESTAI'
                           ? 2.2
-                          : 3.5;
-                    const strokeColor = isSubterranean ? '#F59E0B' : color;
+                          : 3.3;
+                    const strokeColor = color;
                     const showRemoveX =
                       sp.spanStyle === 'MT_RETIRAR' || sp.status === 'RETIRAR';
                     const segLenPx = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+                    const subTicks = isSubterranean
+                      ? computeSubterraneanHashMarks(spanPts, 12, 5.5)
+                      : [];
+                    const mtOffPx = sp.invertParallelOrder ? 4.2 : -4.2;
+                    const mtParallelD = isMtBtParallel
+                      ? buildPolylineSvgD(computeParallelOffsetPolyline(spanPts, mtOffPx), false)
+                      : '';
+                    const btParallelD = isMtBtParallel
+                      ? buildPolylineSvgD(computeParallelOffsetPolyline(spanPts, -mtOffPx), false)
+                      : '';
                     const xMarks =
-                      showRemoveX && segLenPx > 28
-                        ? [0.33, 0.67].map((t) => ({
-                            x: p1.x + (p2.x - p1.x) * t,
-                            y: p1.y + (p2.y - p1.y) * t,
-                          }))
+                      showRemoveX && segLenPx > 28 && spanPts.length >= 4
+                        ? [0.33, 0.67].map((t) =>
+                            spanPts[Math.min(spanPts.length - 1, Math.max(0, Math.round((spanPts.length - 1) * t)))],
+                          )
                         : [];
+
+                    const renderEndpointDeadEnd = (
+                      anchor: { x: number; y: number },
+                      toward: { x: number; y: number },
+                      mode?: 'NONE' | 'MT' | 'BT' | 'BOTH',
+                    ) => {
+                      if (!mode || mode === 'NONE') return null;
+                      const deg = (Math.atan2(toward.y - anchor.y, toward.x - anchor.x) * 180) / Math.PI;
+                      const rad = (deg * Math.PI) / 180;
+                      const list: number[] = [];
+                      if (mode === 'MT' || mode === 'BOTH') list.push(isMtBtParallel ? mtOffPx : 0);
+                      if (mode === 'BT' || mode === 'BOTH') list.push(isMtBtParallel ? -mtOffPx : 0);
+                      return list.map((off, idx) => {
+                        const ax = anchor.x - Math.sin(rad) * off;
+                        const ay = anchor.y + Math.cos(rad) * off;
+                        return (
+                          <g key={`dea-${idx}`} transform={`translate(${ax},${ay}) rotate(${deg})`}>
+                            <polygon points="8,0 16,-4.2 16,4.2" fill={strokeColor} />
+                          </g>
+                        );
+                      });
+                    };
+
                     return (
                       <>
-                        <line
-                          x1={p1.x}
-                          y1={p1.y}
-                          x2={p2.x}
-                          y2={p2.y}
-                          stroke={strokeColor}
-                          strokeWidth={strokeW}
-                          strokeDasharray={dashPattern}
-                        />
+                        {isMtBtParallel ? (
+                          <>
+                            <path
+                              d={mtParallelD}
+                              fill="none"
+                              stroke={strokeColor}
+                              strokeWidth={3.1}
+                              strokeDasharray="8 5"
+                            />
+                            <path
+                              d={btParallelD}
+                              fill="none"
+                              stroke={strokeColor}
+                              strokeWidth={2.5}
+                            />
+                          </>
+                        ) : (
+                          <path
+                            d={spanPathD}
+                            fill="none"
+                            stroke={strokeColor}
+                            strokeWidth={strokeW}
+                            strokeDasharray={isSubterranean ? undefined : dashPattern}
+                          />
+                        )}
+                        {subTicks.map((tk, ti) => (
+                          <line
+                            key={`stk-${sp.id}-${ti}`}
+                            x1={tk.x1}
+                            y1={tk.y1}
+                            x2={tk.x2}
+                            y2={tk.y2}
+                            stroke={strokeColor}
+                            strokeWidth={2.1}
+                          />
+                        ))}
+                        {spanPts.length >= 2 && renderEndpointDeadEnd(spanPts[0], spanPts[1], sp.deadEndStart)}
+                        {spanPts.length >= 2 &&
+                          renderEndpointDeadEnd(
+                            spanPts[spanPts.length - 1],
+                            spanPts[spanPts.length - 2],
+                            sp.deadEndEnd,
+                          )}
                         {ep.isOpenEnd && (
                           <circle
                             cx={p2.x}
@@ -5969,6 +6273,39 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                             <line x1={-4} y1={4} x2={4} y2={-4} stroke={color} strokeWidth={1.8} />
                           </g>
                         ))}
+                        {showCurveHandle && (
+                          <g
+                            data-havoc-ui-only="true"
+                            onPointerDown={(ev) => {
+                              ev.stopPropagation();
+                              const hPos = ctrlSvg ?? curveMidInfo.mid;
+                              const hUtm = proj.toUtm(hPos.x, hPos.y);
+                              spanCurveDragRef.current = {
+                                active: true,
+                                spanId: sp.id,
+                                easting: hUtm.easting,
+                                northing: hUtm.northing,
+                              };
+                              setDraggingSpanCurvePos({
+                                spanId: sp.id,
+                                easting: hUtm.easting,
+                                northing: hUtm.northing,
+                              });
+                            }}
+                            onClick={(ev) => ev.stopPropagation()}
+                            className="cursor-grab active:cursor-grabbing"
+                          >
+                            <circle
+                              cx={(ctrlSvg ?? curveMidInfo.mid).x}
+                              cy={(ctrlSvg ?? curveMidInfo.mid).y}
+                              r={7}
+                              fill="#06B6D4"
+                              fillOpacity={0.9}
+                              stroke="#0F172A"
+                              strokeWidth={1.6}
+                            />
+                          </g>
+                        )}
                       </>
                     );
                   })()}
@@ -6541,11 +6878,14 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     </g>
                   )}
 
-                  {/* Exact Vector Pole Symbol + CEMIG ND-3.1 Composite Block scaled proportionally with zoom */}
-                  <g transform={visualZoomScale !== 1 ? `scale(${visualZoomScale})` : undefined}>
+                  {/* Exact Vector Pole Symbol + CEMIG ND-3.1 Composite Block scaled proportionally with zoom & symbolScale */}
+                  <g transform={effectiveSymbolScale !== 1 ? `scale(${effectiveSymbolScale})` : undefined}>
                     <CroquiSymbol
                       kind={symKind}
                       status={pt.status}
+                      poleType={pt.poleType}
+                      isConcreted={pt.isConcreted}
+                      ipSupportType={pt.ipSupportType}
                       rotationDeg={
                         rotatingPreviewDeg?.type === 'POLE' && rotatingPreviewDeg.id === pt.id
                           ? rotatingPreviewDeg.deg
@@ -8021,7 +8361,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   </g>
                 )}
 
-                {vectorDrawings
+                {showVectorDrawings &&
+                  vectorDrawings
                   .filter((stroke) => {
                     if (stroke.layer === 'MEIO_FIO_RUA') return layerVisibility.curbs;
                     if (stroke.layer === 'EDIFICACAO_LOTE' || stroke.layer === 'CERCA_DIVISA') {
@@ -8032,16 +8373,19 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   .map((stroke) => {
                   if (stroke.points.length < 2) return null;
                   const ptsSvg = stroke.points.map((p) => proj.toSvg(p.easting, p.northing));
-                  const d = ptsSvg
-                    .map((s, idx) => `${idx === 0 ? 'M' : 'L'} ${s.x.toFixed(1)} ${s.y.toFixed(1)}`)
-                    .join(' ');
+                  const d =
+                    stroke.tool === 'FREEHAND'
+                      ? buildSmoothSvgPath(ptsSvg, Boolean(stroke.closed))
+                      : buildPolylineSvgD(ptsSvg, Boolean(stroke.closed));
                   const col = mapStrokeColorForBg(stroke.colorHex, true);
                   const isBuildingFill = stroke.layer === 'EDIFICACAO_LOTE' && stroke.closed;
-                  const isDashed = stroke.layer === 'CERCA_DIVISA' && stroke.dashStyle !== 'SOLID';
+                  const isDashed =
+                    stroke.dashStyle === 'DASHED' ||
+                    (stroke.layer === 'CERCA_DIVISA' && stroke.dashStyle !== 'SOLID');
                   return (
                     <path
                       key={`m-vd-${stroke.id}`}
-                      d={stroke.closed ? `${d} Z` : d}
+                      d={d}
                       fill={isBuildingFill ? 'url(#croqui-building-hatch-mirror)' : stroke.closed ? `${col}15` : 'none'}
                       stroke={col}
                       strokeWidth={stroke.strokeWidth}
@@ -8071,6 +8415,18 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   const b = ep.end;
                   const p1 = proj.toSvg(a.easting, a.northing);
                   const p2 = proj.toSvg(b.easting, b.northing);
+                  const ctrlSvg = sp.curveControlUtm
+                    ? proj.toSvg(sp.curveControlUtm.easting, sp.curveControlUtm.northing)
+                    : null;
+                  const vertsSvg = (sp.curveVerticesUtm ?? []).map((v) =>
+                    proj.toSvg(v.easting, v.northing),
+                  );
+                  const mSpanPts = sampleSpanCurvePoints(p1, p2, ctrlSvg, vertsSvg, 20);
+                  const mPathD = buildPolylineSvgD(mSpanPts, false);
+                  const mMidInfo = evaluatePolylineMidAndAngle(mSpanPts);
+                  const isSubt = sp.installationType === 'SUBTERRANEO';
+                  const isMtBt = !isSubt && sp.networkType === 'MT_BT';
+                  const mOff = sp.invertParallelOrder ? 4.0 : -4.0;
                   const col = resolveCadStatusColor(sp.status);
                   const layout = labelLayouts.spanLayouts.get(sp.id);
                   const spanLbl = resolveLabelPosition(
@@ -8084,27 +8440,61 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   const ly = spanLbl.y;
                   return (
                     <g key={`m-sp-${sp.id}`}>
-                      <line
-                        x1={p1.x}
-                        y1={p1.y}
-                        x2={p2.x}
-                        y2={p2.y}
-                        stroke={col}
-                        strokeWidth={3}
-                        strokeDasharray={sp.status === 'RETIRAR' ? '7 5' : undefined}
-                      />
-                      {spanLbl.hasCustomOffset && Math.hypot(spanLbl.dx, spanLbl.dy) > 5 && (
-                        <line
-                          x1={spanLbl.baseX}
-                          y1={spanLbl.baseY}
-                          x2={lx}
-                          y2={ly}
+                      {isMtBt ? (
+                        <>
+                          <path
+                            d={buildPolylineSvgD(computeParallelOffsetPolyline(mSpanPts, mOff), false)}
+                            fill="none"
+                            stroke={col}
+                            strokeWidth={2.9}
+                            strokeDasharray="8 5"
+                          />
+                          <path
+                            d={buildPolylineSvgD(computeParallelOffsetPolyline(mSpanPts, -mOff), false)}
+                            fill="none"
+                            stroke={col}
+                            strokeWidth={2.3}
+                          />
+                        </>
+                      ) : (
+                        <path
+                          d={mPathD}
+                          fill="none"
                           stroke={col}
-                          strokeWidth={0.9}
-                          strokeDasharray="2 2"
-                          opacity={0.85}
+                          strokeWidth={3}
+                          strokeDasharray={
+                            !isSubt && (sp.status === 'RETIRAR' || sp.networkType === 'MT')
+                              ? '7 5'
+                              : undefined
+                          }
                         />
                       )}
+                      {isSubt &&
+                        computeSubterraneanHashMarks(mSpanPts, 12, 5.2).map((tk, ti) => (
+                          <line
+                            key={`mstk-${sp.id}-${ti}`}
+                            x1={tk.x1}
+                            y1={tk.y1}
+                            x2={tk.x2}
+                            y2={tk.y2}
+                            stroke={col}
+                            strokeWidth={2}
+                          />
+                        ))}
+                      <g data-drag-target={`label-span:${sp.id}`} opacity={0.99}>
+                        {spanLbl.hasCustomOffset && Math.hypot(spanLbl.dx, spanLbl.dy) > 5 && (
+                          <line
+                            x1={spanLbl.baseX}
+                            y1={spanLbl.baseY}
+                            x2={lx}
+                            y2={ly}
+                            stroke={col}
+                            strokeWidth={0.9}
+                            strokeDasharray="2 2"
+                            opacity={0.85}
+                          />
+                        )}
+                      </g>
                       <g data-drag-target={`label-span:${sp.id}`}>
                         <g
                           transform={`translate(${lx},${ly}) rotate(${layout?.angleDeg ?? 0}) scale(${infoBlockScale})`}
@@ -8228,10 +8618,13 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   const mPoleLine0 = mPoleSpec ? `${pt.code} • ${mPoleSpec}` : pt.code;
                   return (
                     <g key={`m-pt-${pt.id}`} transform={`translate(${x},${y})`}>
-                      <g transform={visualZoomScale !== 1 ? `scale(${visualZoomScale})` : undefined}>
+                      <g transform={effectiveSymbolScale !== 1 ? `scale(${effectiveSymbolScale})` : undefined}>
                         <CroquiSymbol
                           kind={symKind}
                           status={pt.status}
+                          poleType={pt.poleType}
+                          isConcreted={pt.isConcreted}
+                          ipSupportType={pt.ipSupportType}
                           rotationDeg={
                             pt.rotationDeg ??
                             pt.blockRotationDeg ??
@@ -8888,6 +9281,117 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                       </button>
                     ))}
                   </div>
+                </div>
+              </div>
+
+              {/* Traçado Duplo MT/BT, Encabeçamento Independente & Cabo Maleável (Curvo) */}
+              <div className="rounded-xl border border-cyan-500/35 bg-cyan-500/10 p-2.5 space-y-2">
+                {editSpanNet === 'MT_BT' && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-cyan-300">
+                      Traçado Duplo (MT Tracejada + BT Contínua)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setEditSpanInvertParallel((v) => !v)}
+                      className={`px-2 py-1 rounded border text-[10px] font-black ${
+                        editSpanInvertParallel
+                          ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                          : 'border-cyan-500/50 text-cyan-200 bg-slate-950/60'
+                      }`}
+                    >
+                      Inverter Lado MT ↔ BT {editSpanInvertParallel ? '(BT↑ / MT↓)' : '(MT↑ / BT↓)'}
+                    </button>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[10px] font-bold opacity-75">Encabeçamento Origem</label>
+                    <div className="mt-1 grid grid-cols-4 gap-1">
+                      {(['NONE', 'MT', 'BT', 'BOTH'] as const).map((de) => (
+                        <button
+                          key={`des-${de}`}
+                          type="button"
+                          onClick={() => setEditSpanDeadEndStart(de)}
+                          className={`py-1 rounded border text-[9px] font-bold ${
+                            editSpanDeadEndStart === de
+                              ? 'bg-amber-500 text-slate-950 border-amber-300'
+                              : 'border-slate-700 bg-slate-950/60'
+                          }`}
+                        >
+                          {de === 'NONE' ? 'Nenhum' : de === 'BOTH' ? 'Ambas' : de}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold opacity-75">Encabeçamento Destino</label>
+                    <div className="mt-1 grid grid-cols-4 gap-1">
+                      {(['NONE', 'MT', 'BT', 'BOTH'] as const).map((de) => (
+                        <button
+                          key={`dee-${de}`}
+                          type="button"
+                          onClick={() => setEditSpanDeadEndEnd(de)}
+                          className={`py-1 rounded border text-[9px] font-bold ${
+                            editSpanDeadEndEnd === de
+                              ? 'bg-amber-500 text-slate-950 border-amber-300'
+                              : 'border-slate-700 bg-slate-950/60'
+                          }`}
+                        >
+                          {de === 'NONE' ? 'Nenhum' : de === 'BOTH' ? 'Ambas' : de}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ep = resolveSpanEndpoints(editingSpan, pointMap);
+                      if (!ep) return;
+                      const mx = (ep.start.easting + ep.end.easting) / 2;
+                      const my = (ep.start.northing + ep.end.northing) / 2;
+                      const dx = ep.end.easting - ep.start.easting;
+                      const dy = ep.end.northing - ep.start.northing;
+                      const d = Math.max(1, Math.hypot(dx, dy));
+                      const ctrl = editingSpan.curveControlUtm ?? {
+                        easting: Number((mx + (-dy / d) * Math.min(6, d * 0.2)).toFixed(3)),
+                        northing: Number((my + (dx / d) * Math.min(6, d * 0.2)).toFixed(3)),
+                      };
+                      await onUpdateSpan({ ...editingSpan, curveControlUtm: ctrl });
+                      setActiveCurveSpanId(editingSpan.id);
+                      setEditingSpan(null);
+                      setSnapshotStatus('Arraste a alça ciano no croqui para ajustar a curva do cabo/duto.');
+                      setTimeout(() => setSnapshotStatus(''), 3500);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-cyan-500 text-slate-950 font-black text-[10px]"
+                  >
+                    + Curvar Vão (Alça Bézier)
+                  </button>
+                  {(editingSpan.curveControlUtm || (editingSpan.curveVerticesUtm?.length ?? 0) > 0) && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await onUpdateSpan({
+                          ...editingSpan,
+                          curveControlUtm: undefined,
+                          curveVerticesUtm: undefined,
+                        });
+                        setEditingSpan({
+                          ...editingSpan,
+                          curveControlUtm: undefined,
+                          curveVerticesUtm: undefined,
+                        });
+                        if (activeCurveSpanId === editingSpan.id) setActiveCurveSpanId(null);
+                      }}
+                      className="px-2.5 py-1 rounded-lg border border-slate-600 bg-slate-900 font-bold text-[10px]"
+                    >
+                      Retificar Curva
+                    </button>
+                  )}
                 </div>
               </div>
 

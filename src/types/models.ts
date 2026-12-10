@@ -184,6 +184,8 @@ export interface ProjectCroquiSettings {
   labelOffsets?: Record<string, LabelOffsetEntry>;
   /** Multiplicador manual dos blocos de informação / etiquetas (0.70 a 2.00; padrão 1.0) */
   labelScale?: number;
+  /** Multiplicador global da escala vetorial dos símbolos de poste e acessórios (0.5 a 2.5; padrão 1.0) */
+  symbolScale?: number;
   exportMode?: 'AUTO_SCALE' | 'MANUAL';
   exportScaleDenom?: 500 | 1000 | 2000;
   exportFormatRule?: 'AUTO' | 'A4' | 'A3' | 'A2' | 'A1' | 'A0';
@@ -387,6 +389,9 @@ export interface SurveyPoint {
   ipLuminaireQty?: number;
   inspectionTags?: string[];
   isManuallyPositioned?: boolean;
+  isConcreted?: boolean;
+  /** Conjunto rígido travado (padrão true: move e gira junto ao poste com offset calibrado) */
+  assemblyLocked?: boolean;
   transformerCode?: string; // ex.: "419305-75", "(419305-75)", "75kVA"
   switchRating?: string; // ex.: "100A-10kA-3H"
   resultantEffortDaN?: number; // ex.: 130, 171.5, 292.6
@@ -480,6 +485,15 @@ export interface NetworkSpan {
   crossingType?: string;
   lowestCableHeightM?: number;
   neutralHeightM?: number;
+  /** Inverte ordem paralela no traçado duplo: BT acima / MT abaixo */
+  invertParallelOrder?: boolean;
+  /** Encabeçamento independente na origem e no destino do vão */
+  deadEndStart?: 'NONE' | 'MT' | 'BT' | 'BOTH';
+  deadEndEnd?: 'NONE' | 'MT' | 'BT' | 'BOTH';
+  /** Ponto de controle Bézier quadrático em UTM para cabos/dutos curvos */
+  curveControlUtm?: { easting: number; northing: number };
+  /** Vértices intermediários opcionais em UTM */
+  curveVerticesUtm?: Array<{ easting: number; northing: number }>;
   isOpenEnded?: boolean;
   startCoord?: {
     lat: number;
@@ -1052,7 +1066,19 @@ export type CemigBlockKind =
   | 'SETA_NORTE'
   | 'FLUXO_CIRCUITO'
   | 'EDIFICACAO'
-  | 'ARVORE';
+  | 'ARVORE'
+  | 'TORRE_LT'
+  | 'CAIXA_PASSAGEM_CAD'
+  | 'CONCRETAGEM'
+  | 'ATERRAMENTO_TEMPORARIO'
+  | 'ANCORA'
+  | 'SECCIONADOR'
+  | 'ESTAI_DUPLO'
+  | 'ESTAI_CRUZ'
+  | 'FIM_REDE_R'
+  | 'FIM_REDE_R1'
+  | 'FIM_REDE_R2'
+  | 'FIM_REDE_S2';
 
 export interface PlacedCemigBlock {
   id: string;

@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import type {
   CroquiGridStyle,
+  IpSupportType,
   PoleStatus,
   PoleType,
   SatelliteProvider,
@@ -14,6 +15,13 @@ import {
   resolvePoleSymbolKind,
   resolvePrBtAngleDeg,
 } from '../../components/CroquiSymbols';
+import {
+  computeIpPetalAngles,
+  computeParallelOffsetPolyline,
+  computeSubterraneanHashMarks,
+  evaluatePolylineMidAndAngle,
+  sampleSpanCurvePoints,
+} from '../cemigCadGeometry';
 import { computeClearanceFootprintUtm } from '../clearanceTemplates';
 import { latLngToUtm } from '../coords';
 import { resolveSpanEndpoints } from '../fieldReplication';
@@ -564,14 +572,17 @@ function drawGuyWirePdf(
   angleDeg: number,
   lengthScale: number,
   rgb: [number, number, number],
+  status?: PoleStatus,
+  symbolScale = 1,
 ): void {
   const rad = (angleDeg * Math.PI) / 180;
-  const sc = Math.max(0.75, Math.min(1.5, lengthScale));
+  const sc = Math.max(0.75, Math.min(1.5, lengthScale)) * Math.max(0.5, Math.min(2.5, symbolScale));
+  const rStart = 1.65 * Math.max(0.5, Math.min(2.5, symbolScale));
   doc.setDrawColor(...rgb);
   doc.setLineWidth(0.34);
 
   if (guyType === 'SUBSOLO_PASSEIO') {
-    const p0 = rotPt(cx, cy, 1.6, 0, rad);
+    const p0 = rotPt(cx, cy, rStart, 0, rad);
     const p1 = rotPt(cx, cy, 4.2 * sc, 0, rad);
     const u1 = rotPt(cx, cy, 5.2 * sc, -1.1 * sc, rad);
     const u2 = rotPt(cx, cy, 4.2 * sc, -1.1 * sc, rad);
@@ -581,20 +592,43 @@ function drawGuyWirePdf(
     doc.line(u1.x, u1.y, u2.x, u2.y);
     doc.line(u2.x, u2.y, u3.x, u3.y);
     doc.line(u3.x, u3.y, u4.x, u4.y);
+    if (status === 'IMPLANTAR') {
+      const cc = rotPt(cx, cy, 4.6 * sc, 0, rad);
+      doc.setLineWidth(0.26);
+      doc.circle(cc.x, cc.y, 1.25 * sc, 'S');
+    } else if (status === 'RETIRAR') {
+      const xa = rotPt(cx, cy, 3.6 * sc, -1.0 * sc, rad);
+      const xb = rotPt(cx, cy, 5.2 * sc, 1.0 * sc, rad);
+      const xc = rotPt(cx, cy, 5.2 * sc, -1.0 * sc, rad);
+      const xd = rotPt(cx, cy, 3.6 * sc, 1.0 * sc, rad);
+      doc.setDrawColor(34, 197, 94);
+      doc.line(xa.x, xa.y, xb.x, xb.y);
+      doc.line(xc.x, xc.y, xd.x, xd.y);
+    }
     return;
   }
 
-  const p0 = rotPt(cx, cy, 1.6, 0, rad);
-  const pEnd = rotPt(cx, cy, 5.2 * sc, 0, rad);
-  doc.line(p0.x, p0.y, pEnd.x, pEnd.y);
-  for (const [d, hw] of [
-    [3.9 * sc, 1.25 * sc],
-    [4.55 * sc, 0.85 * sc],
-    [5.2 * sc, 0.45 * sc],
-  ] as const) {
-    const ba = rotPt(cx, cy, d, -hw, rad);
-    const bb = rotPt(cx, cy, d, hw, rad);
-    doc.line(ba.x, ba.y, bb.x, bb.y);
+  // Estai de Âncora / Solo: Haste terminando em "Y" padrão CEMIG CAD
+  const p0 = rotPt(cx, cy, rStart, 0, rad);
+  const pYBase = rotPt(cx, cy, 4.2 * sc, 0, rad);
+  const pYTop = rotPt(cx, cy, 5.25 * sc, -1.05 * sc, rad);
+  const pYBot = rotPt(cx, cy, 5.25 * sc, 1.05 * sc, rad);
+  doc.line(p0.x, p0.y, pYBase.x, pYBase.y);
+  doc.line(pYBase.x, pYBase.y, pYTop.x, pYTop.y);
+  doc.line(pYBase.x, pYBase.y, pYBot.x, pYBot.y);
+
+  if (status === 'IMPLANTAR') {
+    const cc = rotPt(cx, cy, 4.65 * sc, 0, rad);
+    doc.setLineWidth(0.26);
+    doc.circle(cc.x, cc.y, 1.25 * sc, 'S');
+  } else if (status === 'RETIRAR') {
+    const xa = rotPt(cx, cy, 3.6 * sc, -1.0 * sc, rad);
+    const xb = rotPt(cx, cy, 5.3 * sc, 1.0 * sc, rad);
+    const xc = rotPt(cx, cy, 5.3 * sc, -1.0 * sc, rad);
+    const xd = rotPt(cx, cy, 3.6 * sc, 1.0 * sc, rad);
+    doc.setDrawColor(34, 197, 94);
+    doc.line(xa.x, xa.y, xb.x, xb.y);
+    doc.line(xc.x, xc.y, xd.x, xd.y);
   }
 }
 
@@ -610,71 +644,188 @@ function drawAxialTrafoGroundingMtPdf(
   trafoAxisDeg: number,
   rgb: [number, number, number],
   boxFill: [number, number, number],
+  transformerPhase?: 'MONOFASICO' | 'TRIFASICO',
+  status?: PoleStatus,
+  symbolScale = 1,
 ): void {
+  const sc = Math.max(0.5, Math.min(2.5, symbolScale));
   const rad = (trafoAxisDeg * Math.PI) / 180;
-  const stemStart = 1.6;
-  const stemEnd = hasTrafo ? 7.8 : 4.8;
-  const branchX = stemStart + (stemEnd - stemStart) * 0.42;
+  const stemStart = 1.75 * sc;
+  const stemEnd = (hasTrafo ? 7.8 : 4.8) * sc;
+  const isImplantar = status ? status === 'IMPLANTAR' : isSolidImplantar;
+  const isRetirar = status === 'RETIRAR';
+
+  const drawXAt = (lx: number, ly: number, sz: number, deg: number): void => {
+    const r = (deg * Math.PI) / 180;
+    const p1 = rotPt(cx, cy, lx - sz, ly - sz, r);
+    const p2 = rotPt(cx, cy, lx + sz, ly + sz, r);
+    const p3 = rotPt(cx, cy, lx + sz, ly - sz, r);
+    const p4 = rotPt(cx, cy, lx - sz, ly + sz, r);
+    doc.setDrawColor(34, 197, 94);
+    doc.setLineWidth(0.28);
+    doc.line(p1.x, p1.y, p2.x, p2.y);
+    doc.line(p3.x, p3.y, p4.x, p4.y);
+    doc.setDrawColor(...rgb);
+  };
+
+  const drawCapsuleAround = (lx: number, ly: number, rx: number, ry: number, deg: number): void => {
+    const r = (deg * Math.PI) / 180;
+    const pts: Array<{ x: number; y: number }> = [];
+    const steps = 12;
+    for (let i = 0; i < steps; i++) {
+      const a = (i * 2 * Math.PI) / steps;
+      pts.push(rotPt(cx, cy, lx + Math.cos(a) * rx, ly + Math.sin(a) * ry, r));
+    }
+    doc.setDrawColor(...rgb);
+    doc.setLineWidth(0.24);
+    for (let i = 0; i < steps; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % steps];
+      doc.line(a.x, a.y, b.x, b.y);
+    }
+  };
 
   doc.setDrawColor(...rgb);
   doc.setLineWidth(0.35);
+
+  // Haste Central: centro do poste ao triângulo invertido do Trafo
   const s0 = rotPt(cx, cy, stemStart, 0, rad);
   const s1 = rotPt(cx, cy, stemEnd, 0, rad);
   doc.line(s0.x, s0.y, s1.x, s1.y);
 
-  if (hasArresterMt || hasGrounding) {
-    const b0 = rotPt(cx, cy, branchX, 0, rad);
-    const bMid = rotPt(cx, cy, branchX, hasArresterMt ? 1.2 : 2.6, rad);
+  // Haste Esquerda (-22°): Para-raios BT + garfo U da Chave Fusível
+  if (hasTrafo) {
+    const leftDeg = trafoAxisDeg - 22;
+    const lRad = (leftDeg * Math.PI) / 180;
+    const l0 = rotPt(cx, cy, stemStart, 0, lRad);
+    const lEnd = rotPt(cx, cy, 7.3 * sc, 0, lRad);
+    doc.setDrawColor(...rgb);
     doc.setLineWidth(0.28);
-    doc.line(b0.x, b0.y, bMid.x, bMid.y);
+    doc.line(l0.x, l0.y, lEnd.x, lEnd.y);
+
+    // Retângulo Para-raios BT com diagonal
+    const prCorners = [
+      [3.3 * sc, -0.75 * sc],
+      [5.1 * sc, -0.75 * sc],
+      [5.1 * sc, 0.75 * sc],
+      [3.3 * sc, 0.75 * sc],
+    ].map(([px, py]) => rotPt(cx, cy, px, py, lRad));
+    doc.setFillColor(...boxFill);
+    doc.lines(
+      [
+        [prCorners[1].x - prCorners[0].x, prCorners[1].y - prCorners[0].y],
+        [prCorners[2].x - prCorners[1].x, prCorners[2].y - prCorners[1].y],
+        [prCorners[3].x - prCorners[2].x, prCorners[3].y - prCorners[2].y],
+      ],
+      prCorners[0].x,
+      prCorners[0].y,
+      [1, 1],
+      'FD',
+      true,
+    );
+    const d1 = rotPt(cx, cy, 3.3 * sc, -0.75 * sc, lRad);
+    const d2 = rotPt(cx, cy, 5.1 * sc, 0.75 * sc, lRad);
+    doc.line(d1.x, d1.y, d2.x, d2.y);
+
+    // Garfo U (Porta-fusível) na ponta esquerda
+    const u1 = rotPt(cx, cy, 8.6 * sc, -0.95 * sc, lRad);
+    const u2 = rotPt(cx, cy, 7.3 * sc, -0.95 * sc, lRad);
+    const u3 = rotPt(cx, cy, 7.3 * sc, 0.95 * sc, lRad);
+    const u4 = rotPt(cx, cy, 8.6 * sc, 0.95 * sc, lRad);
+    doc.line(u1.x, u1.y, u2.x, u2.y);
+    doc.line(u2.x, u2.y, u3.x, u3.y);
+    doc.line(u3.x, u3.y, u4.x, u4.y);
+
+    if (isImplantar) {
+      drawCapsuleAround(4.2 * sc, 0, 1.55 * sc, 1.25 * sc, leftDeg);
+      drawCapsuleAround(7.85 * sc, 0, 1.35 * sc, 1.35 * sc, leftDeg);
+    } else if (isRetirar) {
+      drawXAt(4.2 * sc, 0, 1.15 * sc, leftDeg);
+      drawXAt(7.85 * sc, 0, 1.15 * sc, leftDeg);
+    }
+  }
+
+  // Haste Direita (+22°): Para-raios AT + Aterramento (3 traços paralelos)
+  if (hasArresterMt || hasGrounding) {
+    const rightDeg = trafoAxisDeg + (hasTrafo ? 22 : 12);
+    const rRad = (rightDeg * Math.PI) / 180;
+    const r0 = rotPt(cx, cy, stemStart, 0, rRad);
+    const rEnd = rotPt(cx, cy, (hasGrounding ? 7.6 : 5.4) * sc, 0, rRad);
+    doc.setDrawColor(...rgb);
+    doc.setLineWidth(0.28);
+    doc.line(r0.x, r0.y, rEnd.x, rEnd.y);
 
     if (hasArresterMt) {
-      const zPts = [
-        rotPt(cx, cy, branchX - 0.5, 1.2, rad),
-        rotPt(cx, cy, branchX + 0.5, 1.65, rad),
-        rotPt(cx, cy, branchX - 0.5, 2.1, rad),
-        rotPt(cx, cy, branchX + 0.5, 2.55, rad),
-        rotPt(cx, cy, branchX, 3.0, rad),
-      ];
-      for (let i = 0; i < zPts.length - 1; i++) {
-        doc.line(zPts[i].x, zPts[i].y, zPts[i + 1].x, zPts[i + 1].y);
+      for (const px of [3.5 * sc, 4.15 * sc, 4.8 * sc]) {
+        const pa = rotPt(cx, cy, px, -0.85 * sc, rRad);
+        const pb = rotPt(cx, cy, px, 0.85 * sc, rRad);
+        doc.line(pa.x, pa.y, pb.x, pb.y);
       }
-      const pLbl = rotPt(cx, cy, branchX + 1.8, 1.9, rad);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(4.4);
-      doc.setTextColor(...rgb);
-      doc.text('PR-MT', pLbl.x, pLbl.y);
+      if (isImplantar) {
+        drawCapsuleAround(4.15 * sc, 0, 1.35 * sc, 1.25 * sc, rightDeg);
+      } else if (isRetirar) {
+        drawXAt(4.15 * sc, 0, 1.05 * sc, rightDeg);
+      }
     }
 
     if (hasGrounding) {
-      const gStart = hasArresterMt ? 3.0 : 2.6;
-      for (const [gy, hw] of [
-        [gStart, 1.1],
-        [gStart + 0.55, 0.72],
-        [gStart + 1.1, 0.36],
+      for (const [gx, hw] of [
+        [6.65 * sc, 1.1 * sc],
+        [7.2 * sc, 0.72 * sc],
+        [7.75 * sc, 0.36 * sc],
       ] as const) {
-        const ga = rotPt(cx, cy, branchX - hw, gy, rad);
-        const gb = rotPt(cx, cy, branchX + hw, gy, rad);
+        const ga = rotPt(cx, cy, gx, -hw, rRad);
+        const gb = rotPt(cx, cy, gx, hw, rRad);
         doc.line(ga.x, ga.y, gb.x, gb.y);
+      }
+      if (isImplantar) {
+        drawCapsuleAround(7.2 * sc, 0, 1.35 * sc, 1.35 * sc, rightDeg);
+      } else if (isRetirar) {
+        drawXAt(7.2 * sc, 0, 1.1 * sc, rightDeg);
       }
     }
   }
 
   if (hasTrafo) {
     const vTip = rotPt(cx, cy, stemEnd, 0, rad);
-    const vB1 = rotPt(cx, cy, stemEnd + 3.0, -1.8, rad);
-    const vB2 = rotPt(cx, cy, stemEnd + 3.0, 1.8, rad);
+    const vB1 = rotPt(cx, cy, stemEnd + 3.0 * sc, -1.85 * sc, rad);
+    const vB2 = rotPt(cx, cy, stemEnd + 3.0 * sc, 1.85 * sc, rad);
+    const vBMid = rotPt(cx, cy, stemEnd + 3.0 * sc, 0, rad);
     doc.setDrawColor(...rgb);
-    doc.setFillColor(...(isSolidImplantar ? rgb : boxFill));
+    doc.setFillColor(...boxFill);
     doc.setLineWidth(0.38);
     doc.triangle(vTip.x, vTip.y, vB1.x, vB1.y, vB2.x, vB2.y, 'FD');
 
+    // Trifásico (ou não-monofásico): metade do triângulo preenchida sólida (padrão CAD CEMIG)
+    if (transformerPhase !== 'MONOFASICO') {
+      doc.setFillColor(...rgb);
+      doc.triangle(vTip.x, vTip.y, vBMid.x, vBMid.y, vB2.x, vB2.y, 'F');
+    }
+
+    if (isRetirar) {
+      drawXAt(stemEnd + 1.5 * sc, 0, 1.55 * sc, trafoAxisDeg);
+    }
+
     if (trafoTag) {
-      const pTag = rotPt(cx, cy, stemEnd + 5.2, 0, rad);
+      const pTag = rotPt(cx, cy, stemEnd + 5.2 * sc, 0, rad);
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(5.2);
+      doc.setFontSize(5.0);
       doc.setTextColor(...rgb);
-      doc.text(trafoTag, pTag.x, pTag.y + 0.7, { align: 'center' });
+      if (isImplantar) {
+        const tw = Math.max(8, doc.getTextWidth(trafoTag) + 2.4);
+        doc.setFillColor(...boxFill);
+        doc.setDrawColor(...rgb);
+        doc.setLineWidth(0.24);
+        doc.roundedRect(pTag.x - tw / 2, pTag.y - 1.55, tw, 3.1, 1.5, 1.5, 'FD');
+      }
+      doc.text(trafoTag, pTag.x, pTag.y + 0.65, { align: 'center' });
+      if (isRetirar) {
+        const tw = Math.max(8, doc.getTextWidth(trafoTag) + 1.5);
+        doc.setDrawColor(34, 197, 94);
+        doc.setLineWidth(0.28);
+        doc.line(pTag.x - tw / 2, pTag.y - 1.1, pTag.x + tw / 2, pTag.y + 1.1);
+        doc.line(pTag.x + tw / 2, pTag.y - 1.1, pTag.x - tw / 2, pTag.y + 1.1);
+      }
     }
   }
 }
@@ -765,13 +916,19 @@ export function drawPoleSymbolPdf(
   rotRad: number,
   isSatMode: boolean,
   boxFill: [number, number, number],
+  options?: {
+    isConcreted?: boolean;
+    ipSupportType?: IpSupportType;
+    symbolScale?: number;
+  },
 ): void {
+  const sc = Math.max(0.5, Math.min(2.5, options?.symbolScale ?? 1));
   const statusRgb = resolveCemigPoleStatusRgb(status);
   const contrastRgb: [number, number, number] = isSatMode
     ? [255, 255, 255]
     : [15, 23, 42];
 
-  const drawRetirarCross = (rx = 1.9, ry = 1.9, angleRad = 0): void => {
+  const drawRetirarCross = (rx = 1.9 * sc, ry = 1.9 * sc, angleRad = 0): void => {
     const p1a = rotPt(cx, cy, -rx, -ry, angleRad);
     const p1b = rotPt(cx, cy, rx, ry, angleRad);
     const p2a = rotPt(cx, cy, rx, -ry, angleRad);
@@ -782,9 +939,24 @@ export function drawPoleSymbolPdf(
     doc.line(p2a.x, p2a.y, p2b.x, p2b.y);
   };
 
+  const drawHalfFilledCirclePdf = (r: number, fillRgb: [number, number, number]): void => {
+    const segs = 14;
+    const pts: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i <= segs; i++) {
+      const a = -Math.PI / 2 + (i * Math.PI) / segs;
+      pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+    }
+    const deltas: Array<[number, number]> = [];
+    for (let i = 1; i < pts.length; i++) {
+      deltas.push([pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y]);
+    }
+    doc.setFillColor(...fillRgb);
+    doc.lines(deltas, pts[0].x, pts[0].y, [1, 1], 'F', true);
+  };
+
   const drawDisplaceArrow = (): void => {
-    const ax = Math.cos(rotRad) * 4.4;
-    const ay = Math.sin(rotRad) * 4.4;
+    const ax = Math.cos(rotRad) * 4.4 * sc;
+    const ay = Math.sin(rotRad) * 4.4 * sc;
     doc.setDrawColor(...statusRgb);
     doc.setLineWidth(0.48);
     doc.line(cx - ax * 0.35, cy - ay * 0.35, cx + ax, cy + ay);
@@ -796,10 +968,10 @@ export function drawPoleSymbolPdf(
     doc.triangle(
       tipX,
       tipY,
-      tipX + Math.cos(backAng1) * 1.5,
-      tipY + Math.sin(backAng1) * 1.5,
-      tipX + Math.cos(backAng2) * 1.5,
-      tipY + Math.sin(backAng2) * 1.5,
+      tipX + Math.cos(backAng1) * 1.5 * sc,
+      tipY + Math.sin(backAng1) * 1.5 * sc,
+      tipX + Math.cos(backAng2) * 1.5 * sc,
+      tipY + Math.sin(backAng2) * 1.5 * sc,
       'F',
     );
   };
@@ -810,19 +982,74 @@ export function drawPoleSymbolPdf(
       : [71, 85, 105];
     doc.setDrawColor(...markerRgb);
     doc.setLineWidth(0.32);
-    doc.line(cx - 1.4, cy, cx + 1.4, cy);
-    doc.line(cx, cy - 1.4, cx, cy + 1.4);
-    const triTop = { x: cx, y: cy - 1.05 };
-    const triBl = { x: cx - 0.9, y: cy + 0.72 };
-    const triBr = { x: cx + 0.9, y: cy + 0.72 };
+    doc.line(cx - 1.4 * sc, cy, cx + 1.4 * sc, cy);
+    doc.line(cx, cy - 1.4 * sc, cx, cy + 1.4 * sc);
+    const triTop = { x: cx, y: cy - 1.05 * sc };
+    const triBl = { x: cx - 0.9 * sc, y: cy + 0.72 * sc };
+    const triBr = { x: cx + 0.9 * sc, y: cy + 0.72 * sc };
     doc.setFillColor(...boxFill);
     doc.triangle(triTop.x, triTop.y, triBl.x, triBl.y, triBr.x, triBr.y, 'FD');
     return;
   }
 
+  // Concretagem (anel radial dentado ao redor do poste) e Pétalas IP (`S1`–`S4` / chicotes)
+  const drawConcretingAndIpAfterPole = (baseRadiusMm: number): void => {
+    let curEdgeR = baseRadiusMm;
+    if (options?.isConcreted) {
+      const rInC = baseRadiusMm + 0.35 * sc;
+      const rOutC = baseRadiusMm + 0.85 * sc;
+      doc.setDrawColor(...statusRgb);
+      doc.setLineWidth(0.24);
+      doc.circle(cx, cy, rOutC, 'S');
+      for (let i = 0; i < 12; i++) {
+        const a = (i * Math.PI) / 6;
+        doc.line(
+          cx + Math.cos(a) * rInC,
+          cy + Math.sin(a) * rInC,
+          cx + Math.cos(a) * rOutC,
+          cy + Math.sin(a) * rOutC,
+        );
+      }
+      if (status === 'RETIRAR') {
+        drawRetirarCross(rOutC + 0.25, rOutC + 0.25);
+      }
+      curEdgeR = rOutC + 0.2 * sc;
+    }
+
+    const petalAngles = computeIpPetalAngles(options?.ipSupportType);
+    if (petalAngles.length > 0) {
+      const rNear = curEdgeR + 0.35 * sc;
+      const rFar = rNear + 1.35 * sc;
+      const rotDeg = (rotRad * 180) / Math.PI;
+      doc.setDrawColor(...statusRgb);
+      doc.setFillColor(...boxFill);
+      doc.setLineWidth(0.28);
+      for (const relAng of petalAngles) {
+        const aRad = ((rotDeg + relAng) * Math.PI) / 180;
+        const n1 = rotPt(cx, cy, rNear, -0.42 * sc, aRad);
+        const f1 = rotPt(cx, cy, rFar, -0.78 * sc, aRad);
+        const f2 = rotPt(cx, cy, rFar, 0.78 * sc, aRad);
+        const n2 = rotPt(cx, cy, rNear, 0.42 * sc, aRad);
+        doc.lines(
+          [
+            [f1.x - n1.x, f1.y - n1.y],
+            [f2.x - f1.x, f2.y - f1.y],
+            [n2.x - f2.x, n2.y - f2.y],
+          ],
+          n1.x,
+          n1.y,
+          [1, 1],
+          'FD',
+          true,
+        );
+        doc.line(cx + Math.cos(aRad) * curEdgeR, cy + Math.sin(aRad) * curEdgeR, (n1.x + n2.x) / 2, (n1.y + n2.y) / 2);
+      }
+    }
+  };
+
   if (poleType === 'DUPLO_T') {
-    const hw = 1.6;
-    const hh = 0.9;
+    const hw = 1.6 * sc;
+    const hh = 0.9 * sc;
     const corners = [
       [-hw, -hh],
       [hw, -hh],
@@ -836,19 +1063,41 @@ export function drawPoleSymbolPdf(
     ];
 
     if (status === 'IMPLANTAR') {
-      doc.setDrawColor(...contrastRgb);
-      doc.setLineWidth(0.62);
-      doc.lines(dtDeltas, corners[0].x, corners[0].y, [1, 1], 'S', true);
-      doc.setFillColor(...statusRgb);
+      if (isSatMode) {
+        doc.setDrawColor(...contrastRgb);
+        doc.setLineWidth(0.62);
+        doc.lines(dtDeltas, corners[0].x, corners[0].y, [1, 1], 'S', true);
+      }
+      // Contorno + metade preenchida sólida padrão CAD CEMIG
+      doc.setFillColor(...boxFill);
       doc.setDrawColor(...statusRgb);
-      doc.setLineWidth(0.34);
+      doc.setLineWidth(0.36);
       doc.lines(dtDeltas, corners[0].x, corners[0].y, [1, 1], 'FD', true);
+      const halfCorners = [
+        [-hw, -hh],
+        [0, -hh],
+        [0, hh],
+        [-hw, hh],
+      ].map(([px, py]) => rotPt(cx, cy, px, py, rotRad));
+      doc.setFillColor(...statusRgb);
+      doc.lines(
+        [
+          [halfCorners[1].x - halfCorners[0].x, halfCorners[1].y - halfCorners[0].y],
+          [halfCorners[2].x - halfCorners[1].x, halfCorners[2].y - halfCorners[1].y],
+          [halfCorners[3].x - halfCorners[2].x, halfCorners[3].y - halfCorners[2].y],
+        ],
+        halfCorners[0].x,
+        halfCorners[0].y,
+        [1, 1],
+        'F',
+        true,
+      );
     } else if (status === 'RETIRAR') {
       doc.setFillColor(...boxFill);
       doc.setDrawColor(...statusRgb);
       doc.setLineWidth(0.38);
       doc.lines(dtDeltas, corners[0].x, corners[0].y, [1, 1], 'FD', true);
-      drawRetirarCross(hw + 0.35, hh + 0.35, rotRad);
+      drawRetirarCross(hw + 0.35 * sc, hh + 0.35 * sc, rotRad);
     } else if (status === 'DESLOCAR') {
       doc.setFillColor(...boxFill);
       doc.setDrawColor(...statusRgb);
@@ -867,27 +1116,28 @@ export function drawPoleSymbolPdf(
       doc.setLineWidth(0.4);
       doc.lines(dtDeltas, corners[0].x, corners[0].y, [1, 1], 'FD', true);
     }
+    drawConcretingAndIpAfterPole(Math.hypot(hw, hh));
     return;
   }
 
   if (poleType === 'MADEIRA') {
-    const r = 1.55;
+    const r = 1.55 * sc;
     if (status === 'IMPLANTAR') {
       doc.setDrawColor(...contrastRgb);
       doc.setLineWidth(0.58);
       doc.circle(cx, cy, r, 'S');
-      doc.setFillColor(...statusRgb);
-      doc.setDrawColor(...statusRgb);
-      doc.setLineWidth(0.34);
-      doc.circle(cx, cy, r, 'FD');
       doc.setFillColor(...boxFill);
-      doc.circle(cx, cy, 0.45, 'F');
+      doc.circle(cx, cy, r, 'F');
+      drawHalfFilledCirclePdf(r, statusRgb);
+      doc.setDrawColor(...statusRgb);
+      doc.setLineWidth(0.36);
+      doc.circle(cx, cy, r, 'S');
     } else if (status === 'RETIRAR') {
       doc.setFillColor(...boxFill);
       doc.setDrawColor(...statusRgb);
       doc.setLineWidth(0.38);
       doc.circle(cx, cy, r, 'FD');
-      drawRetirarCross(1.85, 1.85);
+      drawRetirarCross(1.85 * sc, 1.85 * sc);
     } else if (status === 'DESLOCAR') {
       doc.setFillColor(...boxFill);
       doc.setDrawColor(...statusRgb);
@@ -906,22 +1156,24 @@ export function drawPoleSymbolPdf(
       doc.setLineWidth(0.4);
       doc.circle(cx, cy, r, 'FD');
     }
+    drawConcretingAndIpAfterPole(r);
     return;
   }
 
   if (poleType === 'ACO') {
-    const typeRgb: [number, number, number] =
-      status === 'EXISTENTE' ? [6, 182, 212] : statusRgb;
-    const r = 1.55;
+    const typeRgb = statusRgb;
+    const r = 1.55 * sc;
     if (status === 'IMPLANTAR') {
       doc.setDrawColor(...contrastRgb);
       doc.setLineWidth(0.58);
       doc.circle(cx, cy, r, 'S');
-      doc.setFillColor(...typeRgb);
+      doc.setFillColor(...boxFill);
+      doc.circle(cx, cy, r, 'F');
       doc.setDrawColor(...typeRgb);
-      doc.setLineWidth(0.34);
-      doc.circle(cx, cy, r, 'FD');
-      doc.setDrawColor(...boxFill);
+      doc.setLineWidth(0.36);
+      doc.circle(cx, cy, r, 'S');
+      doc.setFillColor(...typeRgb);
+      doc.circle(cx, cy, r * 0.52, 'F');
     } else {
       doc.setFillColor(...boxFill);
       doc.setDrawColor(...typeRgb);
@@ -933,72 +1185,63 @@ export function drawPoleSymbolPdf(
       if (status === 'DESLOCAR' && typeof doc.setLineDashPattern === 'function') {
         doc.setLineDashPattern([], 0);
       }
-      doc.setDrawColor(...typeRgb);
+      doc.setLineWidth(0.28);
+      doc.circle(cx, cy, r * 0.5, 'S');
     }
-    doc.setLineWidth(0.3);
-    doc.line(cx - 1.05, cy, cx + 1.05, cy);
-    doc.line(cx, cy - 1.05, cx, cy + 1.05);
-    if (status === 'RETIRAR') drawRetirarCross(1.85, 1.85);
-    else if (status === 'DESLOCAR') drawDisplaceArrow();
+    if (status === 'RETIRAR') {
+      const sq = r * 0.52;
+      doc.setDrawColor(...typeRgb);
+      doc.rect(cx - sq, cy - sq, sq * 2, sq * 2, 'S');
+      drawRetirarCross(1.85 * sc, 1.85 * sc);
+    } else if (status === 'DESLOCAR') {
+      drawDisplaceArrow();
+    }
+    drawConcretingAndIpAfterPole(r);
     return;
   }
 
   if (poleType === 'ORNAMENTAL') {
-    const typeRgb: [number, number, number] =
-      status === 'EXISTENTE' ? [6, 182, 212] : statusRgb;
-    const r = 1.65;
-    const hexPts: Array<{ x: number; y: number }> = [];
-    for (let i = 0; i < 6; i++) {
-      const a = -Math.PI / 2 + (i * Math.PI) / 3;
-      hexPts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+    const typeRgb = statusRgb;
+    const r = 1.6 * sc;
+    doc.setFillColor(...boxFill);
+    doc.setDrawColor(...typeRgb);
+    doc.setLineWidth(0.36);
+    if (status === 'DESLOCAR' && typeof doc.setLineDashPattern === 'function') {
+      doc.setLineDashPattern([1.0, 0.7], 0);
     }
-    const hexDeltas: Array<[number, number]> = [];
-    for (let i = 1; i < hexPts.length; i++) {
-      hexDeltas.push([hexPts[i].x - hexPts[i - 1].x, hexPts[i].y - hexPts[i - 1].y]);
+    doc.circle(cx, cy, r, 'FD');
+    if (status === 'DESLOCAR' && typeof doc.setLineDashPattern === 'function') {
+      doc.setLineDashPattern([], 0);
     }
     if (status === 'IMPLANTAR') {
-      doc.setDrawColor(...contrastRgb);
-      doc.setLineWidth(0.58);
-      doc.lines(hexDeltas, hexPts[0].x, hexPts[0].y, [1, 1], 'S', true);
-      doc.setFillColor(...typeRgb);
-      doc.setDrawColor(...typeRgb);
-      doc.setLineWidth(0.34);
-      doc.lines(hexDeltas, hexPts[0].x, hexPts[0].y, [1, 1], 'FD', true);
-    } else {
-      doc.setFillColor(...boxFill);
-      doc.setDrawColor(...typeRgb);
-      doc.setLineWidth(0.36);
-      if (status === 'DESLOCAR' && typeof doc.setLineDashPattern === 'function') {
-        doc.setLineDashPattern([1.0, 0.7], 0);
-      }
-      doc.lines(hexDeltas, hexPts[0].x, hexPts[0].y, [1, 1], 'FD', true);
-      if (status === 'DESLOCAR' && typeof doc.setLineDashPattern === 'function') {
-        doc.setLineDashPattern([], 0);
-      }
+      drawHalfFilledCirclePdf(r, typeRgb);
     }
-    doc.setFillColor(250, 204, 21);
-    doc.circle(cx, cy, 0.55, 'F');
-    if (status === 'RETIRAR') drawRetirarCross(1.85, 1.85);
+    doc.setDrawColor(...typeRgb);
+    doc.setLineWidth(0.32);
+    doc.line(cx, cy - r, cx, cy + r);
+    if (status === 'RETIRAR') drawRetirarCross(1.85 * sc, 1.85 * sc);
     else if (status === 'DESLOCAR') drawDisplaceArrow();
+    drawConcretingAndIpAfterPole(r);
     return;
   }
 
   if (poleType === 'PADRAO_ENTRADA') {
     const typeRgb: [number, number, number] =
       status === 'EXISTENTE' ? [245, 158, 11] : statusRgb;
+    const hw = 1.4 * sc;
     if (status === 'IMPLANTAR') {
       doc.setDrawColor(...contrastRgb);
       doc.setLineWidth(0.56);
-      doc.rect(cx - 1.4, cy - 1.4, 2.8, 2.8, 'S');
+      doc.rect(cx - hw, cy - hw, hw * 2, hw * 2, 'S');
       doc.setFillColor(...boxFill);
-      doc.rect(cx - 1.4, cy - 1.4, 2.8, 2.8, 'F');
+      doc.rect(cx - hw, cy - hw, hw * 2, hw * 2, 'F');
       const hasAlpha = setPdfOpacity(doc, 0.24);
       doc.setFillColor(...typeRgb);
-      doc.rect(cx - 1.4, cy - 1.4, 2.8, 2.8, 'F');
+      doc.rect(cx - hw, cy - hw, hw * 2, hw * 2, 'F');
       if (hasAlpha) setPdfOpacity(doc, 1.0);
       doc.setDrawColor(...typeRgb);
       doc.setLineWidth(0.36);
-      doc.rect(cx - 1.4, cy - 1.4, 2.8, 2.8, 'S');
+      doc.rect(cx - hw, cy - hw, hw * 2, hw * 2, 'S');
     } else {
       doc.setFillColor(...boxFill);
       doc.setDrawColor(...typeRgb);
@@ -1006,7 +1249,7 @@ export function drawPoleSymbolPdf(
       if (status === 'DESLOCAR' && typeof doc.setLineDashPattern === 'function') {
         doc.setLineDashPattern([1.0, 0.7], 0);
       }
-      doc.rect(cx - 1.4, cy - 1.4, 2.8, 2.8, 'FD');
+      doc.rect(cx - hw, cy - hw, hw * 2, hw * 2, 'FD');
       if (status === 'DESLOCAR' && typeof doc.setLineDashPattern === 'function') {
         doc.setLineDashPattern([], 0);
       }
@@ -1015,64 +1258,64 @@ export function drawPoleSymbolPdf(
     doc.setFontSize(4.2);
     doc.setTextColor(...typeRgb);
     doc.text('QM', cx, cy + 0.55, { align: 'center' });
-    if (status === 'RETIRAR') drawRetirarCross(1.75, 1.75);
+    if (status === 'RETIRAR') drawRetirarCross(1.75 * sc, 1.75 * sc);
     else if (status === 'DESLOCAR') drawDisplaceArrow();
     return;
   }
 
   if (poleType === 'CAIXA_PASSAGEM') {
-    const typeRgb: [number, number, number] =
-      status === 'EXISTENTE' ? [168, 85, 247] : statusRgb;
+    // Padrão CAD CEMIG: Existente Azul vazado | A Instalar Vermelho diagonal metade preenchida | A Retirar Verde com X
+    const hw = 1.45 * sc;
     if (status === 'IMPLANTAR') {
       doc.setDrawColor(...contrastRgb);
       doc.setLineWidth(0.56);
-      doc.rect(cx - 1.4, cy - 1.05, 2.8, 2.1, 'S');
+      doc.rect(cx - hw, cy - hw, hw * 2, hw * 2, 'S');
       doc.setFillColor(...boxFill);
-      doc.rect(cx - 1.4, cy - 1.05, 2.8, 2.1, 'F');
-      const hasAlpha = setPdfOpacity(doc, 0.24);
-      doc.setFillColor(...typeRgb);
-      doc.rect(cx - 1.4, cy - 1.05, 2.8, 2.1, 'F');
-      if (hasAlpha) setPdfOpacity(doc, 1.0);
-      doc.setDrawColor(...typeRgb);
+      doc.rect(cx - hw, cy - hw, hw * 2, hw * 2, 'F');
+      doc.setFillColor(...statusRgb);
+      doc.triangle(cx - hw, cy - hw, cx + hw, cy - hw, cx + hw, cy + hw, 'F');
+      doc.setDrawColor(...statusRgb);
       doc.setLineWidth(0.36);
-      doc.rect(cx - 1.4, cy - 1.05, 2.8, 2.1, 'S');
+      doc.rect(cx - hw, cy - hw, hw * 2, hw * 2, 'S');
+      doc.line(cx - hw, cy - hw, cx + hw, cy + hw);
+    } else if (status === 'RETIRAR') {
+      doc.setFillColor(...boxFill);
+      doc.setDrawColor(...statusRgb);
+      doc.setLineWidth(0.36);
+      doc.rect(cx - hw, cy - hw, hw * 2, hw * 2, 'FD');
+      drawRetirarCross(hw + 0.2 * sc, hw + 0.2 * sc);
     } else {
       doc.setFillColor(...boxFill);
-      doc.setDrawColor(...typeRgb);
+      doc.setDrawColor(...statusRgb);
       doc.setLineWidth(0.36);
       if (status === 'DESLOCAR' && typeof doc.setLineDashPattern === 'function') {
         doc.setLineDashPattern([1.0, 0.7], 0);
       }
-      doc.rect(cx - 1.4, cy - 1.05, 2.8, 2.1, 'FD');
+      doc.rect(cx - hw, cy - hw, hw * 2, hw * 2, 'FD');
       if (status === 'DESLOCAR' && typeof doc.setLineDashPattern === 'function') {
         doc.setLineDashPattern([], 0);
       }
+      if (status === 'DESLOCAR') drawDisplaceArrow();
     }
-    doc.setDrawColor(...typeRgb);
-    doc.setLineWidth(0.24);
-    doc.line(cx - 1.4, cy - 1.05, cx + 1.4, cy + 1.05);
-    doc.line(cx + 1.4, cy - 1.05, cx - 1.4, cy + 1.05);
-    if (status === 'RETIRAR') drawRetirarCross(1.75, 1.4);
-    else if (status === 'DESLOCAR') drawDisplaceArrow();
     return;
   }
 
-  // CIRCULAR e demais tipos (METALICO, FIBRA, PONTO_TOPOGRAFICO)
-  const rOut = 1.65;
-  const rIn = 0.85;
+  // CIRCULAR e demais tipos (METALICO, FIBRA)
+  const rOut = 1.65 * sc;
+  const rIn = 0.85 * sc;
   if (status === 'IMPLANTAR') {
     doc.setDrawColor(...contrastRgb);
     doc.setLineWidth(0.58);
     doc.circle(cx, cy, rOut, 'S');
-    const hasAlpha = setPdfOpacity(doc, 0.24);
-    doc.setFillColor(...statusRgb);
+    doc.setFillColor(...boxFill);
     doc.circle(cx, cy, rOut, 'F');
-    if (hasAlpha) setPdfOpacity(doc, 1.0);
+    drawHalfFilledCirclePdf(rOut, statusRgb);
     doc.setDrawColor(...statusRgb);
     doc.setLineWidth(0.38);
     doc.circle(cx, cy, rOut, 'S');
-    doc.setFillColor(...statusRgb);
-    doc.circle(cx, cy, 0.95, 'F');
+    doc.setFillColor(...boxFill);
+    doc.circle(cx, cy, rIn, 'FD');
+    drawHalfFilledCirclePdf(rIn, statusRgb);
   } else if (status === 'RETIRAR') {
     doc.setFillColor(...boxFill);
     doc.setDrawColor(...statusRgb);
@@ -1080,7 +1323,7 @@ export function drawPoleSymbolPdf(
     doc.circle(cx, cy, rOut, 'FD');
     doc.setLineWidth(0.26);
     doc.circle(cx, cy, rIn, 'S');
-    drawRetirarCross(1.9, 1.9);
+    drawRetirarCross(1.9 * sc, 1.9 * sc);
   } else if (status === 'DESLOCAR') {
     doc.setFillColor(...boxFill);
     doc.setDrawColor(...statusRgb);
@@ -1103,6 +1346,7 @@ export function drawPoleSymbolPdf(
     doc.setLineWidth(0.26);
     doc.circle(cx, cy, rIn, 'S');
   }
+  drawConcretingAndIpAfterPole(rOut);
 }
 
 // ============================================================================
@@ -1344,6 +1588,10 @@ function renderCroquiPdfPages(
     0.7,
     Math.min(2.0, bundle.project.croquiSettings?.labelScale ?? 1),
   );
+  const symbolScale = Math.max(
+    0.5,
+    Math.min(2.5, bundle.project.croquiSettings?.symbolScale ?? 1),
+  );
   const ptMap = new Map(bundle.points.map((p) => [p.id, p]));
 
   const surv = bundle.project.surveyor;
@@ -1539,16 +1787,33 @@ function renderCroquiPdfPages(
       }
     }
 
-    // Desenhos vetoriais livres / meio-fio / edificações
+    // Desenhos vetoriais livres (Caneta / meio-fio / edificações)
     for (const stroke of bundle.vectorDrawings ?? []) {
       if (!stroke.points || stroke.points.length < 2) continue;
-      doc.setDrawColor(isSatMode ? 248 : 71, isSatMode ? 250 : 85, isSatMode ? 252 : 105);
-      doc.setLineWidth(0.28);
+      const strokeRgb = stroke.colorHex
+        ? hexToRgb(stroke.colorHex)
+        : ([isSatMode ? 248 : 71, isSatMode ? 250 : 85, isSatMode ? 252 : 105] as [
+            number,
+            number,
+            number,
+          ]);
+      doc.setDrawColor(...strokeRgb);
+      const lineW = Math.max(0.2, Math.min(1.5, (stroke.strokeWidth ?? 1.8) * 0.18));
+      doc.setLineWidth(lineW);
+      const isStrokeDashed =
+        stroke.dashStyle === 'DASHED' ||
+        (stroke.layer === 'CERCA_DIVISA' && stroke.dashStyle !== 'SOLID');
+      if (typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern(isStrokeDashed ? [1.8, 1.1] : [], 0);
+      }
       for (let i = 0; i < stroke.points.length - 1; i++) {
         const a = toMm(stroke.points[i].easting, stroke.points[i].northing);
         const b = toMm(stroke.points[i + 1].easting, stroke.points[i + 1].northing);
         const seg = clipSegmentToRect(a.x, a.y, b.x, b.y, drawX, drawY, drawX + drawW, drawY + drawH);
         if (seg) doc.line(seg[0], seg[1], seg[2], seg[3]);
+      }
+      if (typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([], 0);
       }
     }
 
@@ -1755,8 +2020,34 @@ function renderCroquiPdfPages(
       b: { easting: number; northing: number };
       p1: { x: number; y: number };
       p2: { x: number; y: number };
+      midMm: { x: number; y: number };
+      angleRad: number;
       spanColorRgb: [number, number, number];
     }> = [];
+
+    const drawPolylineClipped = (pts: Array<{ x: number; y: number }>, dash: number[], lineWidth: number): void => {
+      if (pts.length < 2) return;
+      doc.setLineWidth(lineWidth);
+      if (typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern(dash, 0);
+      }
+      for (let i = 0; i < pts.length - 1; i++) {
+        const seg = clipSegmentToRect(
+          pts[i].x,
+          pts[i].y,
+          pts[i + 1].x,
+          pts[i + 1].y,
+          drawX,
+          drawY,
+          drawX + drawW,
+          drawY + drawH,
+        );
+        if (seg) doc.line(seg[0], seg[1], seg[2], seg[3]);
+      }
+      if (typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([], 0);
+      }
+    };
 
     for (const sp of bundle.spans) {
       const endpoints = resolveSpanEndpoints(sp, ptMap);
@@ -1765,80 +2056,136 @@ function renderCroquiPdfPages(
       const b = endpoints.end;
       const p1 = toMm(a.easting, a.northing);
       const p2 = toMm(b.easting, b.northing);
-      const seg = clipSegmentToRect(
-        p1.x,
-        p1.y,
-        p2.x,
-        p2.y,
-        drawX,
-        drawY,
-        drawX + drawW,
-        drawY + drawH,
-      );
-      if (!seg) continue;
+      const ctrlMm = sp.curveControlUtm
+        ? toMm(sp.curveControlUtm.easting, sp.curveControlUtm.northing)
+        : null;
+      const vertsMm = (sp.curveVerticesUtm ?? []).map((v) => toMm(v.easting, v.northing));
+      const mmPts = sampleSpanCurvePoints(p1, p2, ctrlMm, vertsMm, 22);
+      const anyVisible = mmPts.some((pt) => inDraw(pt.x, pt.y, 12));
+      if (!anyVisible) continue;
 
       const isSubt = sp.installationType === 'SUBTERRANEO';
       const spanColorRgb = hexToRgb(resolveCadStatusColor(sp.status));
-      const cableStrokeRgb: [number, number, number] = isSubt
-        ? [245, 158, 11]
-        : spanColorRgb;
+      doc.setDrawColor(...spanColorRgb);
 
-      doc.setDrawColor(...cableStrokeRgb);
-      doc.setLineWidth(sp.networkType === 'MT' || sp.networkType === 'MT_BT' ? 0.65 : 0.48);
-      if (typeof doc.setLineDashPattern === 'function') {
-        if (isSubt) {
-          doc.setLineDashPattern([2.4, 1.1, 0.7, 1.1], 0);
-        } else if (sp.status === 'RETIRAR' || sp.spanStyle === 'MT_RETIRAR') {
-          doc.setLineDashPattern([2.0, 1.3], 0);
-        } else if (sp.spanStyle === 'MT_PROJ' || sp.isOpenEnded) {
-          doc.setLineDashPattern([2.8, 1.1, 0.6, 1.1], 0);
-        } else {
-          doc.setLineDashPattern([], 0);
+      if (isSubt) {
+        // Rede Subterrânea: linha contínua na cor do status + traços transversais (+) perpendiculares acompanhando a curvatura
+        drawPolylineClipped(mmPts, [], 0.56);
+        const ticks = computeSubterraneanHashMarks(mmPts, 3.0, 1.1);
+        doc.setLineWidth(0.32);
+        for (const t of ticks) {
+          const seg = clipSegmentToRect(t.x1, t.y1, t.x2, t.y2, drawX, drawY, drawX + drawW, drawY + drawH);
+          if (seg) doc.line(seg[0], seg[1], seg[2], seg[3]);
         }
+      } else if (sp.networkType === 'MT_BT') {
+        // Traçado Duplo Mista (MT Tracejada + BT Contínua paralelas)
+        const mtOff = sp.invertParallelOrder ? 0.72 : -0.72;
+        const btOff = -mtOff;
+        const mtPts = computeParallelOffsetPolyline(mmPts, mtOff);
+        const btPts = computeParallelOffsetPolyline(mmPts, btOff);
+        drawPolylineClipped(mtPts, [2.4, 1.15], 0.55);
+        drawPolylineClipped(btPts, [], 0.44);
+      } else {
+        const dashPattern =
+          sp.status === 'RETIRAR' || sp.spanStyle === 'MT_RETIRAR'
+            ? [2.0, 1.3]
+            : sp.networkType === 'MT' || sp.spanStyle === 'MT_PROJ' || sp.isOpenEnded
+              ? [2.5, 1.15]
+              : [];
+        drawPolylineClipped(
+          mmPts,
+          dashPattern,
+          sp.networkType === 'MT' ? 0.62 : 0.48,
+        );
       }
-      doc.line(seg[0], seg[1], seg[2], seg[3]);
-      if (typeof doc.setLineDashPattern === 'function') {
-        doc.setLineDashPattern([], 0);
+
+      // Encabeçamento independente na origem / destino
+      const drawEndpointDeadEnd = (
+        anchor: { x: number; y: number },
+        toward: { x: number; y: number },
+        mode?: 'NONE' | 'MT' | 'BT' | 'BOTH',
+      ): void => {
+        if (!mode || mode === 'NONE' || !inDraw(anchor.x, anchor.y, 0.5)) return;
+        const dirDeg = (Math.atan2(toward.y - anchor.y, toward.x - anchor.x) * 180) / Math.PI;
+        if (mode === 'MT' || mode === 'BOTH') {
+          const off = sp.networkType === 'MT_BT' ? (sp.invertParallelOrder ? 0.72 : -0.72) : 0;
+          const rad = (dirDeg * Math.PI) / 180;
+          const ax = anchor.x - Math.sin(rad) * off;
+          const ay = anchor.y + Math.cos(rad) * off;
+          drawDeadEndArrowPdf(doc, ax, ay, dirDeg, spanColorRgb);
+        }
+        if (mode === 'BT' || mode === 'BOTH') {
+          const off = sp.networkType === 'MT_BT' ? (sp.invertParallelOrder ? -0.72 : 0.72) : 0;
+          const rad = (dirDeg * Math.PI) / 180;
+          const ax = anchor.x - Math.sin(rad) * off;
+          const ay = anchor.y + Math.cos(rad) * off;
+          drawDeadEndArrowPdf(doc, ax, ay, dirDeg, spanColorRgb);
+        }
+      };
+      if (mmPts.length >= 2) {
+        drawEndpointDeadEnd(mmPts[0], mmPts[1], sp.deadEndStart);
+        drawEndpointDeadEnd(mmPts[mmPts.length - 1], mmPts[mmPts.length - 2], sp.deadEndEnd);
       }
 
       if (endpoints.isOpenEnd && inDraw(p2.x, p2.y, 0.5)) {
         doc.setFillColor(...boxFill);
-        doc.setDrawColor(...cableStrokeRgb);
+        doc.setDrawColor(...spanColorRgb);
         doc.setLineWidth(0.35);
         doc.circle(p2.x, p2.y, 0.9, 'FD');
       }
       if (endpoints.isOpenStart && inDraw(p1.x, p1.y, 0.5)) {
         doc.setFillColor(...boxFill);
-        doc.setDrawColor(...cableStrokeRgb);
+        doc.setDrawColor(...spanColorRgb);
         doc.setLineWidth(0.35);
         doc.circle(p1.x, p1.y, 0.9, 'FD');
       }
 
       if (sp.status === 'RETIRAR' || sp.spanStyle === 'MT_RETIRAR') {
-        const segLenMm = Math.hypot(seg[2] - seg[0], seg[3] - seg[1]);
-        if (segLenMm > 10) {
+        const segLenMm = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+        if (segLenMm > 10 && mmPts.length >= 4) {
           doc.setDrawColor(...spanColorRgb);
           doc.setLineWidth(0.35);
-          for (const t of [0.33, 0.67]) {
-            const xmx = seg[0] + (seg[2] - seg[0]) * t;
-            const xmy = seg[1] + (seg[3] - seg[1]) * t;
-            doc.line(xmx - 1.1, xmy - 1.1, xmx + 1.1, xmy + 1.1);
-            doc.line(xmx - 1.1, xmy + 1.1, xmx + 1.1, xmy - 1.1);
+          for (const frac of [0.33, 0.67]) {
+            const idx = Math.min(mmPts.length - 1, Math.max(0, Math.round((mmPts.length - 1) * frac)));
+            const xm = mmPts[idx];
+            if (!inDraw(xm.x, xm.y, 0)) continue;
+            doc.line(xm.x - 1.1, xm.y - 1.1, xm.x + 1.1, xm.y + 1.1);
+            doc.line(xm.x - 1.1, xm.y + 1.1, xm.x + 1.1, xm.y - 1.1);
           }
         }
       }
 
-      spansToLabel.push({ sp, a, b, p1, p2, spanColorRgb });
+      const midInfo = evaluatePolylineMidAndAngle(mmPts);
+      const midRad = (midInfo.angleDeg * Math.PI) / 180;
+      const angleRad = normalizeReadableSpanAngleRad(
+        midInfo.mid.x - Math.cos(midRad),
+        midInfo.mid.y - Math.sin(midRad),
+        midInfo.mid.x + Math.cos(midRad),
+        midInfo.mid.y + Math.sin(midRad),
+      );
+      spansToLabel.push({
+        sp,
+        a,
+        b,
+        p1,
+        p2,
+        midMm: midInfo.mid,
+        angleRad,
+        spanColorRgb,
+      });
     }
 
-    for (const { sp, a, b, p1, p2, spanColorRgb } of spansToLabel) {
-      const spanTxt = formatSpanCroquiLabel(sp);
+    for (const { sp, a, b, p1, p2, midMm, angleRad, spanColorRgb } of spansToLabel) {
+      const baseLbl = formatSpanCroquiLabel(sp);
+      const spanTxt =
+        sp.neutralHeightM && (sp.networkType === 'MT_BT' || sp.networkType === 'BT')
+          ? `${baseLbl} | H(N):${sp.neutralHeightM}m`
+          : baseLbl;
       const midE = (a.easting + b.easting) / 2;
       const midN = (a.northing + b.northing) / 2;
-      const baseMm = toMm(midE, midN);
+      const baseMm = midMm;
       if (!inDraw(baseMm.x, baseMm.y, -1)) continue;
 
-      const angleRad = normalizeReadableSpanAngleRad(p1.x, p1.y, p2.x, p2.y);
       const upNx = Math.sin(angleRad);
       const upNy = -Math.cos(angleRad);
 
@@ -2005,7 +2352,7 @@ function renderCroquiPdfPages(
               : 0;
       const rotRad = (rotDeg * Math.PI) / 180;
 
-      // 2.1. Símbolo Técnico do Poste (respeita PoleType em TODOS os status CEMIG)
+      // 2.1. Símbolo Técnico do Poste (respeita PoleType, Concretagem e Pétalas IP em TODOS os status CEMIG)
       drawPoleSymbolPdf(
         doc,
         c.x,
@@ -2015,6 +2362,11 @@ function renderCroquiPdfPages(
         rotRad,
         isSatMode,
         boxFill,
+        {
+          isConcreted: pt.isConcreted,
+          ipSupportType: pt.ipSupportType,
+          symbolScale,
+        },
       );
 
       // Ponto Topográfico / Interferência: apenas marcador discreto + ID/descrição curta sem caixa pesada
@@ -2073,7 +2425,17 @@ function renderCroquiPdfPages(
             ? anc.angleDeg + rotDeg
             : anc.angleDeg;
         const lenScale = Math.max(0.75, Math.min(1.5, (anc.lengthM ?? 6) / 6));
-        drawGuyWirePdf(doc, c.x, c.y, anc.type ?? 'ANCORA_SOLO', guyAng, lenScale, ptRgb);
+        drawGuyWirePdf(
+          doc,
+          c.x,
+          c.y,
+          anc.type ?? 'ANCORA_SOLO',
+          guyAng,
+          lenScale,
+          ptRgb,
+          pt.status,
+          symbolScale,
+        );
       }
 
       // 2.5. Conjunto Axial ND-3.1: Transformador + Para-raios MT + Aterramento
@@ -2093,6 +2455,9 @@ function renderCroquiPdfPages(
           rotDeg - 90,
           ptRgb,
           boxFill,
+          pt.transformerPhase,
+          pt.status,
+          symbolScale,
         );
       }
 
@@ -2345,15 +2710,107 @@ function renderCroquiPdfPages(
             : blk.status === 'DESLOCAR'
               ? [245, 158, 11]
               : [37, 99, 235];
+      const bSc = Math.max(0.5, Math.min(2.5, (blk.scale ?? 1) * symbolScale));
+      const bRad = ((blk.rotationDeg ?? 0) * Math.PI) / 180;
+      const k = blk.kind;
+
       doc.setDrawColor(...bRgb);
       doc.setFillColor(...boxFill);
       doc.setLineWidth(0.32);
-      doc.circle(c.x, c.y, 1.5, 'FD');
+
+      if (k === 'TORRE_LT') {
+        for (const [idx, hs] of ([2.4 * bSc, 1.8 * bSc, 1.2 * bSc, 0.6 * bSc] as const).entries()) {
+          const sq = [
+            [-hs, -hs],
+            [hs, -hs],
+            [hs, hs],
+            [-hs, hs],
+          ].map(([px, py]) => rotPt(c.x, c.y, px, py, bRad));
+          doc.setLineWidth(idx === 0 ? 0.38 : 0.24);
+          doc.lines(
+            [
+              [sq[1].x - sq[0].x, sq[1].y - sq[0].y],
+              [sq[2].x - sq[1].x, sq[2].y - sq[1].y],
+              [sq[3].x - sq[2].x, sq[3].y - sq[2].y],
+            ],
+            sq[0].x,
+            sq[0].y,
+            [1, 1],
+            'S',
+            true,
+          );
+        }
+        const d1a = rotPt(c.x, c.y, -2.4 * bSc, -2.4 * bSc, bRad);
+        const d1b = rotPt(c.x, c.y, 2.4 * bSc, 2.4 * bSc, bRad);
+        const d2a = rotPt(c.x, c.y, 2.4 * bSc, -2.4 * bSc, bRad);
+        const d2b = rotPt(c.x, c.y, -2.4 * bSc, 2.4 * bSc, bRad);
+        doc.setLineWidth(0.24);
+        doc.line(d1a.x, d1a.y, d1b.x, d1b.y);
+        doc.line(d2a.x, d2a.y, d2b.x, d2b.y);
+      } else if (k === 'CAIXA_PASSAGEM_CAD') {
+        drawPoleSymbolPdf(doc, c.x, c.y, 'CAIXA_PASSAGEM', blk.status, bRad, isSatMode, boxFill, { symbolScale: bSc });
+      } else if (k === 'CONCRETAGEM') {
+        drawPoleSymbolPdf(doc, c.x, c.y, 'CIRCULAR', blk.status, bRad, isSatMode, boxFill, { isConcreted: true, symbolScale: bSc });
+      } else if (k === 'POSTE_EXISTENTE' || k === 'POSTE_NOVO' || k === 'POSTE_RETIRAR' || k === 'POSTE_DESLOCAR') {
+        drawPoleSymbolPdf(doc, c.x, c.y, 'CIRCULAR', blk.status, bRad, isSatMode, boxFill, { symbolScale: bSc });
+      } else if (k === 'TRAFO_MONO' || k === 'TRAFO_TRIFASICO' || k === 'TRAFO_EXCLUSIVO') {
+        drawAxialTrafoGroundingMtPdf(doc, c.x, c.y, true, true, true, blk.status === 'IMPLANTAR', blk.label ?? '', blk.rotationDeg ?? 0, bRgb, boxFill, k === 'TRAFO_MONO' ? 'MONOFASICO' : 'TRIFASICO', blk.status, bSc);
+      } else if (k === 'SECCIONADOR') {
+        const s1a = rotPt(c.x, c.y, -0.5 * bSc, -1.2 * bSc, bRad);
+        const s1b = rotPt(c.x, c.y, -0.5 * bSc, 1.2 * bSc, bRad);
+        const s2a = rotPt(c.x, c.y, 0.5 * bSc, -1.2 * bSc, bRad);
+        const s2b = rotPt(c.x, c.y, 0.5 * bSc, 1.2 * bSc, bRad);
+        doc.line(s1a.x, s1a.y, s1b.x, s1b.y);
+        doc.line(s2a.x, s2a.y, s2b.x, s2b.y);
+        if (blk.status === 'IMPLANTAR') {
+          doc.roundedRect(c.x - 1.35 * bSc, c.y - 1.75 * bSc, 2.7 * bSc, 3.5 * bSc, 1.3 * bSc, 1.3 * bSc, 'S');
+        } else if (blk.status === 'RETIRAR') {
+          doc.setDrawColor(34, 197, 94);
+          doc.line(c.x - 1.1 * bSc, c.y - 1.2 * bSc, c.x + 1.1 * bSc, c.y + 1.2 * bSc);
+          doc.line(c.x + 1.1 * bSc, c.y - 1.2 * bSc, c.x - 1.1 * bSc, c.y + 1.2 * bSc);
+        }
+      } else if (k === 'ANCORA') {
+        const t1 = rotPt(c.x, c.y, -1.6 * bSc, 0, bRad);
+        const t2 = rotPt(c.x, c.y, 1.4 * bSc, -0.8 * bSc, bRad);
+        const t3 = rotPt(c.x, c.y, 1.4 * bSc, 0.8 * bSc, bRad);
+        doc.setFillColor(...bRgb);
+        doc.triangle(t1.x, t1.y, t2.x, t2.y, t3.x, t3.y, 'F');
+      } else if (k === 'ATERRAMENTO_TEMPORARIO') {
+        const p0 = rotPt(c.x, c.y, 0, -1.8 * bSc, bRad);
+        const p1 = rotPt(c.x, c.y, 0, 0.3 * bSc, bRad);
+        const u1 = rotPt(c.x, c.y, -0.95 * bSc, 1.4 * bSc, bRad);
+        const u2 = rotPt(c.x, c.y, -0.95 * bSc, 0.3 * bSc, bRad);
+        const u3 = rotPt(c.x, c.y, 0.95 * bSc, 0.3 * bSc, bRad);
+        const u4 = rotPt(c.x, c.y, 0.95 * bSc, 1.4 * bSc, bRad);
+        doc.line(p0.x, p0.y, p1.x, p1.y);
+        doc.line(u1.x, u1.y, u2.x, u2.y);
+        doc.line(u2.x, u2.y, u3.x, u3.y);
+        doc.line(u3.x, u3.y, u4.x, u4.y);
+        if (blk.status === 'IMPLANTAR') doc.circle(c.x, c.y + 0.55 * bSc, 1.55 * bSc, 'S');
+      } else if (k === 'ESTAI_DUPLO') {
+        drawGuyWirePdf(doc, c.x, c.y, 'ANCORA_SOLO', blk.rotationDeg ?? 0, 0.85, bRgb, blk.status, bSc);
+        drawGuyWirePdf(doc, c.x, c.y, 'ANCORA_SOLO', (blk.rotationDeg ?? 0) + 180, 0.85, bRgb, blk.status, bSc);
+      } else if (k === 'ESTAI_CRUZ') {
+        for (const a of [0, 90, 180, 270]) {
+          drawGuyWirePdf(doc, c.x, c.y, 'ANCORA_SOLO', (blk.rotationDeg ?? 0) + a, 0.78, bRgb, blk.status, bSc);
+        }
+      } else if (k === 'ESTAI_ANCORA') {
+        drawGuyWirePdf(doc, c.x, c.y, 'ANCORA_SOLO', blk.rotationDeg ?? 0, 0.95, bRgb, blk.status, bSc);
+      } else if (k === 'FIM_REDE_R' || k === 'FIM_REDE_R1' || k === 'FIM_REDE_R2' || k === 'FIM_REDE_S2') {
+        doc.circle(c.x, c.y, 1.35 * bSc, 'FD');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(4.4 * Math.max(0.8, bSc));
+        doc.setTextColor(...bRgb);
+        doc.text(k.replace('FIM_REDE_', ''), c.x, c.y + 0.55, { align: 'center' });
+      } else {
+        doc.circle(c.x, c.y, 1.5 * bSc, 'FD');
+      }
+
       const bLbl = blk.label || blk.kind.replace(/_/g, ' ');
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(4.8);
       doc.setTextColor(...bRgb);
-      doc.text(bLbl, c.x + 2.0, c.y - 1.0);
+      doc.text(bLbl, c.x + 2.2 * bSc, c.y - 1.2 * bSc);
     }
 
     // ========================================================================

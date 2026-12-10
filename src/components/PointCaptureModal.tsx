@@ -269,6 +269,9 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       initialTemplate?.poleType ??
       'CIRCULAR',
   );
+  const [isConcreted, setIsConcreted] = useState<boolean>(
+    Boolean(existingPoint?.isConcreted),
+  );
   const [poleHeightM, setPoleHeightM] = useState<number | ''>(() => {
     const initType =
       existingPoint?.poleType ??
@@ -601,6 +604,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     const tpl = extractPoleReplicationTemplate(lastPointTemplate);
     setStatus(tpl.status);
     setPoleType(tpl.poleType);
+    setIsConcreted(Boolean(lastPointTemplate.isConcreted));
     setPoleHeightM(tpl.poleHeightM ?? '');
     setPoleLoadDaN(
       tpl.poleLoadDaN && tpl.poleLoadDaN > 0 ? tpl.poleLoadDaN : '',
@@ -935,6 +939,8 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       azimuthDeg: existingPoint?.azimuthDeg ?? telemetry.headingDeg,
       status,
       poleType,
+      isConcreted: isConcreted || undefined,
+      assemblyLocked: existingPoint?.assemblyLocked,
       poleHeightM:
         poleHeightM === '' || Number(poleHeightM) <= 0
           ? undefined
@@ -1849,6 +1855,33 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                   </div>
                 )}
             </div>
+
+            {poleType !== 'PONTO_TOPOGRAFICO' &&
+              poleType !== 'CAIXA_PASSAGEM' &&
+              poleType !== 'PADRAO_ENTRADA' && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setIsConcreted((v) => !v)}
+                    className={`w-full sm:w-auto px-3 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-2 transition ${
+                      isConcreted
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                        : 'border-slate-700 bg-slate-950/60 opacity-80 hover:border-slate-500'
+                    }`}
+                  >
+                    <span
+                      className={`w-3.5 h-3.5 rounded border flex items-center justify-center text-[9px] font-black ${
+                        isConcreted
+                          ? 'bg-emerald-500 border-emerald-300 text-slate-950'
+                          : 'border-slate-600'
+                      }`}
+                    >
+                      {isConcreted ? '✓' : ''}
+                    </span>
+                    Concretagem de Poste (anel radial CAD CEMIG)
+                  </button>
+                </div>
+              )}
 
             {(poleType === 'ACO' || poleType === 'ORNAMENTAL') && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
