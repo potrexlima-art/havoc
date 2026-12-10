@@ -9,12 +9,14 @@ import type {
   PlacedCemigBlock,
   PoleStatus,
   Project,
+  PrordrTacheometricRow,
   PruningRecord,
   ServiceDropRecord,
   SurveyPoint,
   TechnicalSectionRecord,
   TransmissionCrossingRecord,
   VectorDrawingStroke,
+  WeatherSnapshot,
 } from '../../types/models';
 import type { SheetArticulationFrame } from '../sheetPagination';
 import { formatIpSupportLabel } from '../cemigNormsCatalog';
@@ -41,6 +43,8 @@ export interface ExportBundle {
   transmissionCrossings?: TransmissionCrossingRecord[];
   cemigBlocks?: PlacedCemigBlock[];
   articulationSheets?: SheetArticulationFrame[];
+  weather?: WeatherSnapshot;
+  prordrEntries?: PrordrTacheometricRow[];
 }
 
 export interface MaterialSummaryRow {

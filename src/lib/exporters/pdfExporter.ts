@@ -6,6 +6,7 @@ import {
   formatRemoPoleSpec,
 } from '../remoCemigFormatting';
 import { resolveSpanCables } from '../spanCables';
+import { formatWeatherReportSummary } from '../weather';
 import { buildMaterialSummary, type ExportBundle } from './types';
 
 function getLastTableY(doc: jsPDF, fallbackY: number): number {
@@ -142,10 +143,10 @@ export function generatePdfBlob(
   );
 
   doc.setTextColor(226, 232, 240);
-  doc.setFontSize(9.5);
+  doc.setFontSize(8.8);
   doc.setFont('helvetica', 'normal');
   doc.text(
-    `Projeto: ${bundle.project.name} | Município: ${bundle.project.municipality}`,
+    `Projeto: ${bundle.project.name} | ${formatWeatherReportSummary(bundle.project, bundle.weather)}`.slice(0, 110),
     14,
     19,
   );

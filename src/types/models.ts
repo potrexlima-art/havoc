@@ -231,6 +231,8 @@ export interface Project {
   surveyor?: SurveyorProfile;
   croquiSettings?: ProjectCroquiSettings;
   roadProfile?: ProjectRoadProfile;
+  weatherReport?: WeatherSnapshot;
+  prordrRows?: PrordrTacheometricRow[];
   utmZone: number;
   utmHemisphere: 'S' | 'N';
   datum: 'SIRGAS 2000';
@@ -652,11 +654,36 @@ export interface TechnicalSectionRecord {
   createdAt: string;
 }
 
+export type HighwayCrossingProfilePointRole =
+  | 'CERCA_LADO_1'
+  | 'POSTE_LADO_1'
+  | 'BORDA_PISTA_1'
+  | 'EIXO_RODOVIA'
+  | 'BORDA_PISTA_2'
+  | 'CERCA_LADO_2';
+
+export interface HighwayProfilePoint {
+  role: HighwayCrossingProfilePointRole;
+  order: 1 | 2 | 3 | 4 | 5 | 6;
+  label: string;
+  lat: number;
+  lng: number;
+  easting: number;
+  northing: number;
+  elevationM: number;
+  distFromStartM: number;
+  poleCode?: string;
+  structureCode?: string;
+  lowestCableHeightM?: number;
+  captureSource: 'GPS_RTK' | 'MANUAL';
+}
+
 export interface HighwayOccupationRecord {
   id: string;
   projectId: string;
   highwayName: string;
   authority: 'DER-MG' | 'DNIT' | 'MUNICIPAL';
+  concessionaire?: string;
   kmStart: string;
   kmEnd: string;
   roadWidthM: number;
@@ -665,18 +692,48 @@ export interface HighwayOccupationRecord {
   occupationLengthM: number;
   side: 'ESQUERDO' | 'DIREITO' | 'AMBOS';
   axisOffsetM: number;
+  crossingProfilePoints?: HighwayProfilePoint[];
+  cableSagM?: number;
+  axisClearanceM?: number;
+  minRequiredRoadClearanceM?: number;
+  isRoadClearanceCompliant?: boolean;
   linkedPointIds: string[];
   notes: string;
   createdAt: string;
   updatedAt: string;
 }
 
+export type LtTrackPointRole =
+  | 'FASE_LATERAL_1'
+  | 'EIXO_CENTRAL'
+  | 'FASE_LATERAL_2';
+
+export interface LtTrackPoint {
+  role: LtTrackPointRole;
+  order: 1 | 2 | 3;
+  label: string;
+  lat: number;
+  lng: number;
+  easting: number;
+  northing: number;
+  elevationM: number;
+  distFromTrack1M: number;
+  ltCableHeightM: number;
+  distCableHeightM: number;
+  verticalClearanceM: number;
+  captureSource: 'GPS_RTK' | 'MANUAL';
+}
+
 export interface TransmissionCrossingRecord {
   id: string;
   projectId: string;
   ltName: string;
+  concessionaire?: string;
   ltVoltageKv: 69 | 138 | 230 | 345 | 500;
   distNetworkType: 'MT_13_8' | 'MT_24_2' | 'BT';
+  distCircuitStatus?: 'EXISTENTE' | 'PROJETADA';
+  ltStripWidthM?: number;
+  ltTrackPoints?: LtTrackPoint[];
   ltLowerCableHeightM: number;
   distCableHeightM: number;
   crossingAngleDeg: number;
@@ -839,6 +896,7 @@ export interface DemMetadata {
 
 export interface WeatherSnapshot {
   fetchedAt: string;
+  regionLabel?: string;
   lat: number;
   lng: number;
   temperatureC: number;
@@ -852,6 +910,36 @@ export interface WeatherSnapshot {
   lightningRisk: 'BAIXO' | 'MODERADO' | 'ALTO';
   droneFlightSafe: boolean;
   fieldSafetyAlert?: string;
+}
+
+export type PrordrSightKind = 'RE' | 'VANTE_ESTACAO' | 'VANTE_IRRADIACAO';
+
+export interface PrordrTacheometricRow {
+  id: string;
+  stationCode: string;
+  stationEasting: number;
+  stationNorthing: number;
+  stationElevationM: number;
+  instrumentHeightM: number;
+  targetCode: string;
+  sightKind: PrordrSightKind;
+  azimuthDeg: number;
+  hzDeg: number;
+  hzDms: string;
+  zenithDeg: number;
+  zenithDms: string;
+  fsM: number;
+  fmM: number;
+  fiM: number;
+  horizontalDistM: number;
+  deltaZM: number;
+  targetEasting: number;
+  targetNorthing: number;
+  targetElevationM: number;
+  deflectionDeg?: number;
+  isStationChange?: boolean;
+  description: string;
+  notes: string;
 }
 
 export interface LiveTelemetry {

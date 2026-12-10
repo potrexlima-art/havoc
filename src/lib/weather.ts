@@ -1,4 +1,39 @@
-import type { WeatherSnapshot } from '../types/models';
+import type { Project, WeatherSnapshot } from '../types/models';
+
+export const WEATHER_CONDITION_PRESETS = [
+  'Céu Limpo / Ensolarado',
+  'Parcialmente Nublado / Nublado',
+  'Neblina / Nevoeiro',
+  'Chuva Leve a Moderada',
+  'Pancadas de Chuva / Instabilidade',
+  'Vento Forte',
+] as const;
+
+export function resolveEffectiveWeather(
+  project?: Pick<Project, 'municipality' | 'weatherReport'>,
+  explicitWeather?: WeatherSnapshot,
+): WeatherSnapshot | undefined {
+  return explicitWeather ?? project?.weatherReport;
+}
+
+export function formatWeatherReportSummary(
+  project: Pick<Project, 'municipality' | 'weatherReport'>,
+  explicitWeather?: WeatherSnapshot,
+): string {
+  const w = resolveEffectiveWeather(project, explicitWeather);
+  const region =
+    (w?.regionLabel && w.regionLabel.trim()) ||
+    project.municipality ||
+    'Região não informada';
+  if (!w) {
+    return `Município: ${region}`;
+  }
+  const tempTxt = Number.isFinite(w.temperatureC)
+    ? `${w.temperatureC.toFixed(0)}°C`
+    : '-';
+  const condTxt = w.weatherLabel?.trim() || 'Não informado';
+  return `Região: ${region} | Clima: ${tempTxt} (${condTxt})`;
+}
 
 function mapWmoWeather(code: number): {
   label: string;

@@ -32,13 +32,29 @@ import {
   type BuildingClearanceDrawingData,
 } from './buildingClearanceDrawings';
 import {
+  generateCrossingDossierPdfBlob,
+  hasAnyCrossingDossierData,
+} from './crossingDossierPdfExporter';
+import {
+  generatePrordrA3PdfBlob,
+  generatePrordrCsvString,
+} from './prordrExporter';
+import {
   collectPoleRamaisEntries,
   generateRamaisReportPdfBlob,
   hasAnyProjectRamais,
 } from './ramaisReportPdfExporter';
+import { formatWeatherReportSummary } from '../weather';
 import { dataUrlToUint8Array, type ExportBundle } from './types';
 
-export { generateRamaisReportPdfBlob, hasAnyProjectRamais };
+export {
+  generateCrossingDossierPdfBlob,
+  generatePrordrA3PdfBlob,
+  generatePrordrCsvString,
+  generateRamaisReportPdfBlob,
+  hasAnyCrossingDossierData,
+  hasAnyProjectRamais,
+};
 
 function escapeXml(str: string): string {
   return str
@@ -243,10 +259,11 @@ function addCemigHeaderAndFooter(
   doc.setFontSize(10);
   doc.text(`${bundle.project.name}  |  ${subtitle}`, 10, 13.5);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.5);
+  doc.setFontSize(7.2);
   doc.setTextColor(148, 163, 184);
+  const weatherSummary = formatWeatherReportSummary(bundle.project, bundle.weather);
   doc.text(
-    `Município: ${bundle.project.municipality} | OS: ${bundle.project.serviceOrder || '-'} | Resp.: ${respName} | SIRGAS 2000 UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`,
+    `${weatherSummary} | OS: ${bundle.project.serviceOrder || '-'} | Resp.: ${respName} | SIRGAS 2000 UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`.slice(0, 128),
     10,
     18,
   );
@@ -1248,6 +1265,25 @@ export async function generateCompleteProjectZipBlob(
     zip.file(
       '09_Relatorio_e_Croquis_Ramais.pdf',
       generateRamaisReportPdfBlob(hydratedBundle),
+    );
+  }
+  if (hasAnyCrossingDossierData(hydratedBundle)) {
+    zip.file(
+      '11_Relatorio_Travessia_Ocupacao_Faixa.pdf',
+      generateCrossingDossierPdfBlob(hydratedBundle),
+    );
+  }
+  if (
+    (hydratedBundle.prordrEntries?.length ?? 0) > 0 ||
+    hydratedBundle.points.length >= 2
+  ) {
+    zip.file(
+      '12_Caderneta_PRORDR_REMO_A3.pdf',
+      generatePrordrA3PdfBlob(hydratedBundle),
+    );
+    zip.file(
+      '12_Caderneta_PRORDR_REMO.csv',
+      generatePrordrCsvString(hydratedBundle),
     );
   }
   zip.file(

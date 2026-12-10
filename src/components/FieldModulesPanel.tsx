@@ -40,6 +40,7 @@ import type {
   PoleServiceDropItem,
   Project,
   ProjectRoadProfile,
+  PrordrTacheometricRow,
   PruningRecord,
   PruningSeverity,
   RamalDisplacementCondition,
@@ -56,7 +57,11 @@ import type {
   WeatherSnapshot,
 } from '../types/models';
 import { ClearancePanel } from './ClearancePanel';
-import { fetchFieldWeather } from '../lib/weather';
+import { PrordrFieldbookPanel } from './PrordrFieldbookPanel';
+import {
+  WEATHER_CONDITION_PRESETS,
+  fetchFieldWeather,
+} from '../lib/weather';
 import { latLngToUtm } from '../lib/coords';
 import { analyzeTreePhoto } from '../lib/cemigRag';
 import {
@@ -77,7 +82,9 @@ import { generateCroquiMultipagePdf } from '../lib/exporters/croquiPdfGenerator'
 import {
   generateBuildingClearancePdfBlob,
   generateCompleteProjectZipBlob,
+  generateCrossingDossierPdfBlob,
   generatePhotosOnlyZipBlob,
+  generatePrordrA3PdfBlob,
   generatePruningsDossierZipBlob,
   generateRamaisReportPdfBlob,
 } from '../lib/exporters/completePackageExporter';
@@ -118,6 +125,7 @@ export type FieldSubTab =
   | 'CLEARANCE'
   | 'HIGHWAY'
   | 'LT_CROSSING'
+  | 'PRORDR'
   | 'WEATHER'
   | 'PRUNING'
   | 'DROPS'
@@ -173,6 +181,8 @@ interface FieldModulesPanelProps {
   onSaveTransmissionCrossing?: (rec: TransmissionCrossingRecord) => Promise<void>;
   onDeleteTransmissionCrossing?: (id: string) => Promise<void>;
   onUpdateProjectRoadProfile?: (profile: ProjectRoadProfile) => Promise<void>;
+  onUpdateProjectWeather?: (weather: WeatherSnapshot) => Promise<void>;
+  onSavePrordrRows?: (rows: PrordrTacheometricRow[]) => Promise<void>;
   onSaveSurveyorProfile?: (
     profile: SurveyorProfile,
     saveAsDefault: boolean,
@@ -231,6 +241,8 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
   onSaveTransmissionCrossing,
   onDeleteTransmissionCrossing,
   onUpdateProjectRoadProfile,
+  onUpdateProjectWeather,
+  onSavePrordrRows,
   onSaveSurveyorProfile,
   onExportHavocPackage,
   onImportHavocPackage,
@@ -245,8 +257,23 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
 
   // Weather state
   const [weather, setWeather] = useState<WeatherSnapshot | undefined>(
-    settings.cachedWeather,
+    project.weatherReport ?? settings.cachedWeather,
   );
+  const [weatherRegionInput, setWeatherRegionInput] = useState<string>(
+    project.weatherReport?.regionLabel ??
+      settings.cachedWeather?.regionLabel ??
+      project.municipality,
+  );
+  const [weatherTempInput, setWeatherTempInput] = useState<string>(
+    String(
+      (project.weatherReport ?? settings.cachedWeather)?.temperatureC ?? 25,
+    ),
+  );
+  const [weatherCondInput, setWeatherCondInput] = useState<string>(
+    (project.weatherReport ?? settings.cachedWeather)?.weatherLabel ??
+      WEATHER_CONDITION_PRESETS[0],
+  );
+  const [weatherSavedMsg, setWeatherSavedMsg] = useState<string>('');
   const [weatherLoading, setWeatherLoading] = useState(false);
   const [weatherErr, setWeatherErr] = useState('');
 
@@ -313,9 +340,17 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
     setWeatherLoading(true);
     setWeatherErr('');
     try {
-      const snap = await fetchFieldWeather(telemetry.lat, telemetry.lng);
+      const rawSnap = await fetchFieldWeather(telemetry.lat, telemetry.lng);
+      const snap: WeatherSnapshot = {
+        ...rawSnap,
+        regionLabel: weatherRegionInput.trim() || project.municipality,
+      };
       setWeather(snap);
+      setWeatherTempInput(String(snap.temperatureC));
+      setWeatherCondInput(snap.weatherLabel);
       onUpdateSettings({ cachedWeather: snap });
+      await onUpdateProjectWeather?.(snap);
+      setWeatherSavedMsg('Clima atualizado e vinculado aos relatórios/PDFs!');
     } catch (err) {
       setWeatherErr(
         err instanceof Error
@@ -325,6 +360,34 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
     } finally {
       setWeatherLoading(false);
     }
+  };
+
+  const handleSaveManualWeather = async () => {
+    const tempNum = Number(weatherTempInput);
+    const base = weather ?? project.weatherReport ?? settings.cachedWeather;
+    const manualSnap: WeatherSnapshot = {
+      fetchedAt: new Date().toISOString(),
+      regionLabel: weatherRegionInput.trim() || project.municipality,
+      lat: base?.lat ?? telemetry.lat,
+      lng: base?.lng ?? telemetry.lng,
+      temperatureC: Number.isFinite(tempNum) ? tempNum : 25,
+      humidityPct: base?.humidityPct ?? 60,
+      windSpeedKmh: base?.windSpeedKmh ?? 10,
+      windGustKmh: base?.windGustKmh ?? 15,
+      precipitationProbPct: base?.precipitationProbPct ?? 10,
+      precipitationMm: base?.precipitationMm ?? 0,
+      weatherCode: base?.weatherCode ?? 0,
+      weatherLabel: weatherCondInput.trim() || WEATHER_CONDITION_PRESETS[0],
+      lightningRisk: base?.lightningRisk ?? 'BAIXO',
+      droneFlightSafe: base?.droneFlightSafe ?? true,
+      fieldSafetyAlert: base?.fieldSafetyAlert,
+    };
+    setWeather(manualSnap);
+    onUpdateSettings({ cachedWeather: manualSnap });
+    await onUpdateProjectWeather?.(manualSnap);
+    setWeatherSavedMsg(
+      `Região "${manualSnap.regionLabel}" (${manualSnap.temperatureC}°C • ${manualSnap.weatherLabel}) aplicada nos relatórios!`,
+    );
   };
 
   const processTreeImageWithAi = async (rawDataUrl: string) => {
@@ -675,6 +738,8 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
     prunings,
     serviceDrops,
     clearances,
+    weather: weather ?? project.weatherReport ?? settings.cachedWeather,
+    prordrEntries: project.prordrRows,
   };
 
   const runExport = async (
@@ -691,6 +756,8 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
       | 'PHOTOS_ZIP'
       | 'BUILDING_CLEARANCE_PDF'
       | 'RAMAIS_REPORT_PDF'
+      | 'CROSSING_DOSSIER_PDF'
+      | 'PRORDR_A3_PDF'
       | 'PRUNINGS_DOSSIER_ZIP',
   ) => {
     setExportMsg(`Gerando ${kind} do serviço "${project.name}"...`);
@@ -834,6 +901,24 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
           mimeType: 'application/pdf',
           dialogTitle: `Exportar PDF Relatório e Croquis de Ramais (${filename})`,
         });
+      } else if (kind === 'CROSSING_DOSSIER_PDF') {
+        filename = '11_Relatorio_Travessia_Ocupacao_Faixa.pdf';
+        const blob = generateCrossingDossierPdfBlob(bundle);
+        await exportFileNativeOrWeb({
+          filename,
+          blob,
+          mimeType: 'application/pdf',
+          dialogTitle: `Exportar Dossiê de Travessias (${filename})`,
+        });
+      } else if (kind === 'PRORDR_A3_PDF') {
+        filename = '12_Caderneta_PRORDR_REMO_A3.pdf';
+        const blob = generatePrordrA3PdfBlob(bundle);
+        await exportFileNativeOrWeb({
+          filename,
+          blob,
+          mimeType: 'application/pdf',
+          dialogTitle: `Exportar Caderneta PRORDR A3 (${filename})`,
+        });
       } else if (kind === 'PRUNINGS_DOSSIER_ZIP') {
         const safeName = sanitizeFilename(project.name) || 'Servico';
         const today = new Date().toISOString().slice(0, 10);
@@ -871,6 +956,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
             ['CLEARANCE', Ruler, 'Afastamento'],
             ['HIGHWAY', Route, 'Faixa DER/DNIT'],
             ['LT_CROSSING', Zap, 'Travessia LT'],
+            ['PRORDR', ClipboardList, 'Caderneta PRORDR'],
             ['WEATHER', CloudLightning, 'Clima'],
             ['PRUNING', Trees, 'Podas'],
             ['DROPS', Plug, 'Ramais'],
@@ -926,6 +1012,9 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
             points={points}
             records={highwayOccupations}
             sunlightMode={sunlightMode}
+            telemetry={telemetry}
+            bundle={bundle}
+            weather={bundle.weather}
             onSaveRecord={async (rec) => {
               await onSaveHighwayOccupation?.(rec);
             }}
@@ -942,6 +1031,9 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
             points={points}
             records={transmissionCrossings}
             sunlightMode={sunlightMode}
+            telemetry={telemetry}
+            bundle={bundle}
+            weather={bundle.weather}
             onSaveRecord={async (rec) => {
               await onSaveTransmissionCrossing?.(rec);
             }}
@@ -951,17 +1043,29 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
           />
         )}
 
+        {/* ================= CADERNETA PRORDR (REMO ENGENHARIA) ================= */}
+        {subTab === 'PRORDR' && (
+          <PrordrFieldbookPanel
+            project={project}
+            points={points}
+            bundle={bundle}
+            sunlightMode={sunlightMode}
+            initialRows={project.prordrRows}
+            onSaveRows={onSavePrordrRows}
+          />
+        )}
+
         {/* ================= WEATHER ================= */}
         {subTab === 'WEATHER' && (
           <div className="space-y-3">
             <div className={`rounded-2xl border p-4 space-y-3 ${cardBg}`}>
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-black">
-                    Condição Climática & Segurança de Campo
+                    Condição Climática, Região & Segurança de Campo
                   </h3>
                   <p className="text-xs opacity-70">
-                    Coord: {telemetry.lat.toFixed(4)}, {telemetry.lng.toFixed(4)}
+                    Coord: {telemetry.lat.toFixed(4)}, {telemetry.lng.toFixed(4)} • Vinculado automaticamente aos cabeçalhos dos PDFs
                   </p>
                 </div>
                 <button
@@ -973,8 +1077,73 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${weatherLoading ? 'animate-spin' : ''}`}
                   />
-                  Atualizar
+                  Atualizar Online
                 </button>
+              </div>
+
+              <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-3 space-y-2 text-xs">
+                <div className="font-bold text-sky-300">
+                  Região/Cidade e Clima para Cabeçalho dos Relatórios e PDFs
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-[10px] opacity-75">Município / Região</label>
+                    <input
+                      type="text"
+                      value={weatherRegionInput}
+                      onChange={(e) => setWeatherRegionInput(e.target.value)}
+                      placeholder="Ex: Belo Horizonte - MG"
+                      className="mt-0.5 w-full rounded-lg border border-slate-700 bg-slate-950/70 px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] opacity-75">Temperatura (°C)</label>
+                    <input
+                      type="number"
+                      step="1"
+                      value={weatherTempInput}
+                      onChange={(e) => setWeatherTempInput(e.target.value)}
+                      className="mt-0.5 w-full rounded-lg border border-slate-700 bg-slate-950/70 px-2.5 py-1.5 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] opacity-75">Condição Climática</label>
+                    <input
+                      type="text"
+                      value={weatherCondInput}
+                      onChange={(e) => setWeatherCondInput(e.target.value)}
+                      className="mt-0.5 w-full rounded-lg border border-slate-700 bg-slate-950/70 px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {WEATHER_CONDITION_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setWeatherCondInput(preset)}
+                      className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                        weatherCondInput === preset
+                          ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                          : 'border-slate-700 opacity-75'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveManualWeather()}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-black text-xs"
+                >
+                  Aplicar nos Relatórios & PDFs
+                </button>
+                {weatherSavedMsg && (
+                  <p className="text-[11px] font-bold text-emerald-300">
+                    {weatherSavedMsg}
+                  </p>
+                )}
               </div>
 
               {weatherErr && <p className="text-xs text-amber-400">{weatherErr}</p>}
@@ -2021,6 +2190,24 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                 >
                   <FileText className="w-4 h-4" />
                   Exportar PDF Relatório e Croquis de Ramais
+                </button>
+                <button
+                  type="button"
+                  disabled={zipBusy}
+                  onClick={() => void runExport('CROSSING_DOSSIER_PDF')}
+                  className="px-3.5 py-2.5 rounded-xl bg-cyan-500 text-slate-950 font-black flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Route className="w-4 h-4" />
+                  Exportar 11_Relatorio_Travessia_Ocupacao_Faixa.pdf
+                </button>
+                <button
+                  type="button"
+                  disabled={zipBusy}
+                  onClick={() => void runExport('PRORDR_A3_PDF')}
+                  className="px-3.5 py-2.5 rounded-xl bg-violet-500 text-slate-950 font-black flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <ClipboardList className="w-4 h-4" />
+                  Exportar Caderneta PRORDR A3 (REMO)
                 </button>
                 <button
                   type="button"

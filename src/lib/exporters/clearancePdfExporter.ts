@@ -5,6 +5,7 @@ import {
   evaluateClearanceSafety,
   getClearanceSituation,
 } from '../clearanceTemplates';
+import { formatWeatherReportSummary } from '../weather';
 
 export function generateClearancePranchaPdfBlob(
   project: Project,
@@ -37,9 +38,9 @@ export function generateClearancePranchaPdfBlob(
   );
   doc.setTextColor(226, 232, 240);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.2);
+  doc.setFontSize(7.9);
   doc.text(
-    `Projeto: ${project.name} | Município: ${project.municipality} | Levantamento: ${record.code}${record.formSide ? ` (${record.formSide})` : ''}${record.flyingTapActive ? ' • COM FLYING-TAP' : ''}`,
+    `Projeto: ${project.name} | ${formatWeatherReportSummary(project)} | Lev.: ${record.code}${record.formSide ? ` (${record.formSide})` : ''}${record.flyingTapActive ? ' • FLYING-TAP' : ''}`.slice(0, 145),
     13,
     22,
   );

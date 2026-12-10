@@ -3359,6 +3359,32 @@ export function App() {
             }}
             onUpdateSettings={updateSettings}
             onUpdateProjectRoadProfile={handleUpdateProjectRoadProfile}
+            onUpdateProjectWeather={async (weatherReport) => {
+              const updated: Project = {
+                ...activeProject,
+                weatherReport,
+                municipality:
+                  weatherReport.regionLabel?.trim() || activeProject.municipality,
+                updatedAt: new Date().toISOString(),
+              };
+              await db.projects.put(updated);
+              setProjects((prev) =>
+                prev.map((p) => (p.id === updated.id ? updated : p)),
+              );
+              showToast('Clima e Região aplicados nos relatórios!');
+            }}
+            onSavePrordrRows={async (prordrRows) => {
+              const updated: Project = {
+                ...activeProject,
+                prordrRows,
+                updatedAt: new Date().toISOString(),
+              };
+              await db.projects.put(updated);
+              setProjects((prev) =>
+                prev.map((p) => (p.id === updated.id ? updated : p)),
+              );
+              showToast(`Caderneta PRORDR salva (${prordrRows.length} visadas)!`);
+            }}
             onAddPruning={async (pd) => {
               await db.prunings.put(pd);
               setPrunings((prev) => [...prev, pd]);

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Crosshair,
   FileDown,
   MapPin,
   Plus,
@@ -10,14 +11,21 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
+  LiveTelemetry,
+  LtTrackPoint,
   Project,
   SurveyPoint,
   TransmissionCrossingRecord,
+  WeatherSnapshot,
 } from '../types/models';
 import {
+  computeLtThreeTrackMetrics,
   computeMinLtClearanceM,
+  createDefaultLtTrackPoints,
   generateTransmissionCrossingPdfBlob,
 } from '../lib/engineeringProfiles';
+import { generateCrossingDossierPdfBlob } from '../lib/exporters/crossingDossierPdfExporter';
+import type { ExportBundle } from '../lib/exporters/types';
 import {
   buildServiceExportFilename,
   exportFileNativeOrWeb,
@@ -28,6 +36,9 @@ interface TransmissionCrossingPanelProps {
   points: SurveyPoint[];
   records: TransmissionCrossingRecord[];
   sunlightMode: boolean;
+  telemetry?: LiveTelemetry;
+  bundle?: ExportBundle;
+  weather?: WeatherSnapshot;
   onSaveRecord: (rec: TransmissionCrossingRecord) => Promise<void>;
   onDeleteRecord: (id: string) => Promise<void>;
 }
@@ -37,15 +48,22 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
   points,
   records,
   sunlightMode,
+  telemetry,
+  bundle,
+  weather,
   onSaveRecord,
   onDeleteRecord,
 }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [ltName, setLtName] = useState('LT 138 kV CEMIG');
+  const [concessionaire, setConcessionaire] = useState('CEMIG / Transmissora');
   const [ltVoltageKv, setLtVoltageKv] =
     useState<TransmissionCrossingRecord['ltVoltageKv']>(138);
   const [distNetworkType, setDistNetworkType] =
     useState<TransmissionCrossingRecord['distNetworkType']>('MT_13_8');
+  const [distCircuitStatus, setDistCircuitStatus] =
+    useState<'EXISTENTE' | 'PROJETADA'>('PROJETADA');
+  const [ltStripWidthM, setLtStripWidthM] = useState<number>(20);
   const [ltLowerCableHeightM, setLtLowerCableHeightM] = useState<number>(14.5);
   const [distCableHeightM, setDistCableHeightM] = useState<number>(9.8);
   const [crossingAngleDeg, setCrossingAngleDeg] = useState<number>(78);
@@ -53,24 +71,77 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
   const [towerDistRightM, setTowerDistRightM] = useState<number>(110);
   const [hasGrounding, setHasGrounding] = useState<boolean>(true);
   const [hasGuyWire, setHasGuyWire] = useState<boolean>(true);
+  const [trackInputMode, setTrackInputMode] = useState<'GPS_RTK' | 'MANUAL'>(
+    'MANUAL',
+  );
+  const [ltTrackPoints, setLtTrackPoints] = useState<LtTrackPoint[]>(() =>
+    createDefaultLtTrackPoints({
+      ltLowerCableHeightM: 14.5,
+      distCableHeightM: 9.8,
+      ltStripWidthM: 20,
+      centerLat: telemetry?.lat ?? project.centerLat,
+      centerLng: telemetry?.lng ?? project.centerLng,
+      utmZone: project.utmZone,
+      utmHemisphere: project.utmHemisphere,
+      baseElevM: telemetry?.elevation ?? points[0]?.elevation ?? 850,
+    }),
+  );
   const [linkedPointIds, setLinkedPointIds] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
   const [busyPdfId, setBusyPdfId] = useState<string | null>(null);
 
+  const trackMetrics = useMemo(
+    () => computeLtThreeTrackMetrics(ltTrackPoints, ltVoltageKv, distNetworkType),
+    [ltTrackPoints, ltVoltageKv, distNetworkType],
+  );
   const minRequiredClearanceM = useMemo(
     () => computeMinLtClearanceM(ltVoltageKv, distNetworkType),
     [ltVoltageKv, distNetworkType],
   );
-  const actualClearanceM = Number(
-    (ltLowerCableHeightM - distCableHeightM).toFixed(2),
-  );
+  const actualClearanceM =
+    ltTrackPoints.length > 0
+      ? trackMetrics.minActualClearanceM
+      : Number((ltLowerCableHeightM - distCableHeightM).toFixed(2));
   const isCompliant = actualClearanceM >= minRequiredClearanceM;
+
+  const updateTrackPoint = (
+    role: LtTrackPoint['role'],
+    patch: Partial<LtTrackPoint>,
+  ) => {
+    setLtTrackPoints((prev) =>
+      prev.map((t) => {
+        if (t.role !== role) return t;
+        const next = { ...t, ...patch };
+        return {
+          ...next,
+          verticalClearanceM: Number(
+            (next.ltCableHeightM - next.distCableHeightM).toFixed(2),
+          ),
+        };
+      }),
+    );
+  };
+
+  const handleCaptureGpsTrack = (role: LtTrackPoint['role']) => {
+    if (!telemetry) return;
+    updateTrackPoint(role, {
+      lat: Number(telemetry.lat.toFixed(7)),
+      lng: Number(telemetry.lng.toFixed(7)),
+      easting: Number(telemetry.easting.toFixed(3)),
+      northing: Number(telemetry.northing.toFixed(3)),
+      elevationM: Number(telemetry.elevation.toFixed(2)),
+      captureSource: 'GPS_RTK',
+    });
+  };
 
   const resetForm = () => {
     setEditingId(null);
     setLtName('LT 138 kV CEMIG');
+    setConcessionaire('CEMIG / Transmissora');
     setLtVoltageKv(138);
     setDistNetworkType('MT_13_8');
+    setDistCircuitStatus('PROJETADA');
+    setLtStripWidthM(20);
     setLtLowerCableHeightM(14.5);
     setDistCableHeightM(9.8);
     setCrossingAngleDeg(78);
@@ -78,6 +149,18 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
     setTowerDistRightM(110);
     setHasGrounding(true);
     setHasGuyWire(true);
+    setLtTrackPoints(
+      createDefaultLtTrackPoints({
+        ltLowerCableHeightM: 14.5,
+        distCableHeightM: 9.8,
+        ltStripWidthM: 20,
+        centerLat: telemetry?.lat ?? project.centerLat,
+        centerLng: telemetry?.lng ?? project.centerLng,
+        utmZone: project.utmZone,
+        utmHemisphere: project.utmHemisphere,
+        baseElevM: telemetry?.elevation ?? points[0]?.elevation ?? 850,
+      }),
+    );
     setLinkedPointIds([]);
     setNotes('');
   };
@@ -85,8 +168,11 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
   const handleLoadRecord = (rec: TransmissionCrossingRecord) => {
     setEditingId(rec.id);
     setLtName(rec.ltName);
+    setConcessionaire(rec.concessionaire ?? project.concessionaire);
     setLtVoltageKv(rec.ltVoltageKv);
     setDistNetworkType(rec.distNetworkType);
+    setDistCircuitStatus(rec.distCircuitStatus ?? 'PROJETADA');
+    setLtStripWidthM(rec.ltStripWidthM ?? 20);
     setLtLowerCableHeightM(rec.ltLowerCableHeightM);
     setDistCableHeightM(rec.distCableHeightM);
     setCrossingAngleDeg(rec.crossingAngleDeg);
@@ -94,6 +180,19 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
     setTowerDistRightM(rec.towerDistRightM);
     setHasGrounding(rec.hasGrounding);
     setHasGuyWire(rec.hasGuyWire);
+    setLtTrackPoints(
+      rec.ltTrackPoints && rec.ltTrackPoints.length > 0
+        ? rec.ltTrackPoints
+        : createDefaultLtTrackPoints({
+            ltLowerCableHeightM: rec.ltLowerCableHeightM,
+            distCableHeightM: rec.distCableHeightM,
+            ltStripWidthM: rec.ltStripWidthM ?? 20,
+            centerLat: telemetry?.lat ?? project.centerLat,
+            centerLng: telemetry?.lng ?? project.centerLng,
+            utmZone: project.utmZone,
+            utmHemisphere: project.utmHemisphere,
+          }),
+    );
     setLinkedPointIds(rec.linkedPointIds ?? []);
     setNotes(rec.notes ?? '');
   };
@@ -106,8 +205,12 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
       id: editingId ?? `ltc-${Date.now()}`,
       projectId: project.id,
       ltName: ltName.trim() || `LT ${ltVoltageKv} kV`,
+      concessionaire: concessionaire.trim() || project.concessionaire,
       ltVoltageKv,
       distNetworkType,
+      distCircuitStatus,
+      ltStripWidthM,
+      ltTrackPoints: trackMetrics.orderedTracks,
       ltLowerCableHeightM: Number(ltLowerCableHeightM) || 0,
       distCableHeightM: Number(distCableHeightM) || 0,
       crossingAngleDeg: Number(crossingAngleDeg) || 90,
@@ -130,7 +233,7 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
   const handleExportPdf = async (rec: TransmissionCrossingRecord) => {
     setBusyPdfId(rec.id);
     try {
-      const blob = generateTransmissionCrossingPdfBlob(project, rec, points);
+      const blob = generateTransmissionCrossingPdfBlob(project, rec, points, weather);
       const filename = buildServiceExportFilename(
         project.name,
         `travessia_LT_${rec.ltVoltageKv}kV`,
@@ -141,6 +244,32 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
         blob,
         mimeType: 'application/pdf',
         dialogTitle: `Exportar Janela LT (${filename})`,
+      });
+    } finally {
+      setBusyPdfId(null);
+    }
+  };
+
+  const handleExportUnifiedDossier = async () => {
+    setBusyPdfId('DOSSIER-11');
+    try {
+      const targetBundle: ExportBundle = bundle ?? {
+        project,
+        points,
+        spans: [],
+        annotations: [],
+        photos: [],
+        prunings: [],
+        serviceDrops: [],
+        transmissionCrossings: records,
+        weather,
+      };
+      const blob = generateCrossingDossierPdfBlob(targetBundle);
+      await exportFileNativeOrWeb({
+        filename: '11_Relatorio_Travessia_Ocupacao_Faixa.pdf',
+        blob,
+        mimeType: 'application/pdf',
+        dialogTitle: 'Exportar 11_Relatorio_Travessia_Ocupacao_Faixa.pdf',
       });
     } finally {
       setBusyPdfId(null);
@@ -175,8 +304,8 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-          <div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
+          <div className="sm:col-span-2">
             <label className="font-bold opacity-75">Identificação da LT</label>
             <input
               type="text"
@@ -188,7 +317,16 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
             />
           </div>
           <div>
-            <label className="font-bold opacity-75">Tensão Nominal da LT (kV)</label>
+            <label className="font-bold opacity-75">Concessionária LT</label>
+            <input
+              type="text"
+              value={concessionaire}
+              onChange={(e) => setConcessionaire(e.target.value)}
+              className={`mt-1 ${inputCls}`}
+            />
+          </div>
+          <div>
+            <label className="font-bold opacity-75">Tensão LT (kV)</label>
             <select
               value={ltVoltageKv}
               onChange={(e) =>
@@ -206,7 +344,7 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
             </select>
           </div>
           <div>
-            <label className="font-bold opacity-75">Rede de Distribuição Cruzada</label>
+            <label className="font-bold opacity-75">Rede Dist.</label>
             <select
               value={distNetworkType}
               onChange={(e) =>
@@ -220,6 +358,29 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
               <option value="MT_24_2">MT 24,2 kV</option>
               <option value="BT">BT (Secundária)</option>
             </select>
+          </div>
+          <div>
+            <label className="font-bold opacity-75">Situação Dist. / Faixa(m)</label>
+            <div className="flex gap-1 mt-1">
+              <select
+                value={distCircuitStatus}
+                onChange={(e) =>
+                  setDistCircuitStatus(e.target.value as 'EXISTENTE' | 'PROJETADA')
+                }
+                className={inputCls}
+              >
+                <option value="PROJETADA">Projetada</option>
+                <option value="EXISTENTE">Existente</option>
+              </select>
+              <input
+                type="number"
+                step="1"
+                value={ltStripWidthM}
+                onChange={(e) => setLtStripWidthM(Number(e.target.value) || 20)}
+                title="Largura da Faixa LT (m)"
+                className={`w-14 font-mono ${inputCls}`}
+              />
+            </div>
           </div>
         </div>
 
@@ -440,13 +601,155 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
           />
         </div>
 
-        <button
-          type="submit"
-          className="w-full sm:w-auto px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5"
-        >
-          {editingId ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-          {editingId ? 'Atualizar Travessia LT' : 'Registrar Travessia LT'}
-        </button>
+        {/* Coleta nas 3 Faixas da LT (GPS/RTK ou Manual) */}
+        <div className="rounded-xl border border-amber-500/40 bg-slate-950/50 p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="font-black text-xs text-amber-300">
+                Coleta nas 3 Faixas da LT (Fase Lateral 1 • Eixo Central • Fase Lateral 2)
+              </h4>
+              <p className="text-[10px] opacity-75">
+                Calcula distância horizontal entre faixas e a folga vertical mínima de segurança em relação à rede de distribuição.
+              </p>
+            </div>
+            <div className="flex gap-1 text-[10px]">
+              <button
+                type="button"
+                onClick={() => setTrackInputMode('GPS_RTK')}
+                className={`px-2 py-1 rounded font-bold border ${
+                  trackInputMode === 'GPS_RTK'
+                    ? 'bg-sky-500 text-slate-950 border-sky-300'
+                    : 'border-slate-700'
+                }`}
+              >
+                Coleta GPS/RTK
+              </button>
+              <button
+                type="button"
+                onClick={() => setTrackInputMode('MANUAL')}
+                className={`px-2 py-1 rounded font-bold border ${
+                  trackInputMode === 'MANUAL'
+                    ? 'bg-amber-500 text-slate-950 border-amber-300'
+                    : 'border-slate-700'
+                }`}
+              >
+                Manual
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+            {trackMetrics.orderedTracks.map((tr) => {
+              const ok = tr.verticalClearanceM >= minRequiredClearanceM;
+              return (
+                <div
+                  key={tr.role}
+                  className="rounded-lg border border-slate-800 bg-slate-900/70 p-2 text-[11px] space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-black text-amber-300">{tr.label}</span>
+                    {telemetry && (
+                      <button
+                        type="button"
+                        onClick={() => handleCaptureGpsTrack(tr.role)}
+                        className="px-2 py-0.5 rounded bg-sky-500 text-slate-950 font-black text-[10px] flex items-center gap-1"
+                      >
+                        <Crosshair className="w-3 h-3" />
+                        GPS
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <div>
+                      <label className="text-[9px] opacity-70">Dist. Horiz. (m)</label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={tr.distFromTrack1M}
+                        onChange={(e) =>
+                          updateTrackPoint(tr.role, {
+                            distFromTrack1M: Number(e.target.value),
+                          })
+                        }
+                        className={`mt-0.5 font-mono ${inputCls}`}
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9px] opacity-70">Cota Z (m)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={tr.elevationM}
+                        onChange={(e) =>
+                          updateTrackPoint(tr.role, {
+                            elevationM: Number(e.target.value),
+                          })
+                        }
+                        className={`mt-0.5 font-mono ${inputCls}`}
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9px] opacity-70">Cabo LT (m)</label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={tr.ltCableHeightM}
+                        onChange={(e) =>
+                          updateTrackPoint(tr.role, {
+                            ltCableHeightM: Number(e.target.value),
+                          })
+                        }
+                        className={`mt-0.5 font-mono ${inputCls}`}
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9px] opacity-70">Rede Dist. (m)</label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={tr.distCableHeightM}
+                        onChange={(e) =>
+                          updateTrackPoint(tr.role, {
+                            distCableHeightM: Number(e.target.value),
+                          })
+                        }
+                        className={`mt-0.5 font-mono ${inputCls}`}
+                      />
+                    </div>
+                  </div>
+                  <div
+                    className={`px-2 py-1 rounded text-[10px] font-black text-center ${
+                      ok
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-rose-500/20 text-rose-300'
+                    }`}
+                  >
+                    Folga ΔV: {tr.verticalClearanceM.toFixed(2)} m (Mín {minRequiredClearanceM.toFixed(2)} m)
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="submit"
+            className="w-full sm:w-auto px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5"
+          >
+            {editingId ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+            {editingId ? 'Atualizar Travessia LT' : 'Registrar Travessia LT'}
+          </button>
+          <button
+            type="button"
+            disabled={busyPdfId === 'DOSSIER-11'}
+            onClick={() => void handleExportUnifiedDossier()}
+            className="w-full sm:w-auto px-4 py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 font-black text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+          >
+            <FileDown className="w-4 h-4" />
+            Exportar 11_Relatorio_Travessia_Ocupacao_Faixa.pdf
+          </button>
+        </div>
       </form>
 
       {/* Saved Crossings List */}

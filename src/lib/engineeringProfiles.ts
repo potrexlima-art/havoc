@@ -1,13 +1,302 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { utmDistanceM } from './coords';
+import { latLngToUtm, utmDistanceM, utmToLatLng } from './coords';
+import { formatWeatherReportSummary } from './weather';
 import type {
+  HighwayCrossingProfilePointRole,
   HighwayOccupationRecord,
+  HighwayProfilePoint,
+  LtTrackPoint,
+  LtTrackPointRole,
   Project,
   SurveyPoint,
   TechnicalSectionRecord,
   TransmissionCrossingRecord,
+  WeatherSnapshot,
 } from '../types/models';
+
+export const HIGHWAY_PROFILE_POINT_SPECS: Array<{
+  role: HighwayCrossingProfilePointRole;
+  order: 1 | 2 | 3 | 4 | 5 | 6;
+  label: string;
+}> = [
+  { role: 'CERCA_LADO_1', order: 1, label: '1. Cerca / Divisa Lado 1 (Atrás do Poste)' },
+  { role: 'POSTE_LADO_1', order: 2, label: '2. Poste Lado 1' },
+  { role: 'BORDA_PISTA_1', order: 3, label: '3. Borda da Pista 1' },
+  { role: 'EIXO_RODOVIA', order: 4, label: '4. Eixo da Rodovia' },
+  { role: 'BORDA_PISTA_2', order: 5, label: '5. Borda da Pista 2' },
+  { role: 'CERCA_LADO_2', order: 6, label: '6. Cerca / Divisa Lado 2 (Poste / Lado Oposto)' },
+];
+
+export const LT_TRACK_POINT_SPECS: Array<{
+  role: LtTrackPointRole;
+  order: 1 | 2 | 3;
+  label: string;
+}> = [
+  { role: 'FASE_LATERAL_1', order: 1, label: '1. Fase / Cabo Lateral 1' },
+  { role: 'EIXO_CENTRAL', order: 2, label: '2. Eixo / Cabo Central' },
+  { role: 'FASE_LATERAL_2', order: 3, label: '3. Fase / Cabo Lateral 2' },
+];
+
+export function createDefaultHighwayProfilePoints(
+  params: {
+    roadWidthM: number;
+    shoulderWidthM: number;
+    domainStripWidthM: number;
+    centerLat: number;
+    centerLng: number;
+    utmZone: number;
+    utmHemisphere?: 'S' | 'N';
+    baseElevM?: number;
+  },
+): HighwayProfilePoint[] {
+  const halfDomain = Math.max(10, params.domainStripWidthM / 2);
+  const halfRoad = Math.max(3, params.roadWidthM / 2);
+  const edgeOffset = halfRoad + Math.max(0, params.shoulderWidthM);
+  const baseUtm = latLngToUtm(
+    params.centerLat,
+    params.centerLng,
+    params.utmZone,
+  );
+  const hem = params.utmHemisphere ?? baseUtm.hemisphere;
+  const baseZ = Number((params.baseElevM ?? 850).toFixed(2));
+
+  // Offsets relativos ao eixo da rodovia (m)
+  const offsetsFromAxis: Record<HighwayCrossingProfilePointRole, number> = {
+    CERCA_LADO_1: -halfDomain,
+    POSTE_LADO_1: -Math.max(halfRoad + 3.5, halfDomain - 2.0),
+    BORDA_PISTA_1: -edgeOffset,
+    EIXO_RODOVIA: 0,
+    BORDA_PISTA_2: edgeOffset,
+    CERCA_LADO_2: halfDomain,
+  };
+  const startOffset = offsetsFromAxis.CERCA_LADO_1;
+
+  return HIGHWAY_PROFILE_POINT_SPECS.map((spec) => {
+    const offAxis = offsetsFromAxis[spec.role];
+    const distFromStartM = Number((offAxis - startOffset).toFixed(2));
+    const easting = Number((baseUtm.easting + offAxis).toFixed(3));
+    const northing = Number(baseUtm.northing.toFixed(3));
+    const ll = utmToLatLng(easting, northing, params.utmZone, hem);
+    const isPole1 = spec.role === 'POSTE_LADO_1';
+    const isPole2 = spec.role === 'CERCA_LADO_2';
+    return {
+      role: spec.role,
+      order: spec.order,
+      label: spec.label,
+      lat: Number(ll.lat.toFixed(7)),
+      lng: Number(ll.lng.toFixed(7)),
+      easting,
+      northing,
+      elevationM: baseZ,
+      distFromStartM,
+      poleCode: isPole1 ? 'PT-001' : isPole2 ? 'PT-002' : undefined,
+      structureCode: isPole1 || isPole2 ? 'N3 / CE3' : undefined,
+      lowestCableHeightM: isPole1 || isPole2 ? 9.5 : undefined,
+      captureSource: 'MANUAL',
+    };
+  });
+}
+
+export interface HighwayCrossingMetrics {
+  orderedPoints: HighwayProfilePoint[];
+  totalSpanWidthM: number;
+  axisDistM: number;
+  cableElevAtAxisM: number;
+  terrainElevAtAxisM: number;
+  axisClearanceM: number;
+  minRequiredClearanceM: number;
+  isCompliant: boolean;
+}
+
+export function computeHighwayCrossingMetrics(
+  profilePoints: HighwayProfilePoint[],
+  cableSagM = 0.85,
+  minRequiredClearanceM = 7.0,
+): HighwayCrossingMetrics {
+  const orderedRaw = [...profilePoints].sort((a, b) => a.order - b.order);
+  if (orderedRaw.length === 0) {
+    return {
+      orderedPoints: [],
+      totalSpanWidthM: 0,
+      axisDistM: 0,
+      cableElevAtAxisM: 0,
+      terrainElevAtAxisM: 0,
+      axisClearanceM: 0,
+      minRequiredClearanceM,
+      isCompliant: false,
+    };
+  }
+
+  // Se todos têm coordenadas UTM distintas, calcula distância progressiva UTM; caso contrário mantém distFromStartM
+  const hasRealUtmSpread =
+    orderedRaw.length >= 2 &&
+    utmDistanceM(orderedRaw[0], orderedRaw[orderedRaw.length - 1]) > 0.5;
+  let accum = 0;
+  const orderedPoints = orderedRaw.map((p, idx) => {
+    if (idx > 0 && hasRealUtmSpread) {
+      accum += utmDistanceM(orderedRaw[idx - 1], p);
+    }
+    return {
+      ...p,
+      distFromStartM: hasRealUtmSpread
+        ? Number(accum.toFixed(2))
+        : Number((p.distFromStartM ?? 0).toFixed(2)),
+    };
+  });
+
+  const p1 =
+    orderedPoints.find((p) => p.role === 'POSTE_LADO_1') ?? orderedPoints[1] ?? orderedPoints[0];
+  const pAxis =
+    orderedPoints.find((p) => p.role === 'EIXO_RODOVIA') ??
+    orderedPoints[Math.floor(orderedPoints.length / 2)];
+  const p2 =
+    orderedPoints.find((p) => p.role === 'CERCA_LADO_2') ??
+    orderedPoints[orderedPoints.length - 1];
+
+  const h1 = p1.lowestCableHeightM ?? 9.5;
+  const h2 = p2.lowestCableHeightM ?? h1;
+  const cableZ1 = p1.elevationM + h1;
+  const cableZ2 = p2.elevationM + h2;
+
+  const spanSupportDist = Math.max(0.1, Math.abs(p2.distFromStartM - p1.distFromStartM));
+  const tRaw = (pAxis.distFromStartM - p1.distFromStartM) / spanSupportDist;
+  const t = Math.max(0, Math.min(1, tRaw));
+  const linearCableZ = cableZ1 + t * (cableZ2 - cableZ1);
+  // Flecha parabólica máxima no meio do vão: 4*sag*t*(1-t)
+  const sagAtAxis = Math.max(0, cableSagM) * (4 * t * (1 - t));
+  const cableElevAtAxisM = Number((linearCableZ - sagAtAxis).toFixed(2));
+  const terrainElevAtAxisM = Number(pAxis.elevationM.toFixed(2));
+  const axisClearanceM = Number((cableElevAtAxisM - terrainElevAtAxisM).toFixed(2));
+
+  return {
+    orderedPoints,
+    totalSpanWidthM: Number(
+      (
+        orderedPoints[orderedPoints.length - 1].distFromStartM -
+        orderedPoints[0].distFromStartM
+      ).toFixed(2),
+    ),
+    axisDistM: pAxis.distFromStartM,
+    cableElevAtAxisM,
+    terrainElevAtAxisM,
+    axisClearanceM,
+    minRequiredClearanceM,
+    isCompliant: axisClearanceM >= minRequiredClearanceM,
+  };
+}
+
+export function createDefaultLtTrackPoints(params: {
+  ltLowerCableHeightM: number;
+  distCableHeightM: number;
+  ltStripWidthM?: number;
+  centerLat: number;
+  centerLng: number;
+  utmZone: number;
+  utmHemisphere?: 'S' | 'N';
+  baseElevM?: number;
+}): LtTrackPoint[] {
+  const halfPhaseSpread = Math.max(3, (params.ltStripWidthM ?? 20) / 3);
+  const baseUtm = latLngToUtm(params.centerLat, params.centerLng, params.utmZone);
+  const hem = params.utmHemisphere ?? baseUtm.hemisphere;
+  const baseZ = Number((params.baseElevM ?? 850).toFixed(2));
+
+  const offsets: Record<LtTrackPointRole, number> = {
+    FASE_LATERAL_1: -halfPhaseSpread,
+    EIXO_CENTRAL: 0,
+    FASE_LATERAL_2: halfPhaseSpread,
+  };
+  return LT_TRACK_POINT_SPECS.map((spec) => {
+    const off = offsets[spec.role];
+    const easting = Number((baseUtm.easting + off).toFixed(3));
+    const northing = Number(baseUtm.northing.toFixed(3));
+    const ll = utmToLatLng(easting, northing, params.utmZone, hem);
+    // Eixo central normalmente possui maior flecha no cabo LT (levemente mais baixo)
+    const ltH =
+      spec.role === 'EIXO_CENTRAL'
+        ? params.ltLowerCableHeightM
+        : Number((params.ltLowerCableHeightM + 0.35).toFixed(2));
+    const distH = params.distCableHeightM;
+    return {
+      role: spec.role,
+      order: spec.order,
+      label: spec.label,
+      lat: Number(ll.lat.toFixed(7)),
+      lng: Number(ll.lng.toFixed(7)),
+      easting,
+      northing,
+      elevationM: baseZ,
+      distFromTrack1M: Number((off + halfPhaseSpread).toFixed(2)),
+      ltCableHeightM: ltH,
+      distCableHeightM: distH,
+      verticalClearanceM: Number((ltH - distH).toFixed(2)),
+      captureSource: 'MANUAL',
+    };
+  });
+}
+
+export interface LtThreeTrackMetrics {
+  orderedTracks: LtTrackPoint[];
+  minActualClearanceM: number;
+  criticalTrackRole: LtTrackPointRole;
+  minRequiredClearanceM: number;
+  isCompliant: boolean;
+}
+
+export function computeLtThreeTrackMetrics(
+  trackPoints: LtTrackPoint[],
+  ltVoltageKv: TransmissionCrossingRecord['ltVoltageKv'],
+  distNetworkType: TransmissionCrossingRecord['distNetworkType'],
+): LtThreeTrackMetrics {
+  const minRequiredClearanceM = computeMinLtClearanceM(
+    ltVoltageKv,
+    distNetworkType,
+  );
+  const orderedRaw = [...trackPoints].sort((a, b) => a.order - b.order);
+  if (orderedRaw.length === 0) {
+    return {
+      orderedTracks: [],
+      minActualClearanceM: 0,
+      criticalTrackRole: 'EIXO_CENTRAL',
+      minRequiredClearanceM,
+      isCompliant: false,
+    };
+  }
+
+  const hasUtmSpread =
+    orderedRaw.length >= 2 &&
+    utmDistanceM(orderedRaw[0], orderedRaw[orderedRaw.length - 1]) > 0.3;
+  let accum = 0;
+  const orderedTracks = orderedRaw.map((pt, idx) => {
+    if (idx > 0 && hasUtmSpread) {
+      accum += utmDistanceM(orderedRaw[idx - 1], pt);
+    }
+    const clearance = Number((pt.ltCableHeightM - pt.distCableHeightM).toFixed(2));
+    return {
+      ...pt,
+      distFromTrack1M: hasUtmSpread
+        ? Number(accum.toFixed(2))
+        : Number((pt.distFromTrack1M ?? 0).toFixed(2)),
+      verticalClearanceM: clearance,
+    };
+  });
+
+  let critical = orderedTracks[0];
+  for (const t of orderedTracks) {
+    if (t.verticalClearanceM < critical.verticalClearanceM) {
+      critical = t;
+    }
+  }
+  const minActualClearanceM = critical.verticalClearanceM;
+
+  return {
+    orderedTracks,
+    minActualClearanceM,
+    criticalTrackRole: critical.role,
+    minRequiredClearanceM,
+    isCompliant: minActualClearanceM >= minRequiredClearanceM,
+  };
+}
 
 export interface ProfileElevationPoint {
   code: string;
@@ -61,6 +350,7 @@ export function buildLongitudinalProfileFromPoints(
 export function generateTechnicalSectionPdfBlob(
   project: Project,
   section: TechnicalSectionRecord,
+  weather?: WeatherSnapshot,
 ): Blob {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
 
@@ -76,9 +366,9 @@ export function generateTechnicalSectionPdfBlob(
   );
   doc.setTextColor(226, 232, 240);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
+  doc.setFontSize(8.2);
   doc.text(
-    `Município: ${project.municipality} | Extensão do Corte: ${section.lengthM.toFixed(2)} m | Faixa de Ocupação: ${section.corridorWidthM.toFixed(1)} m | Datum: ${project.datum} UTM ${project.utmZone}${project.utmHemisphere}`,
+    `${formatWeatherReportSummary(project, weather)} | Extensão do Corte: ${section.lengthM.toFixed(2)} m | Faixa: ${section.corridorWidthM.toFixed(1)} m | Datum: ${project.datum} UTM ${project.utmZone}${project.utmHemisphere}`,
     12,
     18,
   );
@@ -146,6 +436,7 @@ export function generateHighwayOccupationPdfBlob(
   project: Project,
   record: HighwayOccupationRecord,
   points: SurveyPoint[],
+  weather?: WeatherSnapshot,
 ): Blob {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
 
@@ -161,9 +452,9 @@ export function generateHighwayOccupationPdfBlob(
   );
   doc.setTextColor(226, 232, 240);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
+  doc.setFontSize(8.2);
   doc.text(
-    `Serviço: ${project.name} | Trecho: km ${record.kmStart} ao km ${record.kmEnd} | Lado: ${record.side} | Faixa de Domínio: ${record.domainStripWidthM}m`,
+    `Serviço: ${project.name} | ${formatWeatherReportSummary(project, weather)} | Trecho: km ${record.kmStart}→${record.kmEnd} | Faixa: ${record.domainStripWidthM}m`,
     12,
     18,
   );
@@ -227,6 +518,7 @@ export function generateTransmissionCrossingPdfBlob(
   project: Project,
   record: TransmissionCrossingRecord,
   points: SurveyPoint[],
+  weather?: WeatherSnapshot,
 ): Blob {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
 
@@ -242,9 +534,9 @@ export function generateTransmissionCrossingPdfBlob(
   );
   doc.setTextColor(226, 232, 240);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
+  doc.setFontSize(8.2);
   doc.text(
-    `Serviço: ${project.name} | LT ${record.ltVoltageKv} kV | Rede Distribuição: ${record.distNetworkType} | Ângulo: ${record.crossingAngleDeg}°`,
+    `Serviço: ${project.name} | ${formatWeatherReportSummary(project, weather)} | LT ${record.ltVoltageKv} kV | Dist.: ${record.distNetworkType} | Ângulo: ${record.crossingAngleDeg}°`,
     12,
     18,
   );

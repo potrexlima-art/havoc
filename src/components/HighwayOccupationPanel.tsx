@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Crosshair,
   FileDown,
   MapPin,
   Plus,
@@ -9,13 +10,20 @@ import {
 } from 'lucide-react';
 import type {
   HighwayOccupationRecord,
+  HighwayProfilePoint,
+  LiveTelemetry,
   Project,
   SurveyPoint,
+  WeatherSnapshot,
 } from '../types/models';
 import {
   buildLongitudinalProfileFromPoints,
+  computeHighwayCrossingMetrics,
+  createDefaultHighwayProfilePoints,
   generateHighwayOccupationPdfBlob,
 } from '../lib/engineeringProfiles';
+import { generateCrossingDossierPdfBlob } from '../lib/exporters/crossingDossierPdfExporter';
+import type { ExportBundle } from '../lib/exporters/types';
 import {
   buildServiceExportFilename,
   exportFileNativeOrWeb,
@@ -27,6 +35,9 @@ interface HighwayOccupationPanelProps {
   points: SurveyPoint[];
   records: HighwayOccupationRecord[];
   sunlightMode: boolean;
+  telemetry?: LiveTelemetry;
+  bundle?: ExportBundle;
+  weather?: WeatherSnapshot;
   onSaveRecord: (rec: HighwayOccupationRecord) => Promise<void>;
   onDeleteRecord: (id: string) => Promise<void>;
 }
@@ -36,12 +47,16 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
   points,
   records,
   sunlightMode,
+  telemetry,
+  bundle,
+  weather,
   onSaveRecord,
   onDeleteRecord,
 }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [highwayName, setHighwayName] = useState('MG-050');
   const [authority, setAuthority] = useState<HighwayOccupationRecord['authority']>('DER-MG');
+  const [concessionaire, setConcessionaire] = useState('DER-MG / Concessionária');
   const [kmStart, setKmStart] = useState('12+400');
   const [kmEnd, setKmEnd] = useState('12+850');
   const [roadWidthM, setRoadWidthM] = useState<number>(7.2);
@@ -50,6 +65,26 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
   const [occupationLengthM, setOccupationLengthM] = useState<number>(150);
   const [side, setSide] = useState<HighwayOccupationRecord['side']>('DIREITO');
   const [axisOffsetM, setAxisOffsetM] = useState<number>(16.5);
+  const [cableSagM, setCableSagM] = useState<number>(0.85);
+  const [minRequiredRoadClearanceM, setMinRequiredRoadClearanceM] =
+    useState<number>(7.0);
+  const [profileInputMode, setProfileInputMode] = useState<'GPS_RTK' | 'MANUAL'>(
+    'MANUAL',
+  );
+  const [crossingProfilePoints, setCrossingProfilePoints] = useState<
+    HighwayProfilePoint[]
+  >(() =>
+    createDefaultHighwayProfilePoints({
+      roadWidthM: 7.2,
+      shoulderWidthM: 2.0,
+      domainStripWidthM: 40,
+      centerLat: telemetry?.lat ?? project.centerLat,
+      centerLng: telemetry?.lng ?? project.centerLng,
+      utmZone: project.utmZone,
+      utmHemisphere: project.utmHemisphere,
+      baseElevM: telemetry?.elevation ?? points[0]?.elevation ?? 850,
+    }),
+  );
   const [linkedPointIds, setLinkedPointIds] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
   const [busyPdfId, setBusyPdfId] = useState<string | null>(null);
@@ -65,6 +100,37 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
     () => buildLongitudinalProfileFromPoints(profileSourcePoints),
     [profileSourcePoints],
   );
+
+  const crossingMetrics = useMemo(
+    () =>
+      computeHighwayCrossingMetrics(
+        crossingProfilePoints,
+        cableSagM,
+        minRequiredRoadClearanceM,
+      ),
+    [crossingProfilePoints, cableSagM, minRequiredRoadClearanceM],
+  );
+
+  const updateProfilePoint = (
+    role: HighwayProfilePoint['role'],
+    patch: Partial<HighwayProfilePoint>,
+  ) => {
+    setCrossingProfilePoints((prev) =>
+      prev.map((p) => (p.role === role ? { ...p, ...patch } : p)),
+    );
+  };
+
+  const handleCaptureGpsForPoint = (role: HighwayProfilePoint['role']) => {
+    if (!telemetry) return;
+    updateProfilePoint(role, {
+      lat: Number(telemetry.lat.toFixed(7)),
+      lng: Number(telemetry.lng.toFixed(7)),
+      easting: Number(telemetry.easting.toFixed(3)),
+      northing: Number(telemetry.northing.toFixed(3)),
+      elevationM: Number(telemetry.elevation.toFixed(2)),
+      captureSource: 'GPS_RTK',
+    });
+  };
 
   const calcLinkedLengthM = () => {
     const src = [...profileSourcePoints].sort(
@@ -82,6 +148,7 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
     setEditingId(null);
     setHighwayName('MG-050');
     setAuthority('DER-MG');
+    setConcessionaire('DER-MG / Concessionária');
     setKmStart('12+400');
     setKmEnd('12+850');
     setRoadWidthM(7.2);
@@ -90,6 +157,20 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
     setOccupationLengthM(150);
     setSide('DIREITO');
     setAxisOffsetM(16.5);
+    setCableSagM(0.85);
+    setMinRequiredRoadClearanceM(7.0);
+    setCrossingProfilePoints(
+      createDefaultHighwayProfilePoints({
+        roadWidthM: 7.2,
+        shoulderWidthM: 2.0,
+        domainStripWidthM: 40,
+        centerLat: telemetry?.lat ?? project.centerLat,
+        centerLng: telemetry?.lng ?? project.centerLng,
+        utmZone: project.utmZone,
+        utmHemisphere: project.utmHemisphere,
+        baseElevM: telemetry?.elevation ?? points[0]?.elevation ?? 850,
+      }),
+    );
     setLinkedPointIds([]);
     setNotes('');
   };
@@ -98,6 +179,7 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
     setEditingId(rec.id);
     setHighwayName(rec.highwayName);
     setAuthority(rec.authority);
+    setConcessionaire(rec.concessionaire ?? rec.authority);
     setKmStart(rec.kmStart);
     setKmEnd(rec.kmEnd);
     setRoadWidthM(rec.roadWidthM);
@@ -106,6 +188,21 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
     setOccupationLengthM(rec.occupationLengthM);
     setSide(rec.side);
     setAxisOffsetM(rec.axisOffsetM);
+    setCableSagM(rec.cableSagM ?? 0.85);
+    setMinRequiredRoadClearanceM(rec.minRequiredRoadClearanceM ?? 7.0);
+    setCrossingProfilePoints(
+      rec.crossingProfilePoints && rec.crossingProfilePoints.length > 0
+        ? rec.crossingProfilePoints
+        : createDefaultHighwayProfilePoints({
+            roadWidthM: rec.roadWidthM,
+            shoulderWidthM: rec.shoulderWidthM,
+            domainStripWidthM: rec.domainStripWidthM,
+            centerLat: telemetry?.lat ?? project.centerLat,
+            centerLng: telemetry?.lng ?? project.centerLng,
+            utmZone: project.utmZone,
+            utmHemisphere: project.utmHemisphere,
+          }),
+    );
     setLinkedPointIds(rec.linkedPointIds ?? []);
     setNotes(rec.notes ?? '');
   };
@@ -119,6 +216,7 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
       projectId: project.id,
       highwayName: highwayName.trim() || 'Rodovia S/N',
       authority,
+      concessionaire: concessionaire.trim() || authority,
       kmStart: kmStart.trim() || '0+000',
       kmEnd: kmEnd.trim() || '0+100',
       roadWidthM: Math.max(2, Number(roadWidthM) || 7),
@@ -127,6 +225,11 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
       occupationLengthM: Math.max(1, Number(occupationLengthM) || 100),
       side,
       axisOffsetM: Number(axisOffsetM) || 0,
+      crossingProfilePoints: crossingMetrics.orderedPoints,
+      cableSagM,
+      axisClearanceM: crossingMetrics.axisClearanceM,
+      minRequiredRoadClearanceM,
+      isRoadClearanceCompliant: crossingMetrics.isCompliant,
       linkedPointIds,
       notes: notes.trim(),
       createdAt: existing?.createdAt ?? now,
@@ -139,7 +242,7 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
   const handleExportPdf = async (rec: HighwayOccupationRecord) => {
     setBusyPdfId(rec.id);
     try {
-      const blob = generateHighwayOccupationPdfBlob(project, rec, points);
+      const blob = generateHighwayOccupationPdfBlob(project, rec, points, weather);
       const filename = buildServiceExportFilename(
         project.name,
         `faixa_${rec.authority}_${rec.highwayName.replace(/[^a-zA-Z0-9]/g, '_')}`,
@@ -150,6 +253,32 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
         blob,
         mimeType: 'application/pdf',
         dialogTitle: `Exportar Ocupação de Faixa (${filename})`,
+      });
+    } finally {
+      setBusyPdfId(null);
+    }
+  };
+
+  const handleExportUnifiedDossier = async () => {
+    setBusyPdfId('DOSSIER-11');
+    try {
+      const targetBundle: ExportBundle = bundle ?? {
+        project,
+        points,
+        spans: [],
+        annotations: [],
+        photos: [],
+        prunings: [],
+        serviceDrops: [],
+        highwayOccupations: records,
+        weather,
+      };
+      const blob = generateCrossingDossierPdfBlob(targetBundle);
+      await exportFileNativeOrWeb({
+        filename: '11_Relatorio_Travessia_Ocupacao_Faixa.pdf',
+        blob,
+        mimeType: 'application/pdf',
+        dialogTitle: 'Exportar 11_Relatorio_Travessia_Ocupacao_Faixa.pdf',
       });
     } finally {
       setBusyPdfId(null);
@@ -187,7 +316,7 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 text-xs">
           <div>
             <label className="font-bold opacity-75">Rodovia / Via</label>
             <input
@@ -212,6 +341,16 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
               <option value="DNIT">DNIT</option>
               <option value="MUNICIPAL">Faixa Municipal</option>
             </select>
+          </div>
+          <div>
+            <label className="font-bold opacity-75">Concessionária Rod.</label>
+            <input
+              type="text"
+              value={concessionaire}
+              onChange={(e) => setConcessionaire(e.target.value)}
+              placeholder="Ex: AB Nascentes, EPR..."
+              className={`mt-1 ${inputCls}`}
+            />
           </div>
           <div>
             <label className="font-bold opacity-75">KM Inicial</label>
@@ -469,13 +608,200 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
           />
         </div>
 
-        <button
-          type="submit"
-          className="w-full sm:w-auto px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5"
-        >
-          {editingId ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-          {editingId ? 'Atualizar Ocupação de Faixa' : 'Registrar Ocupação de Faixa'}
-        </button>
+        {/* Perfil Transversal Obrigatório de Travessia Rodoviária (6 Pontos) */}
+        <div className="rounded-xl border border-amber-500/40 bg-slate-950/50 p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="font-black text-xs text-amber-300">
+                Perfil Transversal de Travessia de Rodovia (6 Pontos Obrigatórios)
+              </h4>
+              <p className="text-[10px] opacity-75">
+                Cerca 1 → Poste Lado 1 → Borda 1 → Eixo da Rodovia (flecha) → Borda 2 → Cerca 2
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+              <button
+                type="button"
+                onClick={() => setProfileInputMode('GPS_RTK')}
+                className={`px-2 py-1 rounded font-bold border ${
+                  profileInputMode === 'GPS_RTK'
+                    ? 'bg-sky-500 text-slate-950 border-sky-300'
+                    : 'border-slate-700'
+                }`}
+              >
+                Coleta GPS/RTK
+              </button>
+              <button
+                type="button"
+                onClick={() => setProfileInputMode('MANUAL')}
+                className={`px-2 py-1 rounded font-bold border ${
+                  profileInputMode === 'MANUAL'
+                    ? 'bg-amber-500 text-slate-950 border-amber-300'
+                    : 'border-slate-700'
+                }`}
+              >
+                Manual (Escritório)
+              </button>
+              <label className="flex items-center gap-1 font-bold">
+                <span>Flecha(m):</span>
+                <input
+                  type="number"
+                  step="0.05"
+                  value={cableSagM}
+                  onChange={(e) => setCableSagM(Number(e.target.value) || 0)}
+                  className="w-14 rounded border border-slate-700 bg-slate-900 px-1 py-0.5 font-mono"
+                />
+              </label>
+              <label className="flex items-center gap-1 font-bold">
+                <span>Mín.(m):</span>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={minRequiredRoadClearanceM}
+                  onChange={(e) =>
+                    setMinRequiredRoadClearanceM(Number(e.target.value) || 7)
+                  }
+                  className="w-14 rounded border border-slate-700 bg-slate-900 px-1 py-0.5 font-mono"
+                />
+              </label>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px]">
+            <span>
+              Altura Livre / Flecha sobre Eixo da Rodovia:{' '}
+              <b
+                className={
+                  crossingMetrics.isCompliant ? 'text-emerald-400' : 'text-rose-400'
+                }
+              >
+                {crossingMetrics.axisClearanceM.toFixed(2)} m
+              </b>{' '}
+              (Mínimo: {minRequiredRoadClearanceM.toFixed(2)} m)
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded font-black text-[10px] ${
+                crossingMetrics.isCompliant
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'bg-rose-500/20 text-rose-300'
+              }`}
+            >
+              {crossingMetrics.isCompliant ? 'CONFORME' : 'ABAIXO DO MÍNIMO'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {crossingProfilePoints.map((pt) => (
+              <div
+                key={pt.role}
+                className="rounded-lg border border-slate-800 bg-slate-900/70 p-2 text-[11px] space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-black text-sky-300">{pt.label}</span>
+                  {telemetry && (
+                    <button
+                      type="button"
+                      onClick={() => handleCaptureGpsForPoint(pt.role)}
+                      className="px-2 py-0.5 rounded bg-sky-500 text-slate-950 font-black text-[10px] flex items-center gap-1"
+                    >
+                      <Crosshair className="w-3 h-3" />
+                      Capturar GPS
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <div>
+                    <label className="text-[9px] opacity-70">Dist. (m)</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={pt.distFromStartM}
+                      onChange={(e) =>
+                        updateProfilePoint(pt.role, {
+                          distFromStartM: Number(e.target.value),
+                        })
+                      }
+                      className={`mt-0.5 font-mono ${inputCls}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[9px] opacity-70">Cota Z (m)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={pt.elevationM}
+                      onChange={(e) =>
+                        updateProfilePoint(pt.role, {
+                          elevationM: Number(e.target.value),
+                        })
+                      }
+                      className={`mt-0.5 font-mono ${inputCls}`}
+                    />
+                  </div>
+                  {(pt.role === 'POSTE_LADO_1' || pt.role === 'CERCA_LADO_2') && (
+                    <div>
+                      <label className="text-[9px] opacity-70">Cabo Inf. (m)</label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={pt.lowestCableHeightM ?? 9.5}
+                        onChange={(e) =>
+                          updateProfilePoint(pt.role, {
+                            lowestCableHeightM: Number(e.target.value),
+                          })
+                        }
+                        className={`mt-0.5 font-mono ${inputCls}`}
+                      />
+                    </div>
+                  )}
+                </div>
+                {(pt.role === 'POSTE_LADO_1' || pt.role === 'CERCA_LADO_2') && (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      type="text"
+                      value={pt.poleCode ?? ''}
+                      onChange={(e) =>
+                        updateProfilePoint(pt.role, { poleCode: e.target.value })
+                      }
+                      placeholder="Poste (ex: PT-001)"
+                      className={inputCls}
+                    />
+                    <input
+                      type="text"
+                      value={pt.structureCode ?? ''}
+                      onChange={(e) =>
+                        updateProfilePoint(pt.role, {
+                          structureCode: e.target.value,
+                        })
+                      }
+                      placeholder="Estrutura (ex: N3 / CE3)"
+                      className={inputCls}
+                    />
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="submit"
+            className="w-full sm:w-auto px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5"
+          >
+            {editingId ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+            {editingId ? 'Atualizar Ocupação de Faixa' : 'Registrar Ocupação de Faixa'}
+          </button>
+          <button
+            type="button"
+            disabled={busyPdfId === 'DOSSIER-11'}
+            onClick={() => void handleExportUnifiedDossier()}
+            className="w-full sm:w-auto px-4 py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 font-black text-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+          >
+            <FileDown className="w-4 h-4" />
+            Exportar 11_Relatorio_Travessia_Ocupacao_Faixa.pdf
+          </button>
+        </div>
       </form>
 
       {/* Saved Highway Occupation List */}

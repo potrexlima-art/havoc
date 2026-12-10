@@ -17,6 +17,7 @@ import {
   formatCombinedPoleStructures,
   formatRemoPoleSpec,
 } from '../remoCemigFormatting';
+import { formatWeatherReportSummary } from '../weather';
 import type { ExportBundle } from './types';
 
 export interface PoleRamaisReportRow {
@@ -303,7 +304,8 @@ function addRamaisHeaderAndFooter(
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.2);
-  const metaText = `Município: ${bundle.project.municipality} | OS: ${bundle.project.serviceOrder || '-'} | Resp.: ${respName} | SIRGAS 2000 UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`;
+  const weatherTxt = formatWeatherReportSummary(bundle.project, bundle.weather);
+  const metaText = `${weatherTxt} | OS: ${bundle.project.serviceOrder || '-'} | Resp.: ${respName} | SIRGAS 2000 UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`;
   const metaLines = doc.splitTextToSize(metaText, maxTextW).slice(0, 2);
 
   const headerH = Math.max(

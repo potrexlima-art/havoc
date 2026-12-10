@@ -41,6 +41,7 @@ import {
   type SheetTransitionLink,
 } from '../sheetPagination';
 import { formatSpanCroquiLabel } from '../spanCables';
+import { formatWeatherReportSummary } from '../weather';
 import { SHEET_MM } from './croquiA4Exporter';
 import type { ExportBundle } from './types';
 
@@ -2705,9 +2706,9 @@ function renderCroquiPdfPages(
       );
 
       doc.setTextColor(15, 23, 42);
-      doc.setFontSize(7.0);
+      doc.setFontSize(6.8);
       doc.text(
-        `SERVIÇO / OBRA: ${bundle.project.name}  |  OS: ${bundle.project.serviceOrder || '-'}  |  MUNICÍPIO: ${bundle.project.municipality}`,
+        `SERVIÇO / OBRA: ${bundle.project.name}  |  OS: ${bundle.project.serviceOrder || '-'}  |  ${formatWeatherReportSummary(bundle.project, bundle.weather)}`,
         drawX + 2.5,
         stampTop + 8.2,
       );
