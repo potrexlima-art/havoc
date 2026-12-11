@@ -258,6 +258,9 @@ export const ClearancePanel: React.FC<ClearancePanelProps> = ({
         accuracyM: telemetry.accuracyM,
         azimuthDeg: draft.northRotationDeg,
         capturedAt: new Date().toISOString(),
+        municipality: project.municipality,
+        technicianName:
+          project.surveyor?.fullName || project.responsibleEngineer || undefined,
         notes: `Afast. dBT=${safety.btDistanceM.toFixed(2)}m | dMT=${safety.mtDistanceM.toFixed(2)}m`,
       });
       const ph: ClearancePhoto = {
@@ -877,7 +880,7 @@ export const ClearancePanel: React.FC<ClearancePanelProps> = ({
                     className="relative rounded-lg overflow-hidden border border-slate-700"
                   >
                     <img
-                      src={ph.thumbnailDataUrl || ph.dataUrl}
+                      src={ph.dataUrl || ph.thumbnailDataUrl}
                       alt={ph.caption}
                       className="w-full h-24 object-cover"
                     />

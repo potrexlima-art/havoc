@@ -8,6 +8,9 @@ import {
   readPhotoFromDesktopStorage,
 } from '../utils/nativePlatform';
 
+export const MAX_NATIVE_PHOTO_DIMENSION = 4096;
+export const HIGH_RES_JPEG_QUALITY = 0.96;
+
 export const PHOTO_KIND_TAGS = [
   'Geral',
   'Placa',
@@ -433,8 +436,9 @@ export async function copyCapturedUriToMediaDir(
 }
 
 /**
- * Captura foto na câmera nativa do Android via `@capacitor/camera` calibrado (`width: 1600`, `height: 1600`, `quality: 75`, `CameraResultType.Uri`),
- * copia imediatamente via `Filesystem.copy` para `Directory.Data/havoc_media/${serviceId}/` sem carregar bytes em RAM.
+ * Captura foto na câmera nativa do Android via `@capacitor/camera` na máxima resolução nativa
+ * (`quality: 100`, sem limites de `width`/`height`, `CameraResultType.Uri`),
+ * copia imediatamente via `Filesystem.copy` para `Directory.Data/havoc_media/${serviceId}/` sem passar Base64 pela RAM.
  */
 export async function captureNativePhotoToMediaDir(
   serviceId: string,
@@ -454,9 +458,7 @@ export async function captureNativePhotoToMediaDir(
   }
 
   const photo = await Camera.getPhoto({
-    quality: 75,
-    width: 1600,
-    height: 1600,
+    quality: 100,
     allowEditing: false,
     resultType: CameraResultType.Uri,
     source: CameraSource.Camera,
@@ -482,7 +484,7 @@ export async function captureNativePhotoToMediaDir(
 
 /**
  * Captura foto via @capacitor/camera usando estritamente CameraResultType.Uri
- * (quality: 75, width: 1600, height: 1600, correctOrientation: true, saveToGallery: false).
+ * na máxima qualidade nativa (`quality: 100`, sem limite de resolução).
  */
 export async function captureNativeHighResPhoto(): Promise<string | null> {
   if (!Capacitor.isNativePlatform()) {
@@ -490,9 +492,7 @@ export async function captureNativeHighResPhoto(): Promise<string | null> {
   }
 
   const photo = await Camera.getPhoto({
-    quality: 75,
-    width: 1600,
-    height: 1600,
+    quality: 100,
     allowEditing: false,
     resultType: CameraResultType.Uri,
     source: CameraSource.Camera,
@@ -541,14 +541,14 @@ export async function persistStampedPhotoToDevice(
 }
 
 /**
- * Solicita stream de vídeo WebRTC em resolução controlada.
+ * Solicita stream de vídeo WebRTC em máxima resolução ideal (4K UHD).
  */
 export async function openMaxResCameraStream(): Promise<MediaStream> {
   return navigator.mediaDevices.getUserMedia({
     video: {
       facingMode: { ideal: 'environment' },
-      width: { ideal: 1280 },
-      height: { ideal: 960 },
+      width: { ideal: 3840 },
+      height: { ideal: 2160 },
     },
     audio: false,
   });
@@ -607,14 +607,18 @@ export async function captureHighResFromStream(
   const canvas = document.createElement('canvas');
   let ctx: CanvasRenderingContext2D | null = null;
   try {
-    canvas.width = Math.min(1024, video.videoWidth || 1024);
-    canvas.height = Math.round(
-      ((video.videoHeight || 768) / (video.videoWidth || 1024)) * canvas.width,
-    );
+    const rawW = Math.max(1, video.videoWidth || 1920);
+    const rawH = Math.max(1, video.videoHeight || 1080);
+    const maxEdge = Math.max(rawW, rawH);
+    const scale = maxEdge > MAX_NATIVE_PHOTO_DIMENSION ? MAX_NATIVE_PHOTO_DIMENSION / maxEdge : 1;
+    canvas.width = Math.max(1, Math.round(rawW * scale));
+    canvas.height = Math.max(1, Math.round(rawH * scale));
     ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Contexto Canvas 2D indisponível.');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.68);
+    return canvas.toDataURL('image/jpeg', HIGH_RES_JPEG_QUALITY);
   } finally {
     canvas.width = 0;
     canvas.height = 0;

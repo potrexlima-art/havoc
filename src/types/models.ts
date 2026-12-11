@@ -548,6 +548,8 @@ export interface WatermarkMeta {
   azimuthDeg: number;
   capturedAt: string;
   notes: string;
+  municipality?: string;
+  technicianName?: string;
   photoLabel?: string; // e.g. "PT-001 - Foto 1/3"
   caption?: string;
 }

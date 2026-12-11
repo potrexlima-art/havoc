@@ -172,7 +172,7 @@ function resolvePhotoPreviewSrc(ph: FieldPhoto): string {
   if (ph.localFileUri && Capacitor.isNativePlatform()) {
     return Capacitor.convertFileSrc(ph.localFileUri);
   }
-  return ph.thumbnailDataUrl || ph.dataUrl || ph.localFileUri || '';
+  return ph.dataUrl || ph.localFileUri || ph.thumbnailDataUrl || '';
 }
 
 function resolvePhotoFullSrc(ph: FieldPhoto): string {
@@ -786,6 +786,12 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     azimuthDeg: existingPoint?.azimuthDeg ?? telemetry.headingDeg,
     capturedAt: new Date().toISOString(),
     notes,
+    municipality: project.municipality,
+    technicianName:
+      surveyorProfile?.fullName ||
+      project.surveyor?.fullName ||
+      project.responsibleEngineer ||
+      undefined,
     photoLabel: formatPhotoSequenceLabel(code, photoIndex, photoTotal),
     caption,
   });
@@ -1085,24 +1091,51 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       if (copied) {
         const currentCount = latestPhotosRef.current.length;
         const meta = buildWatermarkMeta(currentCount, currentCount + 1);
+        let finalLocalUri = copied.localFileUri;
+        let finalPreviewSrc = copied.previewSrc;
+        try {
+          const stampedNative = await enqueuePhotoProcessing(() =>
+            renderWatermarkedPhoto(copied.previewSrc, meta),
+          );
+          const persistedStamped = await persistPhotoBytesToMediaDir(
+            project.id,
+            project.name,
+            copied.photoRef.fileName || `${copied.photoRef.id}.jpg`,
+            stampedNative.dataUrl,
+            copied.photoRef.id,
+          );
+          if (persistedStamped.localFileUri) {
+            finalLocalUri = persistedStamped.localFileUri;
+            finalPreviewSrc = Capacitor.isNativePlatform()
+              ? Capacitor.convertFileSrc(persistedStamped.localFileUri)
+              : persistedStamped.localFileUri;
+          }
+        } catch {
+          // Mantém o arquivo nativo original em resolução máxima caso a WebView não consiga decodificar o URI
+        }
+        const finalPhotoRef: PointPhotoRef = {
+          ...copied.photoRef,
+          uri: finalLocalUri,
+          displayUrl: finalPreviewSrc,
+        };
         const newPhoto: FieldPhoto = {
-          id: copied.photoRef.id,
+          id: finalPhotoRef.id,
           projectId: project.id,
           pointId,
           dataUrl: '',
-          thumbnailDataUrl: copied.previewSrc,
-          localFileUri: copied.localFileUri,
-          fileName: copied.photoRef.fileName,
-          relativePath: copied.photoRef.relativePath,
+          thumbnailDataUrl: finalPreviewSrc,
+          localFileUri: finalLocalUri,
+          fileName: finalPhotoRef.fileName,
+          relativePath: finalPhotoRef.relativePath,
           watermark: meta,
           caption: '',
-          createdAt: copied.photoRef.timestamp,
+          createdAt: finalPhotoRef.timestamp,
         };
         const updatedPhotos = [...latestPhotosRef.current, newPhoto];
         commitPhotos(() => updatedPhotos);
-        setBurstQueue((prev) => [...prev, copied.previewSrc]);
+        setBurstQueue((prev) => [...prev, finalPreviewSrc]);
         const draftPoint = buildDraftPoint(updatedPhotos, deletedIdsRef.current);
-        await onImmediatePhotoCaptured?.(draftPoint, newPhoto, copied.photoRef);
+        await onImmediatePhotoCaptured?.(draftPoint, newPhoto, finalPhotoRef);
       }
     } catch {
       setCameraError(
@@ -1193,7 +1226,6 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       const { dataUrl, thumbnailDataUrl } = await renderWatermarkedPhoto(
         imageSource,
         meta,
-        { maxDimension: 1280, jpegQuality: 0.74 },
       );
       const newId = `ph-${Date.now()}-${indexOffset}-${Math.random().toString(36).slice(2, 6)}`;
       const existingFileNames = latestPhotosRef.current

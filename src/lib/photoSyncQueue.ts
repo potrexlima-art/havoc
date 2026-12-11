@@ -34,33 +34,8 @@ function toJpegDataUrl(raw: string): string {
 }
 
 async function createThumb200(dataUrl: string): Promise<string> {
-  if (typeof document === 'undefined' || !dataUrl) return dataUrl;
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      const w = img.naturalWidth || img.width || 200;
-      const h = img.naturalHeight || img.height || 200;
-      const scale = Math.min(1, 200 / Math.max(w, h));
-      const tw = Math.max(1, Math.round(w * scale));
-      const th = Math.max(1, Math.round(h * scale));
-      const canvas = document.createElement('canvas');
-      canvas.width = tw;
-      canvas.height = th;
-      let ctx = canvas.getContext('2d');
-      try {
-        ctx?.drawImage(img, 0, 0, tw, th);
-        resolve(canvas.toDataURL('image/jpeg', 0.78));
-      } catch {
-        resolve(dataUrl);
-      } finally {
-        canvas.width = 0;
-        canvas.height = 0;
-        ctx = null;
-      }
-    };
-    img.onerror = () => resolve(dataUrl);
-    img.src = dataUrl;
-  });
+  // Preserva resolução original sem gerar miniatura reduzida de baixa qualidade
+  return dataUrl;
 }
 
 /**

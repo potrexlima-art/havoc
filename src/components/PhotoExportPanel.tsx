@@ -261,7 +261,7 @@ export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = ({
                     title="Abrir em tela cheia"
                   >
                     <img
-                      src={item.thumbnailDataUrl || item.dataUrl}
+                      src={item.dataUrl || item.thumbnailDataUrl}
                       alt={item.filename}
                       className="w-full h-32 object-cover"
                     />

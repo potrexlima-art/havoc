@@ -176,7 +176,7 @@ export const PointsPanel: React.FC<PointsPanelProps> = ({
                     {ptPhotos.slice(0, 2).map((ph, idx) => (
                       <img
                         key={ph.id}
-                        src={ph.thumbnailDataUrl || ph.dataUrl}
+                        src={ph.dataUrl || ph.thumbnailDataUrl}
                         alt={`${pt.code} foto ${idx + 1}`}
                         className="w-12 h-12 rounded-lg object-cover border border-slate-700"
                       />

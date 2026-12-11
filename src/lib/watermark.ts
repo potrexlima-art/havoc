@@ -15,15 +15,64 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
+export const DEFAULT_MAX_PHOTO_DIMENSION = 4096;
+export const DEFAULT_JPEG_QUALITY = 0.96;
+
+function drawHavocBrandIcon(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+) {
+  ctx.save();
+  ctx.fillStyle = '#F59E0B';
+  ctx.beginPath();
+  ctx.arc(x + size / 2, y + size / 2, size / 2, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Raio vetorial nítido dentro do selo HAVOC
+  ctx.fillStyle = '#090D18';
+  ctx.beginPath();
+  ctx.moveTo(x + size * 0.56, y + size * 0.14);
+  ctx.lineTo(x + size * 0.26, y + size * 0.54);
+  ctx.lineTo(x + size * 0.48, y + size * 0.54);
+  ctx.lineTo(x + size * 0.42, y + size * 0.86);
+  ctx.lineTo(x + size * 0.74, y + size * 0.44);
+  ctx.lineTo(x + size * 0.52, y + size * 0.44);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
 function drawTechnicalHudOverlay(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
   meta: WatermarkMeta,
 ) {
-  const barHeight = Math.max(150, Math.round(h * 0.24));
+  const baseFont = Math.max(16, Math.round(w * 0.022));
+  const titleFont = Math.round(baseFont * 1.12);
+  const bodyFont = baseFont;
+  const smallFont = Math.round(baseFont * 0.86);
+  const pad = Math.max(18, Math.round(w * 0.028));
+  const lineGap = Math.max(6, Math.round(baseFont * 0.42));
+  const accentH = Math.max(5, Math.round(h * 0.008));
+
+  const obsLine = [meta.caption, meta.notes].filter(Boolean).join(' | ');
+  const requiredBarHeight =
+    accentH +
+    pad * 0.65 +
+    titleFont +
+    lineGap +
+    bodyFont +
+    lineGap +
+    bodyFont +
+    lineGap +
+    bodyFont +
+    (obsLine ? lineGap + smallFont : 0) +
+    pad * 0.65;
+  const barHeight = Math.max(Math.round(h * 0.22), Math.round(requiredBarHeight));
   const y0 = h - barHeight;
-  const pad = Math.round(w * 0.028);
 
   // Dark translucent footer band
   ctx.fillStyle = 'rgba(9, 13, 24, 0.86)';
@@ -32,41 +81,47 @@ function drawTechnicalHudOverlay(
   // Accent bar in CEMIG status color
   const colorSpec = CEMIG_COLORS[meta.status];
   ctx.fillStyle = colorSpec.hex;
-  ctx.fillRect(0, y0, w, Math.max(5, Math.round(h * 0.008)));
+  ctx.fillRect(0, y0, w, accentH);
 
-  const titleFont = Math.max(15, Math.round(w * 0.025));
-  const bodyFont = Math.max(12, Math.round(w * 0.019));
-  const smallFont = Math.max(11, Math.round(w * 0.016));
+  // Top row: Small HAVOC logo icon + HAVOC // City/OS + Point Badge
+  const iconSize = Math.round(titleFont * 1.05);
+  const headerY = y0 + accentH + Math.round(pad * 0.45);
+  drawHavocBrandIcon(ctx, pad, headerY, iconSize);
 
-  // Top row: HAVOC + Project + Point Badge
+  const cityPrefix = meta.municipality ? `${meta.municipality} • ` : '';
   ctx.fillStyle = '#F59E0B';
   ctx.font = `bold ${titleFont}px monospace`;
-  ctx.fillText(`HAVOC // ${meta.projectName.slice(0, 34)}`, pad, y0 + titleFont + 10);
+  ctx.fillText(
+    `HAVOC // ${cityPrefix}${meta.projectName}`.slice(0, 52),
+    pad + iconSize + Math.round(baseFont * 0.5),
+    headerY + titleFont * 0.88,
+  );
 
   // Point ID + Status badge on right
   const badgeText = meta.photoLabel
     ? `${meta.photoLabel} • ${meta.status}`
     : `${meta.pointCode} • ${meta.status}`;
   ctx.font = `bold ${bodyFont}px sans-serif`;
-  const badgeW = ctx.measureText(badgeText).width + 24;
-  const badgeH = bodyFont + 14;
+  const badgePadX = Math.round(baseFont * 0.75);
+  const badgeW = ctx.measureText(badgeText).width + badgePadX * 2;
+  const badgeH = Math.round(bodyFont * 1.55);
   const badgeX = w - pad - badgeW;
-  const badgeY = y0 + 10;
+  const badgeY = headerY;
   ctx.fillStyle = colorSpec.hex;
   ctx.fillRect(badgeX, badgeY, badgeW, badgeH);
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillText(badgeText, badgeX + 12, badgeY + bodyFont + 3);
+  ctx.fillText(badgeText, badgeX + badgePadX, badgeY + Math.round(bodyFont * 1.12));
 
   // Coordinates & Telemetry Grid
-  const line1Y = y0 + titleFont + bodyFont + 24;
-  const line2Y = line1Y + bodyFont + 10;
-  const line3Y = line2Y + bodyFont + 10;
-  const line4Y = line3Y + smallFont + 10;
+  const line1Y = headerY + titleFont + lineGap + bodyFont * 0.75;
+  const line2Y = line1Y + bodyFont + lineGap;
+  const line3Y = line2Y + bodyFont + lineGap;
+  const line4Y = line3Y + smallFont + lineGap;
 
   ctx.fillStyle = '#E2E8F0';
   ctx.font = `600 ${bodyFont}px monospace`;
   ctx.fillText(
-    `UTM SIRGAS 2000 (${meta.utmZone}${meta.utmHemisphere}): E ${meta.easting.toFixed(2)}m | N ${meta.northing.toFixed(2)}m | Z ${meta.elevation.toFixed(2)}m (${meta.elevationSource})`,
+    `Ponto: ${meta.pointCode} | SIRGAS 2000 (${meta.utmZone}${meta.utmHemisphere}): E ${meta.easting.toFixed(2)}m | N ${meta.northing.toFixed(2)}m | Z ${meta.elevation.toFixed(2)}m`,
     pad,
     line1Y,
   );
@@ -75,27 +130,27 @@ function drawTechnicalHudOverlay(
   ctx.font = `${bodyFont}px monospace`;
   const dir = cardinalDirection(meta.azimuthDeg);
   ctx.fillText(
-    `WGS84: ${meta.lat.toFixed(6)}, ${meta.lng.toFixed(6)} | Precisão: ±${meta.accuracyM.toFixed(2)}m | Azimute: ${meta.azimuthDeg.toFixed(0)}° (${dir})`,
+    `WGS84: ${meta.lat.toFixed(6)}, ${meta.lng.toFixed(6)} | ±${meta.accuracyM.toFixed(2)}m | Az: ${meta.azimuthDeg.toFixed(0)}° (${dir})`,
     pad,
     line2Y,
   );
 
   const formattedDate = new Date(meta.capturedAt).toLocaleString('pt-BR');
+  const techPart = meta.technicianName ? ` | Técnico: ${meta.technicianName}` : '';
   ctx.fillStyle = '#CBD5E1';
-  ctx.fillText(`Data/Hora: ${formattedDate}`, pad, line3Y);
+  ctx.fillText(`Data/Hora: ${formattedDate}${techPart}`, pad, line3Y);
 
-  const obsLine = [meta.caption, meta.notes].filter(Boolean).join(' | ');
   if (obsLine) {
     ctx.fillStyle = '#FDE68A';
     ctx.font = `${smallFont}px sans-serif`;
-    ctx.fillText(`Obs: ${obsLine.slice(0, 88)}`, pad, line4Y);
+    ctx.fillText(`Obs: ${obsLine.slice(0, 96)}`, pad, line4Y);
   }
 }
 
 export interface RenderWatermarkedPhotoOptions {
-  /** Limite máximo de largura/altura no lado maior (padrão: 1600px) */
+  /** Teto técnico máximo no lado maior para WebView (padrão: 4096px) */
   maxDimension?: number;
-  /** Qualidade JPEG (padrão: 0.80) */
+  /** Qualidade JPEG (padrão: 0.96) */
   jpegQuality?: number;
 }
 
@@ -107,7 +162,7 @@ export async function renderWatermarkedPhoto(
   const img = await loadImage(imageSource);
   const rawW = Math.max(1, img.naturalWidth || img.width || 640);
   const rawH = Math.max(1, img.naturalHeight || img.height || 480);
-  const maxDim = options?.maxDimension ?? 1600;
+  const maxDim = options?.maxDimension ?? DEFAULT_MAX_PHOTO_DIMENSION;
   const scale =
     maxDim > 0 && Math.max(rawW, rawH) > maxDim
       ? maxDim / Math.max(rawW, rawH)
@@ -116,39 +171,26 @@ export async function renderWatermarkedPhoto(
   const h = Math.max(1, Math.round(rawH * scale));
 
   const canvas = document.createElement('canvas');
-  const thumbCanvas = document.createElement('canvas');
   let ctx: CanvasRenderingContext2D | null = null;
-  let tCtx: CanvasRenderingContext2D | null = null;
   try {
     canvas.width = w;
     canvas.height = h;
     ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D indisponível.');
 
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, w, h);
     drawTechnicalHudOverlay(ctx, w, h, meta);
 
-    const quality = options?.jpegQuality ?? 0.80;
+    const quality = options?.jpegQuality ?? DEFAULT_JPEG_QUALITY;
     const dataUrl = canvas.toDataURL('image/jpeg', quality);
 
-    // Lightweight 200px thumbnail for fast UI & KMZ embedding
-    const thumbScale = Math.min(1, 200 / Math.max(w, h));
-    const thumbW = Math.max(1, Math.round(w * thumbScale));
-    const thumbH = Math.max(1, Math.round(h * thumbScale));
-    thumbCanvas.width = thumbW;
-    thumbCanvas.height = thumbH;
-    tCtx = thumbCanvas.getContext('2d');
-    tCtx?.drawImage(canvas, 0, 0, thumbW, thumbH);
-    const thumbnailDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.78);
-
-    return { dataUrl, thumbnailDataUrl };
+    return { dataUrl, thumbnailDataUrl: dataUrl };
   } finally {
     canvas.width = 0;
     canvas.height = 0;
     ctx = null;
-    thumbCanvas.width = 0;
-    thumbCanvas.height = 0;
-    tCtx = null;
   }
 }
 
@@ -232,15 +274,10 @@ export function generateSimulatedPolePhoto(
 
   drawTechnicalHudOverlay(ctx, w, h, meta);
 
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
-  const thumbCanvas = document.createElement('canvas');
-  thumbCanvas.width = 360;
-  thumbCanvas.height = 270;
-  const tCtx = thumbCanvas.getContext('2d');
-  tCtx?.drawImage(canvas, 0, 0, 360, 270);
+  const dataUrl = canvas.toDataURL('image/jpeg', DEFAULT_JPEG_QUALITY);
   return {
     dataUrl,
-    thumbnailDataUrl: thumbCanvas.toDataURL('image/jpeg', 0.78),
+    thumbnailDataUrl: dataUrl,
   };
 }
 
@@ -269,9 +306,25 @@ function drawPruningOverlay(
   h: number,
   meta: PruningWatermarkMeta,
 ) {
-  const barHeight = Math.max(155, Math.round(h * 0.25));
+  const baseFont = Math.max(16, Math.round(w * 0.022));
+  const titleFont = Math.round(baseFont * 1.08);
+  const bodyFont = baseFont;
+  const smallFont = Math.round(baseFont * 0.84);
+  const pad = Math.max(18, Math.round(w * 0.028));
+  const lineGap = Math.max(6, Math.round(baseFont * 0.42));
+  const accentH = Math.max(5, Math.round(h * 0.008));
+
+  const requiredBarHeight =
+    accentH +
+    pad * 0.65 +
+    titleFont +
+    lineGap +
+    bodyFont * 3 +
+    lineGap * 3 +
+    (meta.notes ? lineGap + smallFont : 0) +
+    pad * 0.65;
+  const barHeight = Math.max(Math.round(h * 0.23), Math.round(requiredBarHeight));
   const y0 = h - barHeight;
-  const pad = Math.round(w * 0.028);
 
   ctx.fillStyle = 'rgba(9, 13, 24, 0.88)';
   ctx.fillRect(0, y0, w, barHeight);
@@ -284,35 +337,36 @@ function drawPruningOverlay(
         : '#16A34A';
 
   ctx.fillStyle = badgeColor;
-  ctx.fillRect(0, y0, w, Math.max(5, Math.round(h * 0.008)));
+  ctx.fillRect(0, y0, w, accentH);
 
-  const titleFont = Math.max(15, Math.round(w * 0.024));
-  const bodyFont = Math.max(12, Math.round(w * 0.0185));
-  const smallFont = Math.max(11, Math.round(w * 0.0155));
+  const iconSize = Math.round(titleFont * 1.05);
+  const headerY = y0 + accentH + Math.round(pad * 0.45);
+  drawHavocBrandIcon(ctx, pad, headerY, iconSize);
 
   ctx.fillStyle = '#4ADE80';
   ctx.font = `bold ${titleFont}px monospace`;
   ctx.fillText(
-    `HAVOC PODA // ${meta.projectName.slice(0, 30)}`,
-    pad,
-    y0 + titleFont + 10,
+    `HAVOC PODA // ${meta.projectName.slice(0, 34)}`,
+    pad + iconSize + Math.round(baseFont * 0.5),
+    headerY + titleFont * 0.88,
   );
 
   const badgeText = `${meta.code} • ${meta.pruningType}`;
   ctx.font = `bold ${bodyFont}px sans-serif`;
-  const badgeW = ctx.measureText(badgeText).width + 24;
-  const badgeH = bodyFont + 14;
+  const badgePadX = Math.round(baseFont * 0.75);
+  const badgeW = ctx.measureText(badgeText).width + badgePadX * 2;
+  const badgeH = Math.round(bodyFont * 1.55);
   const badgeX = w - pad - badgeW;
-  const badgeY = y0 + 10;
+  const badgeY = headerY;
   ctx.fillStyle = badgeColor;
   ctx.fillRect(badgeX, badgeY, badgeW, badgeH);
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillText(badgeText, badgeX + 12, badgeY + bodyFont + 3);
+  ctx.fillText(badgeText, badgeX + badgePadX, badgeY + Math.round(bodyFont * 1.12));
 
-  const l1 = y0 + titleFont + bodyFont + 24;
-  const l2 = l1 + bodyFont + 10;
-  const l3 = l2 + bodyFont + 10;
-  const l4 = l3 + smallFont + 10;
+  const l1 = headerY + titleFont + lineGap + bodyFont * 0.75;
+  const l2 = l1 + bodyFont + lineGap;
+  const l3 = l2 + bodyFont + lineGap;
+  const l4 = l3 + smallFont + lineGap;
 
   ctx.fillStyle = '#F8FAFC';
   ctx.font = `bold ${bodyFont}px sans-serif`;
@@ -355,7 +409,7 @@ export async function renderPruningWatermarkedPhoto(
   const img = await loadImage(imageSource);
   const rawW = Math.max(1, img.naturalWidth || img.width || 640);
   const rawH = Math.max(1, img.naturalHeight || img.height || 480);
-  const maxDim = options?.maxDimension ?? 1600;
+  const maxDim = options?.maxDimension ?? DEFAULT_MAX_PHOTO_DIMENSION;
   const scale =
     maxDim > 0 && Math.max(rawW, rawH) > maxDim
       ? maxDim / Math.max(rawW, rawH)
@@ -364,38 +418,28 @@ export async function renderPruningWatermarkedPhoto(
   const h = Math.max(1, Math.round(rawH * scale));
 
   const canvas = document.createElement('canvas');
-  const thumbCanvas = document.createElement('canvas');
   let ctx: CanvasRenderingContext2D | null = null;
-  let tCtx: CanvasRenderingContext2D | null = null;
   try {
     canvas.width = w;
     canvas.height = h;
     ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D indisponível.');
 
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, w, h);
     drawPruningOverlay(ctx, w, h, meta);
 
-    const dataUrl = canvas.toDataURL('image/jpeg', options?.jpegQuality ?? 0.80);
-    const thumbScale = Math.min(1, 240 / Math.max(w, h));
-    const thumbW = Math.max(1, Math.round(w * thumbScale));
-    const thumbH = Math.max(1, Math.round(h * thumbScale));
-    thumbCanvas.width = thumbW;
-    thumbCanvas.height = thumbH;
-    tCtx = thumbCanvas.getContext('2d');
-    tCtx?.drawImage(canvas, 0, 0, thumbW, thumbH);
+    const dataUrl = canvas.toDataURL('image/jpeg', options?.jpegQuality ?? DEFAULT_JPEG_QUALITY);
 
     return {
       dataUrl,
-      thumbnailDataUrl: thumbCanvas.toDataURL('image/jpeg', 0.78),
+      thumbnailDataUrl: dataUrl,
     };
   } finally {
     canvas.width = 0;
     canvas.height = 0;
     ctx = null;
-    thumbCanvas.width = 0;
-    thumbCanvas.height = 0;
-    tCtx = null;
   }
 }
 
@@ -445,5 +489,5 @@ export function generateSimulatedTreePhoto(): string {
     ctx.stroke();
   }
 
-  return canvas.toDataURL('image/jpeg', 0.88);
+  return canvas.toDataURL('image/jpeg', DEFAULT_JPEG_QUALITY);
 }

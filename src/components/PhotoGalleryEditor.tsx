@@ -201,7 +201,7 @@ export const PhotoGalleryEditor: React.FC<PhotoGalleryEditorProps> = ({
                 title="Ver em tela cheia"
               >
                 <img
-                  src={ph.thumbnailDataUrl || ph.dataUrl}
+                  src={ph.dataUrl || ph.thumbnailDataUrl}
                   alt={formatPhotoSequenceLabel(code, idx, photos.length)}
                   className={`w-full object-cover ${compact ? 'h-16' : 'h-24'}`}
                 />
