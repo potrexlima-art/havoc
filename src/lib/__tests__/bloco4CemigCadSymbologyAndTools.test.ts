@@ -372,5 +372,35 @@ describe('Bloco 4 — Simbologia CAD CEMIG, Traçado Duplo/Curvo e Caneta Livre'
     expect(trackLabels.mtLabel).toContain('35.0m | MT:');
     expect(trackLabels.btLabel).toContain('BT:');
     expect(trackLabels.btLabel).toContain('H(N):6.8m');
+
+    // Contorno de esquina multi-vértice (curveVerticesUtm) com traços transversais tangenciais (+)
+    const multiVertexPts = sampleSpanCurvePoints(
+      { x: 0, y: 0 },
+      { x: 100, y: 80 },
+      null,
+      [
+        { x: 55, y: 5 },
+        { x: 90, y: 35 },
+      ],
+      16,
+    );
+    expect(multiVertexPts.length).toBeGreaterThanOrEqual(4);
+    const multiHashes = computeSubterraneanHashMarks(multiVertexPts, 14, 5);
+    expect(multiHashes.length).toBeGreaterThanOrEqual(6);
+
+    const multiVertexSpan: NetworkSpan = {
+      ...spans[1],
+      id: 'sp-subt-multivert',
+      curveControlUtm: undefined,
+      curveVerticesUtm: [
+        { easting: 611005, northing: 7797102 },
+        { easting: 611035, northing: 7797128 },
+      ],
+    };
+    const mvPdf = generateCroquiMultipagePdfSync(
+      { ...bundle, spans: [spans[0], multiVertexSpan] },
+      { mode: 'WHITE_CAD' },
+    );
+    expect(mvPdf.blob.size).toBeGreaterThan(2000);
   });
 });

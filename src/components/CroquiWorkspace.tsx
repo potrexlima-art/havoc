@@ -482,6 +482,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     spanId: string;
     easting: number;
     northing: number;
+    vertexIndex?: number;
   } | null>(null);
   const labelDragRef = useRef<{
     active: boolean;
@@ -529,6 +530,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     spanId: string;
     easting: number;
     northing: number;
+    vertexIndex?: number;
   } | null>(null);
   const [activeDrawPoints, setActiveDrawPoints] = useState<VectorDrawingPoint[]>([]);
   const [hoverSvgPos, setHoverSvgPos] = useState<{ x: number; y: number } | null>(null);
@@ -2814,6 +2816,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         spanId: spanCurveDragRef.current.spanId,
         easting: Number(utm.easting.toFixed(3)),
         northing: Number(utm.northing.toFixed(3)),
+        vertexIndex: spanCurveDragRef.current.vertexIndex,
       };
       spanCurveDragRef.current.easting = nextPos.easting;
       spanCurveDragRef.current.northing = nextPos.northing;
@@ -3063,13 +3066,27 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       setInteractingState(false);
       const targetSp = spans.find((s) => s.id === activeCurve.spanId);
       if (targetSp) {
-        void onUpdateSpan({
-          ...targetSp,
-          curveControlUtm: {
-            easting: activeCurve.easting,
-            northing: activeCurve.northing,
-          },
-        });
+        if (typeof activeCurve.vertexIndex === 'number') {
+          const nextVerts = [...(targetSp.curveVerticesUtm ?? [])];
+          if (activeCurve.vertexIndex >= 0 && activeCurve.vertexIndex < nextVerts.length) {
+            nextVerts[activeCurve.vertexIndex] = {
+              easting: activeCurve.easting,
+              northing: activeCurve.northing,
+            };
+            void onUpdateSpan({
+              ...targetSp,
+              curveVerticesUtm: nextVerts,
+            });
+          }
+        } else {
+          void onUpdateSpan({
+            ...targetSp,
+            curveControlUtm: {
+              easting: activeCurve.easting,
+              northing: activeCurve.northing,
+            },
+          });
+        }
       }
       return;
     }
@@ -5013,7 +5030,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
           };
 
           const applyScale = (nextScale: number) => {
-            const clamped = Math.max(0.6, Math.min(2.2, Number(nextScale.toFixed(2))));
+            const clamped = Math.max(0.5, Math.min(2.5, Number(nextScale.toFixed(2))));
             if (isManual && manualBlk && onUpdateCemigBlock) {
               void onUpdateCemigBlock({
                 ...manualBlk,
@@ -5294,6 +5311,33 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     title="Ampliar bloco e etiquetas"
                   >
                     A+
+                  </button>
+                  <span className="text-[10px] opacity-70 ml-1">Bloco:</span>
+                  <button
+                    type="button"
+                    onClick={() => applyScale(curScale - 0.15)}
+                    disabled={curScale <= 0.5}
+                    className="px-1.5 py-0.5 rounded border border-slate-700 font-bold text-[11px] disabled:opacity-40"
+                    title="Reduzir apenas este bloco (mín. 0.5x)"
+                  >
+                    -
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyScale(1)}
+                    className="px-1.5 py-0.5 rounded border border-slate-700 font-mono text-[10px]"
+                    title="Restaurar escala individual 1.0x"
+                  >
+                    {curScale.toFixed(1)}x
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyScale(curScale + 0.15)}
+                    disabled={curScale >= 2.5}
+                    className="px-1.5 py-0.5 rounded border border-slate-700 font-bold text-[11px] disabled:opacity-40"
+                    title="Ampliar apenas este bloco (máx. 2.5x)"
+                  >
+                    +
                   </button>
                 </div>
 
@@ -6067,15 +6111,21 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               const p1 = proj.toSvg(effA.easting, effA.northing);
               const p2 = proj.toSvg(effB.easting, effB.northing);
               const liveCtrlUtm =
-                draggingSpanCurvePos?.spanId === sp.id
+                draggingSpanCurvePos?.spanId === sp.id &&
+                draggingSpanCurvePos.vertexIndex === undefined
                   ? { easting: draggingSpanCurvePos.easting, northing: draggingSpanCurvePos.northing }
                   : sp.curveControlUtm;
               const ctrlSvg = liveCtrlUtm
                 ? proj.toSvg(liveCtrlUtm.easting, liveCtrlUtm.northing)
                 : null;
-              const vertsSvg = (sp.curveVerticesUtm ?? []).map((v) =>
-                proj.toSvg(v.easting, v.northing),
-              );
+              const vertsSvg = (sp.curveVerticesUtm ?? []).map((v, vIdx) => {
+                const liveV =
+                  draggingSpanCurvePos?.spanId === sp.id &&
+                  draggingSpanCurvePos.vertexIndex === vIdx
+                    ? { easting: draggingSpanCurvePos.easting, northing: draggingSpanCurvePos.northing }
+                    : v;
+                return proj.toSvg(liveV.easting, liveV.northing);
+              });
               const spanPts = sampleSpanCurvePoints(p1, p2, ctrlSvg, vertsSvg, 22);
               const spanPathD = buildPolylineSvgD(spanPts, false);
               const curveMidInfo = evaluatePolylineMidAndAngle(spanPts);
@@ -6130,7 +6180,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               const boxW = Math.max(88, Math.min(280, labelText.length * 6.5 + 18));
               const isEditingThis = editingSpan?.id === sp.id;
               const showCurveHandle =
-                activeCurveSpanId === sp.id || isEditingThis || Boolean(ctrlSvg);
+                activeCurveSpanId === sp.id ||
+                isEditingThis ||
+                Boolean(ctrlSvg) ||
+                vertsSvg.length > 0;
 
               return (
                 <g
@@ -6295,37 +6348,74 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                           </g>
                         ))}
                         {showCurveHandle && (
-                          <g
-                            data-havoc-ui-only="true"
-                            onPointerDown={(ev) => {
-                              ev.stopPropagation();
-                              const hPos = ctrlSvg ?? curveMidInfo.mid;
-                              const hUtm = proj.toUtm(hPos.x, hPos.y);
-                              spanCurveDragRef.current = {
-                                active: true,
-                                spanId: sp.id,
-                                easting: hUtm.easting,
-                                northing: hUtm.northing,
-                              };
-                              setDraggingSpanCurvePos({
-                                spanId: sp.id,
-                                easting: hUtm.easting,
-                                northing: hUtm.northing,
-                              });
-                            }}
-                            onClick={(ev) => ev.stopPropagation()}
-                            className="cursor-grab active:cursor-grabbing"
-                          >
-                            <circle
-                              cx={(ctrlSvg ?? curveMidInfo.mid).x}
-                              cy={(ctrlSvg ?? curveMidInfo.mid).y}
-                              r={7}
-                              fill="#06B6D4"
-                              fillOpacity={0.9}
-                              stroke="#0F172A"
-                              strokeWidth={1.6}
-                            />
-                          </g>
+                          <>
+                            <g
+                              data-havoc-ui-only="true"
+                              onPointerDown={(ev) => {
+                                ev.stopPropagation();
+                                const hPos = ctrlSvg ?? curveMidInfo.mid;
+                                const hUtm = proj.toUtm(hPos.x, hPos.y);
+                                spanCurveDragRef.current = {
+                                  active: true,
+                                  spanId: sp.id,
+                                  easting: hUtm.easting,
+                                  northing: hUtm.northing,
+                                };
+                                setDraggingSpanCurvePos({
+                                  spanId: sp.id,
+                                  easting: hUtm.easting,
+                                  northing: hUtm.northing,
+                                });
+                              }}
+                              onClick={(ev) => ev.stopPropagation()}
+                              className="cursor-grab active:cursor-grabbing"
+                            >
+                              <circle
+                                cx={(ctrlSvg ?? curveMidInfo.mid).x}
+                                cy={(ctrlSvg ?? curveMidInfo.mid).y}
+                                r={7}
+                                fill="#06B6D4"
+                                fillOpacity={0.9}
+                                stroke="#0F172A"
+                                strokeWidth={1.6}
+                              />
+                            </g>
+                            {vertsSvg.map((vSvg, vIdx) => (
+                              <g
+                                key={`vh-${sp.id}-${vIdx}`}
+                                data-havoc-ui-only="true"
+                                onPointerDown={(ev) => {
+                                  ev.stopPropagation();
+                                  const vUtm = proj.toUtm(vSvg.x, vSvg.y);
+                                  spanCurveDragRef.current = {
+                                    active: true,
+                                    spanId: sp.id,
+                                    easting: vUtm.easting,
+                                    northing: vUtm.northing,
+                                    vertexIndex: vIdx,
+                                  };
+                                  setDraggingSpanCurvePos({
+                                    spanId: sp.id,
+                                    easting: vUtm.easting,
+                                    northing: vUtm.northing,
+                                    vertexIndex: vIdx,
+                                  });
+                                }}
+                                onClick={(ev) => ev.stopPropagation()}
+                                className="cursor-grab active:cursor-grabbing"
+                              >
+                                <circle
+                                  cx={vSvg.x}
+                                  cy={vSvg.y}
+                                  r={5.8}
+                                  fill="#F59E0B"
+                                  fillOpacity={0.95}
+                                  stroke="#0F172A"
+                                  strokeWidth={1.5}
+                                />
+                              </g>
+                            ))}
+                          </>
                         )}
                       </>
                     );
@@ -9481,6 +9571,54 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                     className="px-2.5 py-1 rounded-lg bg-cyan-500 text-slate-950 font-black text-[10px]"
                   >
                     + Curvar Vão (Alça Bézier)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ep = resolveSpanEndpoints(editingSpan, pointMap);
+                      if (!ep) return;
+                      const curVerts = [...(editingSpan.curveVerticesUtm ?? [])];
+                      const chain = [
+                        { easting: ep.start.easting, northing: ep.start.northing },
+                        ...curVerts,
+                        { easting: ep.end.easting, northing: ep.end.northing },
+                      ];
+                      let bestIdx = 0;
+                      let bestLen = -1;
+                      for (let i = 0; i < chain.length - 1; i++) {
+                        const segLen = Math.hypot(
+                          chain[i + 1].easting - chain[i].easting,
+                          chain[i + 1].northing - chain[i].northing,
+                        );
+                        if (segLen > bestLen) {
+                          bestLen = segLen;
+                          bestIdx = i;
+                        }
+                      }
+                      const pA = chain[bestIdx];
+                      const pB = chain[bestIdx + 1];
+                      const dx = pB.easting - pA.easting;
+                      const dy = pB.northing - pA.northing;
+                      const d = Math.max(1, Math.hypot(dx, dy));
+                      const newVert = {
+                        easting: Number(((pA.easting + pB.easting) / 2 + (-dy / d) * Math.min(4.5, d * 0.16)).toFixed(3)),
+                        northing: Number(((pA.northing + pB.northing) / 2 + (dx / d) * Math.min(4.5, d * 0.16)).toFixed(3)),
+                      };
+                      const nextVerts = [
+                        ...curVerts.slice(0, bestIdx),
+                        newVert,
+                        ...curVerts.slice(bestIdx),
+                      ];
+                      const updated = { ...editingSpan, curveVerticesUtm: nextVerts };
+                      await onUpdateSpan(updated);
+                      setActiveCurveSpanId(editingSpan.id);
+                      setEditingSpan(null);
+                      setSnapshotStatus(`Vértice adicionado (${nextVerts.length} vértice(s)). Arraste a alça âmbar no croqui.`);
+                      setTimeout(() => setSnapshotStatus(''), 3500);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/60 text-amber-300 font-black text-[10px]"
+                  >
+                    + Adicionar Vértice/Curva
                   </button>
                   {(editingSpan.curveControlUtm || (editingSpan.curveVerticesUtm?.length ?? 0) > 0) && (
                     <button
