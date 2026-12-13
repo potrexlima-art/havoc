@@ -23,7 +23,7 @@ import {
   generateCroquiMultipagePdfSync,
 } from './croquiPdfGenerator';
 import { generateDxfString } from './dxfExporter';
-import { generateKmlString } from './kmlExporter';
+import { generateKmlString, generateKmzBlob } from './kmlExporter';
 import { generateCsvString } from './spreadsheetExporter';
 import { collectAllProjectPhotos } from './photoGalleryExporter';
 import {
@@ -1289,6 +1289,10 @@ export async function generateCompleteProjectZipBlob(
   zip.file(
     `07_Levantamento_Completo_${safeName}.kml`,
     generateKmlString(hydratedBundle),
+  );
+  zip.file(
+    `07_Levantamento_Completo_${safeName}.kmz`,
+    await generateKmzBlob(hydratedBundle),
   );
   zip.file(
     `08_Podas_${safeName}.kml`,

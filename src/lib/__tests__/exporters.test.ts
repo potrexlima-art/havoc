@@ -212,13 +212,139 @@ describe('exporters (DXF, KML/KMZ, CSV/XLSX, PDF, DOCX)', () => {
     const kml = generateKmlString(SAMPLE_BUNDLE, true);
     expect(kml).toContain('<kml');
     expect(kml).toContain('PT-001');
-    expect(kml).toContain('images/PD-001_poda.jpg');
+    expect(kml).toContain('files/PD-001_poda.jpg');
     const kmz = await generateKmzBlob(SAMPLE_BUNDLE);
     expect(kmz.size).toBeGreaterThan(200);
 
     const zip = await JSZip.loadAsync(await kmz.arrayBuffer());
     expect(zip.file('doc.kml')).not.toBeNull();
-    expect(zip.file('images/PD-001_poda.jpg')).not.toBeNull();
+    expect(zip.file('files/PD-001_poda.jpg')).not.toBeNull();
+  });
+
+  it('embeds point photos inside files/ in KMZ, includes technical details in description, and safely skips missing photos', async () => {
+    const validJpg =
+      'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
+    const bundleWithPhotos: ExportBundle = {
+      ...SAMPLE_BUNDLE,
+      points: [
+        {
+          ...SAMPLE_BUNDLE.points[0],
+          transformerKva: 45,
+          transformerCode: '419305-45',
+          switchType: 'CHAVE_FUSIVEL',
+          switchRating: '100A-10kA',
+        },
+        SAMPLE_BUNDLE.points[1],
+      ],
+      photos: [
+        {
+          id: 'ph-pt1-1',
+          projectId: 'p1',
+          pointId: 'pt1',
+          dataUrl: validJpg,
+          thumbnailDataUrl: '',
+          caption: 'Vista geral do poste',
+          createdAt: '2026-12-01T12:00:00Z',
+          watermark: {
+            projectName: 'Projeto Teste CEMIG',
+            pointCode: 'PT-001',
+            status: 'IMPLANTAR',
+            easting: 610382.12,
+            northing: 7796512.44,
+            utmZone: 23,
+            utmHemisphere: 'S',
+            elevation: 870.5,
+            elevationSource: 'MDE',
+            lat: -19.9227,
+            lng: -43.9451,
+            accuracyM: 0.02,
+            azimuthDeg: 0,
+            capturedAt: '2026-12-01T12:00:00Z',
+            notes: '',
+          },
+        },
+        {
+          id: 'ph-pt1-2',
+          projectId: 'p1',
+          pointId: 'pt1',
+          dataUrl: validJpg,
+          thumbnailDataUrl: '',
+          caption: 'Placa de identificação',
+          createdAt: '2026-12-01T12:01:00Z',
+          watermark: {
+            projectName: 'Projeto Teste CEMIG',
+            pointCode: 'PT-001',
+            status: 'IMPLANTAR',
+            easting: 610382.12,
+            northing: 7796512.44,
+            utmZone: 23,
+            utmHemisphere: 'S',
+            elevation: 870.5,
+            elevationSource: 'MDE',
+            lat: -19.9227,
+            lng: -43.9451,
+            accuracyM: 0.02,
+            azimuthDeg: 0,
+            capturedAt: '2026-12-01T12:01:00Z',
+            notes: '',
+          },
+        },
+        {
+          id: 'ph-pt2-missing',
+          projectId: 'p1',
+          pointId: 'pt2',
+          dataUrl: 'file:///nonexistent.jpg',
+          thumbnailDataUrl: '',
+          createdAt: '2026-12-01T12:02:00Z',
+          watermark: {
+            projectName: 'Projeto Teste CEMIG',
+            pointCode: 'PT-002',
+            status: 'EXISTENTE',
+            easting: 610413.5,
+            northing: 7796545.8,
+            utmZone: 23,
+            utmHemisphere: 'S',
+            elevation: 872.1,
+            elevationSource: 'MDE',
+            lat: -19.9224,
+            lng: -43.9448,
+            accuracyM: 0.02,
+            azimuthDeg: 0,
+            capturedAt: '2026-12-01T12:02:00Z',
+            notes: '',
+          },
+        },
+      ],
+    };
+
+    const kmz = await generateKmzBlob(bundleWithPhotos);
+    const zip = await JSZip.loadAsync(await kmz.arrayBuffer());
+    expect(zip.file('files/PT-001_1.jpg')).not.toBeNull();
+    expect(zip.file('files/PT-001_2.jpg')).not.toBeNull();
+    expect(zip.file('files/PT-002_1.jpg')).toBeNull();
+
+    const docKml = await zip.file('doc.kml')!.async('text');
+    expect(docKml).toContain(
+      '<img src="files/PT-001_1.jpg" style="max-width:520px; width:100%; height:auto; margin-top:8px; border-radius:4px;" />',
+    );
+    expect(docKml).toContain(
+      '<img src="files/PT-001_2.jpg" style="max-width:520px; width:100%; height:auto; margin-top:8px; border-radius:4px;" />',
+    );
+    expect(docKml).not.toContain('files/PT-002_1.jpg');
+    expect(docKml).not.toContain('file://');
+    expect(docKml).not.toContain('capacitor://');
+    expect(docKml).not.toContain('content://');
+    expect(docKml).not.toContain('blob:');
+
+    expect(docKml).toContain('ID do Ponto:');
+    expect(docKml).toContain('Material/Altura/Esforço:');
+    expect(docKml).toContain('Estruturas MT/BT:');
+    expect(docKml).toContain('Trafo/Chave:');
+    expect(docKml).toContain('45 kVA (419305-45)');
+    expect(docKml).toContain('IP:');
+    expect(docKml).toContain('LED 150W');
+    expect(docKml).toContain('UTM SIRGAS 2000 (23S):');
+    expect(docKml).toContain('Observações:');
   });
 
   it('generates CSV and XLSX workbook with Cabo_MT and Cabo_BT columns', () => {

@@ -1,7 +1,47 @@
+import { Capacitor } from '@capacitor/core';
+import { Filesystem } from '@capacitor/filesystem';
 import JSZip from 'jszip';
-import { CEMIG_COLORS } from '../../types/models';
-import { formatRemoPoleSpec } from '../remoCemigFormatting';
+import {
+  CEMIG_COLORS,
+  type FieldPhoto,
+  type PointPhotoRef,
+  type SurveyPoint,
+} from '../../types/models';
+import { readPhotoDataUrlFromDisk } from '../nativeCameraService';
+import { getPruningPhotos } from '../photoAttachments';
+import {
+  formatPointBtStructureLabel,
+  formatPointMtStructureLabel,
+  formatRemoPoleSpec,
+} from '../remoCemigFormatting';
 import { dataUrlToUint8Array, type ExportBundle } from './types';
+
+export interface KmzPhotoRefEntry {
+  relativePath: string;
+  caption?: string;
+}
+
+export interface KmzEmbeddedPhotosMap {
+  pointPhotoPaths?: Map<string, KmzPhotoRefEntry[]>;
+  pruningPhotoPaths?: Map<string, KmzPhotoRefEntry[]>;
+}
+
+interface ResolvablePhotoInput {
+  id: string;
+  dataUrl?: string;
+  thumbnailDataUrl?: string;
+  localFileUri?: string;
+  relativePath?: string;
+  fileName?: string;
+  projectId?: string;
+  uri?: string;
+  displayUrl?: string;
+  caption?: string;
+}
+
+const FORBIDDEN_SRC_PREFIXES = ['file://', 'capacitor://', 'content://', 'blob:'];
+const KMZ_IMG_STYLE =
+  'max-width:520px; width:100%; height:auto; margin-top:8px; border-radius:4px;';
 
 function escapeXml(str: string): string {
   return str
@@ -16,9 +56,253 @@ function fmtCoord(lng: number, lat: number): string {
   return `${lng.toFixed(7)},${lat.toFixed(7)},0`;
 }
 
+function sanitizeKmzPhotoSegment(raw: string, fallback = 'PT'): string {
+  const clean = raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+  return clean || fallback;
+}
+
+function allocateUniqueKmzFileName(
+  baseNameWithoutExt: string,
+  usedNames: Set<string>,
+): string {
+  const safeBase = sanitizeKmzPhotoSegment(baseNameWithoutExt, 'foto');
+  const firstCandidate = `${safeBase}.jpg`;
+  if (!usedNames.has(firstCandidate.toLowerCase())) {
+    usedNames.add(firstCandidate.toLowerCase());
+    return firstCandidate;
+  }
+  for (let i = 2; i < 10000; i++) {
+    const candidate = `${safeBase}_${i}.jpg`;
+    if (!usedNames.has(candidate.toLowerCase())) {
+      usedNames.add(candidate.toLowerCase());
+      return candidate;
+    }
+  }
+  const fallback = `${safeBase}_${Date.now()}.jpg`;
+  usedNames.add(fallback.toLowerCase());
+  return fallback;
+}
+
+function decodeBase64ToUint8Array(rawBase64: string): Uint8Array | null {
+  try {
+    const clean = rawBase64.replace(/\s+/g, '');
+    if (!clean) return null;
+    const binStr = atob(clean);
+    if (!binStr.length) return null;
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) {
+      bytes[i] = binStr.charCodeAt(i);
+    }
+    return bytes.byteLength > 0 ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+function decodeDataUrlSafely(dataUrl: string): Uint8Array | null {
+  try {
+    const bytes = dataUrlToUint8Array(dataUrl);
+    return bytes.byteLength > 0 ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+function isNativeFilesystemUri(value?: string): value is string {
+  if (!value) return false;
+  return (
+    value.startsWith('file://') ||
+    value.startsWith('content://') ||
+    value.startsWith('/')
+  );
+}
+
+function isFetchableUrl(value?: string): value is string {
+  if (!value) return false;
+  return (
+    value.startsWith('blob:') ||
+    value.startsWith('http://') ||
+    value.startsWith('https://') ||
+    value.startsWith('capacitor://')
+  );
+}
+
+async function resolvePhotoBytes(
+  photo: ResolvablePhotoInput,
+): Promise<Uint8Array | null> {
+  // 1. In-memory DataURL
+  if (photo.dataUrl && photo.dataUrl.startsWith('data:image/')) {
+    const bytes = decodeDataUrlSafely(photo.dataUrl);
+    if (bytes) return bytes;
+  }
+
+  // 2. Stored image resolved from Capacitor Directory.Data / Desktop storage
+  try {
+    const diskDataUrl = await readPhotoDataUrlFromDisk({
+      id: photo.id,
+      dataUrl: photo.dataUrl,
+      relativePath: photo.relativePath,
+      localFileUri: photo.localFileUri || photo.uri,
+      fileName: photo.fileName,
+      projectId: photo.projectId,
+    });
+    if (diskDataUrl && diskDataUrl.startsWith('data:image/')) {
+      const bytes = decodeDataUrlSafely(diskDataUrl);
+      if (bytes) return bytes;
+    }
+  } catch {
+    // Continue to next source
+  }
+
+  // 3. Direct native Android URI / filesystem path via Capacitor Filesystem
+  if (Capacitor.isNativePlatform()) {
+    const nativeCandidates = [
+      photo.localFileUri,
+      photo.uri,
+      photo.displayUrl,
+      photo.dataUrl,
+    ];
+    for (const candidate of nativeCandidates) {
+      if (!isNativeFilesystemUri(candidate)) continue;
+      try {
+        const res = await Filesystem.readFile({ path: candidate });
+        if (typeof res.data === 'string' && res.data.length > 0) {
+          const bytes = res.data.startsWith('data:')
+            ? decodeDataUrlSafely(res.data)
+            : decodeBase64ToUint8Array(res.data);
+          if (bytes) return bytes;
+        } else if (
+          res.data &&
+          typeof (res.data as Blob).arrayBuffer === 'function'
+        ) {
+          const buf = await (res.data as Blob).arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          if (bytes.byteLength > 0) return bytes;
+        }
+      } catch {
+        // Ignore missing/unreadable file and try next candidate
+      }
+    }
+  }
+
+  // 4. Blob / Capacitor / HTTP URLs via fetch
+  if (typeof fetch === 'function') {
+    const urlCandidates = [
+      photo.dataUrl,
+      photo.displayUrl,
+      photo.uri,
+      photo.localFileUri,
+    ];
+    for (const candidate of urlCandidates) {
+      if (!isFetchableUrl(candidate)) continue;
+      try {
+        const response = await fetch(candidate);
+        if (!response.ok) continue;
+        const buf = await response.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        if (bytes.byteLength > 0) return bytes;
+      } catch {
+        // Ignore unreachable blob/URL and continue
+      }
+    }
+  }
+
+  // 5. Thumbnail DataURL fallback
+  if (photo.thumbnailDataUrl && photo.thumbnailDataUrl.startsWith('data:image/')) {
+    const bytes = decodeDataUrlSafely(photo.thumbnailDataUrl);
+    if (bytes) return bytes;
+  }
+
+  return null;
+}
+
+function collectPointPhotosForKmz(
+  pt: SurveyPoint,
+  bundlePhotos: FieldPhoto[],
+): ResolvablePhotoInput[] {
+  const fieldPhotos = bundlePhotos.filter((ph) => ph.pointId === pt.id);
+  const collected: ResolvablePhotoInput[] = fieldPhotos.map((ph) => ({
+    id: ph.id,
+    dataUrl: ph.dataUrl,
+    thumbnailDataUrl: ph.thumbnailDataUrl,
+    localFileUri: ph.localFileUri,
+    relativePath: ph.relativePath,
+    fileName: ph.fileName,
+    projectId: ph.projectId || pt.projectId,
+    caption: ph.caption,
+  }));
+
+  const seenIds = new Set(collected.map((item) => item.id));
+  const seenFiles = new Set(
+    collected
+      .flatMap((item) => [item.relativePath, item.fileName])
+      .filter((v): v is string => Boolean(v)),
+  );
+
+  for (const ref of (pt.photos ?? []) as PointPhotoRef[]) {
+    if (seenIds.has(ref.id)) continue;
+    if (
+      (ref.relativePath && seenFiles.has(ref.relativePath)) ||
+      (ref.fileName && seenFiles.has(ref.fileName))
+    ) {
+      continue;
+    }
+    seenIds.add(ref.id);
+    if (ref.relativePath) seenFiles.add(ref.relativePath);
+    if (ref.fileName) seenFiles.add(ref.fileName);
+
+    collected.push({
+      id: ref.id,
+      relativePath: ref.relativePath,
+      fileName: ref.fileName,
+      uri: ref.uri,
+      localFileUri: ref.uri,
+      displayUrl: ref.displayUrl,
+      projectId: pt.projectId,
+    });
+  }
+
+  return collected;
+}
+
+function isSafeKmzRelativePath(path: string): boolean {
+  if (!path.startsWith('files/')) return false;
+  const lower = path.toLowerCase();
+  return !FORBIDDEN_SRC_PREFIXES.some((prefix) => lower.includes(prefix));
+}
+
+function renderKmzImgHtml(entries: KmzPhotoRefEntry[]): string {
+  return entries
+    .filter((entry) => isSafeKmzRelativePath(entry.relativePath))
+    .map(
+      (entry) =>
+        `<p><img src="${escapeXml(entry.relativePath)}" style="${KMZ_IMG_STYLE}" />${
+          entry.caption ? `<br/><small>${escapeXml(entry.caption)}</small>` : ''
+        }</p>`,
+    )
+    .join('');
+}
+
+function hasResolvablePhotoCandidate(ph: ResolvablePhotoInput): boolean {
+  return Boolean(
+    (ph.dataUrl && ph.dataUrl.startsWith('data:image/')) ||
+      (ph.thumbnailDataUrl && ph.thumbnailDataUrl.startsWith('data:image/')) ||
+      ph.relativePath ||
+      ph.localFileUri ||
+      ph.uri ||
+      ph.displayUrl,
+  );
+}
+
 export function generateKmlString(
   bundle: ExportBundle,
   embedKmzImages = false,
+  embeddedPhotos?: KmzEmbeddedPhotosMap,
 ): string {
   const { project, points, spans, photos, prunings } = bundle;
   const pointMap = new Map(points.map((p) => [p.id, p]));
@@ -46,23 +330,57 @@ export function generateKmlString(
 
   const pointPlacemarks = points
     .map((pt) => {
-      const ptPhotos = photos.filter((ph) => ph.pointId === pt.id);
-      const imgHtml = ptPhotos
-        .map((_, idx) =>
-          embedKmzImages
-            ? `<p><img src="images/${pt.code}_${idx + 1}.jpg" width="320" /></p>`
-            : '',
-        )
-        .join('');
+      let photoEntries: KmzPhotoRefEntry[] = [];
+      if (embedKmzImages) {
+        if (embeddedPhotos?.pointPhotoPaths) {
+          photoEntries = embeddedPhotos.pointPhotoPaths.get(pt.id) ?? [];
+        } else {
+          const safeCode = sanitizeKmzPhotoSegment(pt.code || pt.id, 'PT');
+          const candidates = collectPointPhotosForKmz(pt, photos).filter(
+            hasResolvablePhotoCandidate,
+          );
+          photoEntries = candidates.map((ph, idx) => ({
+            relativePath: `files/${safeCode}_${idx + 1}.jpg`,
+            caption: ph.caption,
+          }));
+        }
+      }
+      const imgHtml = embedKmzImages ? renderKmzImgHtml(photoEntries) : '';
+
+      const poleSpec = formatRemoPoleSpec(pt) || pt.poleType || '-';
+      const mtLabel =
+        formatPointMtStructureLabel(pt) || pt.structureMt || '-';
+      const btLabel =
+        formatPointBtStructureLabel(pt) || pt.structureBt || '-';
+      const trafoLabel = pt.transformerKva
+        ? `${pt.transformerKva} kVA${
+            pt.transformerCode
+              ? ` (${pt.transformerCode})`
+              : pt.transformerNumber
+                ? ` (${pt.transformerNumber})`
+                : ''
+          }`
+        : '-';
+      const chaveLabel =
+        [pt.switchType, pt.switchRating, ...(pt.specialEquipment ?? [])]
+          .filter(Boolean)
+          .join(' | ') || '-';
+      const ipLabel =
+        [pt.luminaireType, pt.luminaireCode, pt.luminaireArm]
+          .filter(Boolean)
+          .join(' | ') || '-';
 
       const desc = `
         <![CDATA[
           <h3>${escapeXml(pt.code)} — ${escapeXml(pt.status)}</h3>
+          <p><b>ID do Ponto:</b> ${escapeXml(pt.code)} (${escapeXml(pt.status)})</p>
+          <p><b>Material/Altura/Esforço:</b> ${escapeXml(poleSpec)}</p>
+          <p><b>Estruturas MT/BT:</b> MT ${escapeXml(mtLabel)} | BT ${escapeXml(btLabel)}</p>
+          <p><b>Trafo/Chave:</b> Trafo: ${escapeXml(trafoLabel)} | Chave: ${escapeXml(chaveLabel)}</p>
+          <p><b>IP:</b> ${escapeXml(ipLabel)}</p>
           <p><b>UTM SIRGAS 2000 (${pt.utmZone}${pt.utmHemisphere}):</b> E ${pt.easting.toFixed(2)} m | N ${pt.northing.toFixed(2)} m | Z ${pt.elevation.toFixed(2)} m</p>
-          <p><b>Poste:</b> ${escapeXml(formatRemoPoleSpec(pt))}</p>
-          <p><b>Estruturas:</b> MT ${escapeXml(pt.structureMt ?? '-')} | BT ${escapeXml(pt.structureBt ?? '-')}</p>
-          <p><b>IP:</b> ${escapeXml(pt.luminaireType ?? '-')} | <b>Trafo:</b> ${pt.transformerKva ? `${pt.transformerKva} kVA` : '-'}</p>
-          <p><b>Notas:</b> ${escapeXml(pt.notes || '-')}</p>
+          <p><b>Coordenadas Geográficas:</b> Lat ${pt.lat.toFixed(6)} | Lng ${pt.lng.toFixed(6)}</p>
+          <p><b>Observações:</b> ${escapeXml(pt.notes || '-')}</p>
           ${imgHtml}
         ]]>
       `;
@@ -75,7 +393,7 @@ export function generateKmlString(
         <Data name="UTM_E"><value>${pt.easting.toFixed(2)}</value></Data>
         <Data name="UTM_N"><value>${pt.northing.toFixed(2)}</value></Data>
         <Data name="Cota_Z_m"><value>${pt.elevation.toFixed(2)}</value></Data>
-        <Data name="Poste"><value>${escapeXml(formatRemoPoleSpec(pt))}</value></Data>
+        <Data name="Poste"><value>${escapeXml(poleSpec)}</value></Data>
       </ExtendedData>
       <Point>
         <altitudeMode>clampToGround</altitudeMode>
@@ -127,11 +445,26 @@ export function generateKmlString(
 
   const pruningPlacemarks = prunings
     .map((pd) => {
-      const hasPhoto = Boolean(pd.photoThumbnailDataUrl || pd.photoDataUrl);
-      const imgTag =
-        embedKmzImages && hasPhoto
-          ? `<p><img src="images/${escapeXml(pd.code)}_poda.jpg" width="320" /></p>`
-          : '';
+      let pruningEntries: KmzPhotoRefEntry[] = [];
+      if (embedKmzImages) {
+        if (embeddedPhotos?.pruningPhotoPaths) {
+          pruningEntries = embeddedPhotos.pruningPhotoPaths.get(pd.id) ?? [];
+        } else {
+          const safePdCode = sanitizeKmzPhotoSegment(pd.code || pd.id, 'PODA');
+          const pruningPhotos = getPruningPhotos(pd).filter(
+            hasResolvablePhotoCandidate,
+          );
+          pruningEntries = pruningPhotos.map((ph, idx) => ({
+            relativePath:
+              idx === 0
+                ? `files/${safePdCode}_poda.jpg`
+                : `files/${safePdCode}_poda_${idx + 1}.jpg`,
+            caption: ph.caption,
+          }));
+        }
+      }
+      const imgTag = embedKmzImages ? renderKmzImgHtml(pruningEntries) : '';
+
       const desc = `
         <![CDATA[
           <h3>${escapeXml(pd.code)} — Poda ${escapeXml(pd.pruningType)}</h3>
@@ -190,27 +523,68 @@ export function generateKmlString(
 
 export async function generateKmzBlob(bundle: ExportBundle): Promise<Blob> {
   const zip = new JSZip();
-  const kml = generateKmlString(bundle, true);
-  zip.file('doc.kml', kml);
+  const filesFolder = zip.folder('files');
+  const usedFileNames = new Set<string>();
+  const pointPhotoPaths = new Map<string, KmzPhotoRefEntry[]>();
+  const pruningPhotoPaths = new Map<string, KmzPhotoRefEntry[]>();
 
-  const imgFolder = zip.folder('images');
-  if (imgFolder) {
-    for (const pt of bundle.points) {
-      const ptPhotos = bundle.photos.filter((ph) => ph.pointId === pt.id);
-      ptPhotos.forEach((ph, idx) => {
-        const src = ph.thumbnailDataUrl || ph.dataUrl;
-        if (src.startsWith('data:image/')) {
-          imgFolder.file(`${pt.code}_${idx + 1}.jpg`, dataUrlToUint8Array(src));
-        }
+  for (const pt of bundle.points) {
+    const safeCode = sanitizeKmzPhotoSegment(pt.code || pt.id, 'PT');
+    const candidates = collectPointPhotosForKmz(pt, bundle.photos);
+    const embeddedForPoint: KmzPhotoRefEntry[] = [];
+
+    for (const ph of candidates) {
+      const bytes = await resolvePhotoBytes(ph);
+      if (!bytes || bytes.byteLength === 0) continue;
+
+      const seq = embeddedForPoint.length + 1;
+      const fileName = allocateUniqueKmzFileName(
+        `${safeCode}_${seq}`,
+        usedFileNames,
+      );
+      filesFolder?.file(fileName, bytes);
+      embeddedForPoint.push({
+        relativePath: `files/${fileName}`,
+        caption: ph.caption,
       });
     }
-    for (const pd of bundle.prunings) {
-      const src = pd.photoThumbnailDataUrl || pd.photoDataUrl;
-      if (src && src.startsWith('data:image/')) {
-        imgFolder.file(`${pd.code}_poda.jpg`, dataUrlToUint8Array(src));
-      }
+
+    if (embeddedForPoint.length > 0) {
+      pointPhotoPaths.set(pt.id, embeddedForPoint);
     }
   }
 
-  return zip.generateAsync({ type: 'blob' });
+  for (const pd of bundle.prunings) {
+    const safePdCode = sanitizeKmzPhotoSegment(pd.code || pd.id, 'PODA');
+    const candidates = getPruningPhotos(pd);
+    const embeddedForPruning: KmzPhotoRefEntry[] = [];
+
+    for (const ph of candidates) {
+      const bytes = await resolvePhotoBytes(ph);
+      if (!bytes || bytes.byteLength === 0) continue;
+
+      const base =
+        embeddedForPruning.length === 0
+          ? `${safePdCode}_poda`
+          : `${safePdCode}_poda_${embeddedForPruning.length + 1}`;
+      const fileName = allocateUniqueKmzFileName(base, usedFileNames);
+      filesFolder?.file(fileName, bytes);
+      embeddedForPruning.push({
+        relativePath: `files/${fileName}`,
+        caption: ph.caption,
+      });
+    }
+
+    if (embeddedForPruning.length > 0) {
+      pruningPhotoPaths.set(pd.id, embeddedForPruning);
+    }
+  }
+
+  const kml = generateKmlString(bundle, true, {
+    pointPhotoPaths,
+    pruningPhotoPaths,
+  });
+  zip.file('doc.kml', kml);
+
+  return zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
 }

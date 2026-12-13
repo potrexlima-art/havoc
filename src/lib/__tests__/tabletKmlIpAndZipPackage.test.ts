@@ -545,6 +545,11 @@ describe('Havoc Tablet/IP/KML/ZIP Integrated Suite', () => {
       loaded.file('06_Relatorio_e_Croquis_Afastamento_Predial.pdf'),
     ).not.toBeNull();
     expect(loaded.file(`07_Levantamento_Completo_${safeName}.kml`)).not.toBeNull();
+    const embeddedKmzEntry = loaded.file(`07_Levantamento_Completo_${safeName}.kmz`);
+    expect(embeddedKmzEntry).not.toBeNull();
+    const embeddedKmz = await JSZip.loadAsync(await embeddedKmzEntry!.async('arraybuffer'));
+    expect(embeddedKmz.file('doc.kml')).not.toBeNull();
+    expect(embeddedKmz.file(/^files\/.*\.jpg$/i).length).toBeGreaterThan(0);
     expect(loaded.file(`08_Podas_${safeName}.kml`)).not.toBeNull();
     expect(loaded.file(`09_Levantamento_${safeName}_UTM23S.dxf`)).not.toBeNull();
     expect(loaded.file(`10_Coordenadas_Altimetria_${safeName}.csv`)).not.toBeNull();
