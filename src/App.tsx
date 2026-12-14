@@ -2780,6 +2780,37 @@ export function App() {
     }
   };
 
+  const handleOpenAddPointHere = useCallback(() => {
+    const t = getLiveTelemetry();
+    setEditingPoint(null);
+    setCaptureLatLng({
+      lat: t.lat,
+      lng: t.lng,
+      elevation: t.elevation,
+    });
+    setCaptureModalOpen(true);
+  }, []);
+
+  const handleOpenEditPoint = useCallback((pt: SurveyPoint) => {
+    setEditingPoint(pt);
+    setCaptureLatLng(null);
+    setCaptureModalOpen(true);
+  }, []);
+
+  const handleFocusPointOnMap = useCallback((pt: SurveyPoint) => {
+    setFocusLatLng({ lat: pt.lat, lng: pt.lng });
+    setActiveTab('MAP');
+  }, []);
+
+  const handleClearFocusLatLng = useCallback(() => {
+    setFocusLatLng(null);
+  }, []);
+
+  const nextSeq = useMemo(
+    () => findNextAvailablePointSequence(points),
+    [points],
+  );
+
   if (bootError) {
     return (
       <div className="h-screen w-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
@@ -2891,37 +2922,6 @@ export function App() {
       </div>
     );
   }
-
-  const handleOpenAddPointHere = useCallback(() => {
-    const t = getLiveTelemetry();
-    setEditingPoint(null);
-    setCaptureLatLng({
-      lat: t.lat,
-      lng: t.lng,
-      elevation: t.elevation,
-    });
-    setCaptureModalOpen(true);
-  }, []);
-
-  const handleOpenEditPoint = useCallback((pt: SurveyPoint) => {
-    setEditingPoint(pt);
-    setCaptureLatLng(null);
-    setCaptureModalOpen(true);
-  }, []);
-
-  const handleFocusPointOnMap = useCallback((pt: SurveyPoint) => {
-    setFocusLatLng({ lat: pt.lat, lng: pt.lng });
-    setActiveTab('MAP');
-  }, []);
-
-  const handleClearFocusLatLng = useCallback(() => {
-    setFocusLatLng(null);
-  }, []);
-
-  const nextSeq = useMemo(
-    () => findNextAvailablePointSequence(points),
-    [points],
-  );
 
   const rootTheme = settings.sunlightMode
     ? 'bg-slate-100 text-slate-900'
