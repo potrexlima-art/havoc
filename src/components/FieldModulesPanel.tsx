@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
+import { getLiveTelemetry, useLiveTelemetry } from '../lib/telemetryStore';
 import {
   AlertTriangle,
   Bluetooth,
@@ -206,7 +207,147 @@ interface FieldModulesPanelProps {
   onOpenLocalSync?: () => void;
 }
 
-export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
+const LiveWeatherCoordLabel = memo(() => {
+  const t = useLiveTelemetry();
+  return (
+    <p className="text-xs opacity-70">
+      Coord: {t.lat.toFixed(4)}, {t.lng.toFixed(4)} • Vinculado automaticamente aos cabeçalhos dos PDFs
+    </p>
+  );
+});
+
+interface PruningCardItemProps {
+  pd: PruningRecord;
+  project: Project;
+  cardBg: string;
+  onDeletePruning: (id: string) => Promise<void>;
+  onUpdatePruning?: (p: PruningRecord) => Promise<void>;
+}
+
+const PruningCardItem = memo<PruningCardItemProps>(({
+  pd,
+  project,
+  cardBg,
+  onDeletePruning,
+  onUpdatePruning,
+}) => {
+  const pdPhotos = useMemo(() => getPruningPhotos(pd), [pd]);
+  return (
+    <div className={`havoc-list-item rounded-xl border p-3 space-y-2 text-xs ${cardBg}`}>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="font-bold flex flex-wrap items-center gap-1.5">
+            <span>
+              {pd.code} • {pd.species} ({pd.treeSize}
+              {pd.estimatedHeightM ? ` ≈${pd.estimatedHeightM}m` : ''})
+            </span>
+            <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[10px]">
+              {pd.pruningType}
+            </span>
+            {pd.networkRisk && (
+              <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px]">
+                {pd.networkRisk}
+              </span>
+            )}
+          </div>
+          <div className="opacity-75 font-mono text-[11px] mt-0.5">
+            Dist. MT: {pd.distanceMtM}m | BT: {pd.distanceBtM}m | E:{' '}
+            {pd.easting.toFixed(1)} N: {pd.northing.toFixed(1)}
+          </div>
+          {pd.notes && <div className="opacity-80 mt-0.5">{pd.notes}</div>}
+        </div>
+        <button
+          type="button"
+          onClick={() => void onDeletePruning(pd.id)}
+          className="text-red-400 px-2 py-1 text-[11px] shrink-0"
+        >
+          Excluir
+        </button>
+      </div>
+      {onUpdatePruning && (
+        <div className="pt-2 border-t border-slate-700/40">
+          <PhotoGalleryEditor
+            code={pd.code}
+            photos={pdPhotos}
+            utm={{
+              easting: pd.easting,
+              northing: pd.northing,
+              zone: project.utmZone,
+              hemisphere: project.utmHemisphere,
+            }}
+            compact
+            usePruning2kCapture
+            captionSuggestions={[
+              'Copa da árvore',
+              'Contato com rede MT',
+              'Contato com rede BT',
+              'Tronco / Base',
+              'Vista geral',
+            ]}
+            stampPhoto={async (raw, ctx) => {
+              const stamped = await renderPruningWatermarkedPhoto(
+                raw,
+                {
+                  projectName: project.name,
+                  code: ctx.label,
+                  species: pd.species,
+                  scientificName: pd.scientificName,
+                  treeSize: pd.treeSize,
+                  estimatedHeightM: pd.estimatedHeightM,
+                  pruningType: pd.pruningType,
+                  distanceMtM: pd.distanceMtM,
+                  distanceBtM: pd.distanceBtM,
+                  easting: pd.easting,
+                  northing: pd.northing,
+                  utmZone: project.utmZone,
+                  utmHemisphere: project.utmHemisphere,
+                  elevation: pd.elevation,
+                  capturedAt: new Date().toISOString(),
+                  notes: pd.notes,
+                },
+                {
+                  maxDimension: PRUNING_MAX_PHOTO_DIMENSION,
+                  jpegQuality: PRUNING_JPEG_QUALITY,
+                },
+              );
+              const photoId = `aph-${Date.now()}-${ctx.index}`;
+              const stored = await persistPruningPhotoToDataDir(
+                project.id,
+                project.name,
+                pd.code,
+                stamped.dataUrl,
+                pdPhotos
+                  .map((p) => p.fileName)
+                  .filter((f): f is string => Boolean(f)),
+                photoId,
+              );
+              const isNativeDisk =
+                Boolean(stored.localFileUri) && Capacitor.isNativePlatform();
+              return {
+                dataUrl: isNativeDisk ? '' : stamped.dataUrl,
+                thumbnailDataUrl: isNativeDisk
+                  ? undefined
+                  : stamped.thumbnailDataUrl,
+                localFileUri: stored.localFileUri,
+                fileName: stored.fileName,
+                relativePath: stored.relativePath,
+                displayUrl: stored.displayUrl,
+                projectId: project.id,
+              };
+            }}
+            onChange={(nextPhotos) =>
+              onUpdatePruning(
+                normalizePruningPhotos({ ...pd, photos: nextPhotos }),
+              )
+            }
+          />
+        </div>
+      )}
+    </div>
+  );
+});
+
+export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
   initialSubTab = 'WEATHER',
   initialDropPointId,
   onClearInitialDropPointId,
@@ -353,7 +494,8 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
     setWeatherLoading(true);
     setWeatherErr('');
     try {
-      const rawSnap = await fetchFieldWeather(telemetry.lat, telemetry.lng);
+      const liveT = getLiveTelemetry();
+      const rawSnap = await fetchFieldWeather(liveT.lat, liveT.lng);
       const snap: WeatherSnapshot = {
         ...rawSnap,
         regionLabel: weatherRegionInput.trim() || project.municipality,
@@ -378,11 +520,12 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
   const handleSaveManualWeather = async () => {
     const tempNum = Number(weatherTempInput);
     const base = weather ?? project.weatherReport ?? settings.cachedWeather;
+    const liveT = getLiveTelemetry();
     const manualSnap: WeatherSnapshot = {
       fetchedAt: new Date().toISOString(),
       regionLabel: weatherRegionInput.trim() || project.municipality,
-      lat: base?.lat ?? telemetry.lat,
-      lng: base?.lng ?? telemetry.lng,
+      lat: base?.lat ?? liveT.lat,
+      lng: base?.lng ?? liveT.lng,
       temperatureC: Number.isFinite(tempNum) ? tempNum : 25,
       humidityPct: base?.humidityPct ?? 60,
       windSpeedKmh: base?.windSpeedKmh ?? 10,
@@ -408,9 +551,10 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
     setTreeAnalyzing(true);
     try {
       await enqueuePhotoProcessing(async () => {
-        const targetLat = pendingPruningCoord?.lat ?? telemetry.lat;
-        const targetLng = pendingPruningCoord?.lng ?? telemetry.lng;
-        const targetElev = pendingPruningCoord?.elevation ?? telemetry.elevation;
+        const liveT = getLiveTelemetry();
+        const targetLat = pendingPruningCoord?.lat ?? liveT.lat;
+        const targetLng = pendingPruningCoord?.lng ?? liveT.lng;
+        const targetElev = pendingPruningCoord?.elevation ?? liveT.elevation;
         const utm = pendingPruningCoord
           ? {
               easting: pendingPruningCoord.easting,
@@ -589,9 +733,10 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
     setPodaPhotoError('');
     setPodaSaving(true);
     try {
-      const targetLat = pendingPruningCoord?.lat ?? telemetry.lat;
-      const targetLng = pendingPruningCoord?.lng ?? telemetry.lng;
-      const targetElev = pendingPruningCoord?.elevation ?? telemetry.elevation;
+      const liveT = getLiveTelemetry();
+      const targetLat = pendingPruningCoord?.lat ?? liveT.lat;
+      const targetLng = pendingPruningCoord?.lng ?? liveT.lng;
+      const targetElev = pendingPruningCoord?.elevation ?? liveT.elevation;
       const utm = pendingPruningCoord
         ? {
             easting: pendingPruningCoord.easting,
@@ -659,7 +804,27 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
     setDropNotes('');
   };
 
-  const handleSavePoleRamalConfig = async (
+  const [caixaObsDraft, setCaixaObsDraft] = useState<string>('');
+  const caixaObsDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const selectedDropPole = useMemo(
+    () => points.find((p) => p.id === dropPointId) ?? points[0],
+    [points, dropPointId],
+  );
+
+  useEffect(() => {
+    setCaixaObsDraft(selectedDropPole?.serviceDrop?.caixaRamalObs ?? '');
+  }, [selectedDropPole?.id, selectedDropPole?.serviceDrop?.caixaRamalObs]);
+
+  useEffect(() => {
+    return () => {
+      if (caixaObsDebounceRef.current) {
+        clearTimeout(caixaObsDebounceRef.current);
+      }
+    };
+  }, []);
+
+  const handleSavePoleRamalConfig = useCallback(async (
     targetPt: SurveyPoint,
     patch: {
       hasCaixaRamal?: boolean;
@@ -716,7 +881,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
         }),
     };
     await onUpdatePoint({ ...targetPt, serviceDrop: nextSpec });
-  };
+  }, [onUpdatePoint, serviceDrops]);
 
   const handleSaveDrop = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -838,25 +1003,46 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
     resetDropForm();
   };
 
-  const bundle: ExportBundle = {
-    project,
-    points,
-    spans,
-    fences,
-    manualSketches,
-    vectorDrawings,
-    technicalSections,
-    highwayOccupations,
-    transmissionCrossings,
-    cemigBlocks,
-    annotations,
-    photos,
-    prunings,
-    serviceDrops,
-    clearances,
-    weather: weather ?? project.weatherReport ?? settings.cachedWeather,
-    prordrEntries: project.prordrRows,
-  };
+  const resolvedWeather = weather ?? project.weatherReport ?? settings.cachedWeather;
+  const bundle: ExportBundle = useMemo(
+    () => ({
+      project,
+      points,
+      spans,
+      fences,
+      manualSketches,
+      vectorDrawings,
+      technicalSections,
+      highwayOccupations,
+      transmissionCrossings,
+      cemigBlocks,
+      annotations,
+      photos,
+      prunings,
+      serviceDrops,
+      clearances,
+      weather: resolvedWeather,
+      prordrEntries: project.prordrRows,
+    }),
+    [
+      project,
+      points,
+      spans,
+      fences,
+      manualSketches,
+      vectorDrawings,
+      technicalSections,
+      highwayOccupations,
+      transmissionCrossings,
+      cemigBlocks,
+      annotations,
+      photos,
+      prunings,
+      serviceDrops,
+      clearances,
+      resolvedWeather,
+    ],
+  );
 
   const runExport = async (
     kind:
@@ -1180,9 +1366,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                   <h3 className="text-sm font-black">
                     Condição Climática, Região & Segurança de Campo
                   </h3>
-                  <p className="text-xs opacity-70">
-                    Coord: {telemetry.lat.toFixed(4)}, {telemetry.lng.toFixed(4)} • Vinculado automaticamente aos cabeçalhos dos PDFs
-                  </p>
+                  <LiveWeatherCoordLabel />
                 </div>
                 <button
                   type="button"
@@ -1421,6 +1605,8 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                 <div className="rounded-xl overflow-hidden border border-emerald-500/40 bg-black">
                   <img
                     src={resolveAttachedPhotoPreviewSrc(podaDraftPhoto)}
+                    loading="lazy"
+                    decoding="async"
                     alt="Foto da árvore carimbada"
                     className="w-full max-h-56 object-contain"
                   />
@@ -1496,126 +1682,16 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
             </form>
 
             <div className="space-y-2">
-              {prunings.map((pd) => {
-                const pdPhotos = getPruningPhotos(pd);
-                return (
-                <div
+              {prunings.map((pd) => (
+                <PruningCardItem
                   key={pd.id}
-                  className={`rounded-xl border p-3 space-y-2 text-xs ${cardBg}`}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="font-bold flex flex-wrap items-center gap-1.5">
-                        <span>
-                          {pd.code} • {pd.species} ({pd.treeSize}
-                          {pd.estimatedHeightM ? ` ≈${pd.estimatedHeightM}m` : ''})
-                        </span>
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[10px]">
-                          {pd.pruningType}
-                        </span>
-                        {pd.networkRisk && (
-                          <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px]">
-                            {pd.networkRisk}
-                          </span>
-                        )}
-                      </div>
-                      <div className="opacity-75 font-mono text-[11px] mt-0.5">
-                        Dist. MT: {pd.distanceMtM}m | BT: {pd.distanceBtM}m | E:{' '}
-                        {pd.easting.toFixed(1)} N: {pd.northing.toFixed(1)}
-                      </div>
-                      {pd.notes && <div className="opacity-80 mt-0.5">{pd.notes}</div>}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onDeletePruning(pd.id)}
-                      className="text-red-400 px-2 py-1 text-[11px] shrink-0"
-                    >
-                      Excluir
-                    </button>
-                  </div>
-                  {onUpdatePruning && (
-                    <div className="pt-2 border-t border-slate-700/40">
-                      <PhotoGalleryEditor
-                        code={pd.code}
-                        photos={pdPhotos}
-                        utm={{
-                          easting: pd.easting,
-                          northing: pd.northing,
-                          zone: project.utmZone,
-                          hemisphere: project.utmHemisphere,
-                        }}
-                        compact
-                        usePruning2kCapture
-                        captionSuggestions={[
-                          'Copa da árvore',
-                          'Contato com rede MT',
-                          'Contato com rede BT',
-                          'Tronco / Base',
-                          'Vista geral',
-                        ]}
-                        stampPhoto={async (raw, ctx) => {
-                          const stamped = await renderPruningWatermarkedPhoto(
-                            raw,
-                            {
-                              projectName: project.name,
-                              code: ctx.label,
-                              species: pd.species,
-                              scientificName: pd.scientificName,
-                              treeSize: pd.treeSize,
-                              estimatedHeightM: pd.estimatedHeightM,
-                              pruningType: pd.pruningType,
-                              distanceMtM: pd.distanceMtM,
-                              distanceBtM: pd.distanceBtM,
-                              easting: pd.easting,
-                              northing: pd.northing,
-                              utmZone: project.utmZone,
-                              utmHemisphere: project.utmHemisphere,
-                              elevation: pd.elevation,
-                              capturedAt: new Date().toISOString(),
-                              notes: pd.notes,
-                            },
-                            {
-                              maxDimension: PRUNING_MAX_PHOTO_DIMENSION,
-                              jpegQuality: PRUNING_JPEG_QUALITY,
-                            },
-                          );
-                          const photoId = `aph-${Date.now()}-${ctx.index}`;
-                          const stored = await persistPruningPhotoToDataDir(
-                            project.id,
-                            project.name,
-                            pd.code,
-                            stamped.dataUrl,
-                            pdPhotos
-                              .map((p) => p.fileName)
-                              .filter((f): f is string => Boolean(f)),
-                            photoId,
-                          );
-                          const isNativeDisk =
-                            Boolean(stored.localFileUri) &&
-                            Capacitor.isNativePlatform();
-                          return {
-                            dataUrl: isNativeDisk ? '' : stamped.dataUrl,
-                            thumbnailDataUrl: isNativeDisk
-                              ? undefined
-                              : stamped.thumbnailDataUrl,
-                            localFileUri: stored.localFileUri,
-                            fileName: stored.fileName,
-                            relativePath: stored.relativePath,
-                            displayUrl: stored.displayUrl,
-                            projectId: project.id,
-                          };
-                        }}
-                        onChange={(nextPhotos) =>
-                          onUpdatePruning(
-                            normalizePruningPhotos({ ...pd, photos: nextPhotos }),
-                          )
-                        }
-                      />
-                    </div>
-                  )}
-                </div>
-                );
-              })}
+                  pd={pd}
+                  project={project}
+                  cardBg={cardBg}
+                  onDeletePruning={onDeletePruning}
+                  onUpdatePruning={onUpdatePruning}
+                />
+              ))}
             </div>
           </div>
         )}
@@ -1768,13 +1844,20 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                       {poleHasCaixa && (
                         <input
                           type="text"
-                          value={poleCaixaObs}
-                          onChange={(e) =>
-                            void handleSavePoleRamalConfig(selectedPole, {
-                              hasCaixaRamal: true,
-                              caixaRamalObs: e.target.value,
-                            })
-                          }
+                          value={caixaObsDraft}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setCaixaObsDraft(val);
+                            if (caixaObsDebounceRef.current) {
+                              clearTimeout(caixaObsDebounceRef.current);
+                            }
+                            caixaObsDebounceRef.current = setTimeout(() => {
+                              void handleSavePoleRamalConfig(selectedPole, {
+                                hasCaixaRamal: true,
+                                caixaRamalObs: val,
+                              });
+                            }, 400);
+                          }}
                           placeholder="Obs. Caixa de Ramal (ex.: Derivação para 4 medidores ND-5.2)"
                           className="w-full rounded border border-slate-700 bg-slate-950/70 px-2 py-1 text-[11px]"
                         />
@@ -2734,4 +2817,4 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
       </div>
     </div>
   );
-};
+});

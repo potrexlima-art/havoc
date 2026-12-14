@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { memo, useCallback, useMemo, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import {
   Camera,
@@ -36,7 +36,103 @@ type CategoryFilter =
   | 'CERCA'
   | 'CROQUI_MANUAL';
 
-export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = ({
+function resolveGalleryPreviewSrc(item: UnifiedGalleryPhotoItem): string {
+  if (item.localFileUri && Capacitor.isNativePlatform()) {
+    return Capacitor.convertFileSrc(item.localFileUri);
+  }
+  return item.dataUrl || item.thumbnailDataUrl || item.localFileUri || '';
+}
+
+interface PhotoExportCardProps {
+  item: UnifiedGalleryPhotoItem;
+  isSelected: boolean;
+  busy: boolean;
+  cardBg: string;
+  onToggleSelect: (id: string) => void;
+  onPreview: (item: UnifiedGalleryPhotoItem) => void;
+  onSaveSingle: (item: UnifiedGalleryPhotoItem) => void;
+}
+
+const PhotoExportCard = memo<PhotoExportCardProps>(({
+  item,
+  isSelected,
+  busy,
+  cardBg,
+  onToggleSelect,
+  onPreview,
+  onSaveSingle,
+}) => (
+  <div
+    className={`havoc-list-item rounded-xl border overflow-hidden flex flex-col justify-between ${
+      isSelected
+        ? 'border-amber-500 ring-1 ring-amber-500/50'
+        : 'border-slate-700/80'
+    } ${cardBg}`}
+  >
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => onPreview(item)}
+        className="block w-full"
+        title="Abrir em tela cheia"
+      >
+        <img
+          src={resolveGalleryPreviewSrc(item)}
+          loading="lazy"
+          decoding="async"
+          alt={item.filename}
+          className="w-full h-32 object-cover"
+        />
+      </button>
+      <button
+        type="button"
+        onClick={() => onToggleSelect(item.id)}
+        className="absolute top-1.5 left-1.5 p-1 rounded bg-black/75 text-white"
+        title="Selecionar foto para lote"
+      >
+        {isSelected ? (
+          <CheckSquare className="w-3.5 h-3.5 text-amber-400" />
+        ) : (
+          <Square className="w-3.5 h-3.5 opacity-80" />
+        )}
+      </button>
+      <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-mono font-bold text-amber-300">
+        {item.elementCode}
+      </span>
+      <button
+        type="button"
+        onClick={() => onPreview(item)}
+        className="absolute bottom-1.5 right-1.5 p-1 rounded bg-black/70 text-white"
+      >
+        <Maximize2 className="w-3 h-3" />
+      </button>
+    </div>
+
+    <div className="p-2 space-y-1">
+      <div className="font-bold text-[11px] truncate">{item.filename}</div>
+      {item.caption && (
+        <div className="text-[10px] opacity-80 line-clamp-2">{item.caption}</div>
+      )}
+      <div className="text-[9px] font-mono opacity-65">
+        {item.easting != null && item.northing != null
+          ? `E:${item.easting.toFixed(1)} N:${item.northing.toFixed(1)}`
+          : item.category}{' '}
+        • {new Date(item.timestamp).toLocaleDateString('pt-BR')}
+      </div>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => onSaveSingle(item)}
+        className="w-full mt-1 py-1 rounded-lg border border-slate-700 hover:border-amber-500 text-[10px] font-bold flex items-center justify-center gap-1 disabled:opacity-40"
+      >
+        <Download className="w-3 h-3" />
+        Salvar Foto
+      </button>
+    </div>
+  </div>
+));
+
+export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = memo(({
   bundle,
   sunlightMode,
 }) => {
@@ -63,14 +159,14 @@ export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = ({
     return filteredPhotos.filter((p) => selectedIds.has(p.id));
   }, [filteredPhotos, selectedIds]);
 
-  const toggleSelect = (id: string) => {
+  const toggleSelect = useCallback((id: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  };
+  }, []);
 
   const toggleSelectAll = () => {
     if (selectedIds.size === filteredPhotos.length) {
@@ -133,14 +229,7 @@ export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = ({
     }
   };
 
-  const resolvePreviewSrc = (item: UnifiedGalleryPhotoItem): string => {
-    if (item.localFileUri && Capacitor.isNativePlatform()) {
-      return Capacitor.convertFileSrc(item.localFileUri);
-    }
-    return item.dataUrl || item.thumbnailDataUrl || item.localFileUri || '';
-  };
-
-  const handleSaveSinglePhoto = async (item: UnifiedGalleryPhotoItem) => {
+  const handleSaveSinglePhoto = useCallback(async (item: UnifiedGalleryPhotoItem) => {
     setBusyMsg(`Preparando ${item.filename}...`);
     setStatusMsg('');
     try {
@@ -155,7 +244,7 @@ export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = ({
     } finally {
       setBusyMsg('');
     }
-  };
+  }, []);
 
   const cardBg = sunlightMode
     ? 'bg-white border-slate-300 text-slate-900'
@@ -268,82 +357,18 @@ export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
-          {filteredPhotos.map((item) => {
-            const isSelected = selectedIds.has(item.id);
-            return (
-              <div
-                key={item.id}
-                className={`rounded-xl border overflow-hidden flex flex-col justify-between ${
-                  isSelected
-                    ? 'border-amber-500 ring-1 ring-amber-500/50'
-                    : 'border-slate-700/80'
-                } ${cardBg}`}
-              >
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setFullscreen(item)}
-                    className="block w-full"
-                    title="Abrir em tela cheia"
-                  >
-                    <img
-                      src={resolvePreviewSrc(item)}
-                      alt={item.filename}
-                      className="w-full h-32 object-cover"
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => toggleSelect(item.id)}
-                    className="absolute top-1.5 left-1.5 p-1 rounded bg-black/75 text-white"
-                    title="Selecionar foto para lote"
-                  >
-                    {isSelected ? (
-                      <CheckSquare className="w-3.5 h-3.5 text-amber-400" />
-                    ) : (
-                      <Square className="w-3.5 h-3.5 opacity-80" />
-                    )}
-                  </button>
-                  <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-mono font-bold text-amber-300">
-                    {item.elementCode}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setFullscreen(item)}
-                    className="absolute bottom-1.5 right-1.5 p-1 rounded bg-black/70 text-white"
-                  >
-                    <Maximize2 className="w-3 h-3" />
-                  </button>
-                </div>
-
-                <div className="p-2 space-y-1">
-                  <div className="font-bold text-[11px] truncate">
-                    {item.filename}
-                  </div>
-                  {item.caption && (
-                    <div className="text-[10px] opacity-80 line-clamp-2">
-                      {item.caption}
-                    </div>
-                  )}
-                  <div className="text-[9px] font-mono opacity-65">
-                    {item.easting != null && item.northing != null
-                      ? `E:${item.easting.toFixed(1)} N:${item.northing.toFixed(1)}`
-                      : item.category}{' '}
-                    • {new Date(item.timestamp).toLocaleDateString('pt-BR')}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={Boolean(busyMsg)}
-                    onClick={() => void handleSaveSinglePhoto(item)}
-                    className="w-full mt-1 py-1 rounded-lg border border-slate-700 hover:border-amber-500 text-[10px] font-bold flex items-center justify-center gap-1 disabled:opacity-40"
-                  >
-                    <Download className="w-3 h-3" />
-                    Salvar Foto
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+          {filteredPhotos.map((item) => (
+            <PhotoExportCard
+              key={item.id}
+              item={item}
+              isSelected={selectedIds.has(item.id)}
+              busy={Boolean(busyMsg)}
+              cardBg={cardBg}
+              onToggleSelect={toggleSelect}
+              onPreview={setFullscreen}
+              onSaveSingle={(it) => void handleSaveSinglePhoto(it)}
+            />
+          ))}
         </div>
       )}
 
@@ -360,7 +385,8 @@ export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = ({
             <X className="w-5 h-5" />
           </button>
           <img
-            src={resolvePreviewSrc(fullscreen)}
+            src={resolveGalleryPreviewSrc(fullscreen)}
+            decoding="async"
             alt={fullscreen.filename}
             className="max-w-full max-h-[82vh] object-contain rounded-lg"
           />
@@ -372,4 +398,4 @@ export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = ({
       )}
     </div>
   );
-};
+});

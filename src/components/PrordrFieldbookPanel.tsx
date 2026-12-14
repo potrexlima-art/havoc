@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ClipboardList,
   FileDown,
@@ -42,7 +42,195 @@ interface PrordrFieldbookPanelProps {
   onSaveRows?: (rows: PrordrTacheometricRow[]) => Promise<void>;
 }
 
-export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = ({
+interface PrordrRowItemProps {
+  row: PrordrTacheometricRow;
+  inputCls: string;
+  onUpdateRow: (
+    id: string,
+    patch: Partial<PrordrTacheometricRow>,
+    recalculate?: boolean,
+    preserveDisplayStrings?: boolean,
+  ) => void;
+  onDeleteRow: (id: string) => void;
+}
+
+const PrordrRowItem = memo<PrordrRowItemProps>(({
+  row: r,
+  inputCls,
+  onUpdateRow,
+  onDeleteRow,
+}) => (
+  <tr
+    className={`border-t border-slate-800 ${
+      r.sightKind === 'RE'
+        ? 'bg-amber-500/10'
+        : r.sightKind === 'VANTE_ESTACAO'
+          ? 'bg-sky-500/10'
+          : ''
+    }`}
+  >
+    <td className="p-1.5">
+      <input
+        type="text"
+        value={r.stationCode}
+        onChange={(e) =>
+          onUpdateRow(r.id, { stationCode: e.target.value }, false)
+        }
+        className={`w-16 font-bold ${inputCls}`}
+      />
+    </td>
+    <td className="p-1.5">
+      <input
+        type="number"
+        step="0.01"
+        value={r.instrumentHeightM}
+        onChange={(e) =>
+          onUpdateRow(r.id, { instrumentHeightM: Number(e.target.value) })
+        }
+        className={`w-14 ${inputCls}`}
+      />
+    </td>
+    <td className="p-1.5">
+      <input
+        type="text"
+        value={r.targetCode}
+        onChange={(e) =>
+          onUpdateRow(r.id, { targetCode: e.target.value }, false)
+        }
+        className={`w-16 font-bold ${inputCls}`}
+      />
+    </td>
+    <td className="p-1.5">
+      <select
+        value={r.sightKind}
+        onChange={(e) =>
+          onUpdateRow(
+            r.id,
+            { sightKind: e.target.value as PrordrSightKind },
+            false,
+          )
+        }
+        className={inputCls}
+      >
+        <option value="RE">RÉ (00°)</option>
+        <option value="VANTE_ESTACAO">VANTE EST.</option>
+        <option value="VANTE_IRRADIACAO">VANTE IRR.</option>
+      </select>
+    </td>
+    <td className="p-1.5">
+      <input
+        type="text"
+        inputMode="numeric"
+        placeholder="00°00'"
+        value={r.hzDms}
+        onChange={(e) => {
+          const masked = maskAngleDmInput(e.target.value, r.hzDms);
+          const parsed = parseDmToDeg(masked);
+          if (parsed !== null) {
+            onUpdateRow(r.id, { hzDeg: parsed, hzDms: masked }, true, true);
+          } else {
+            onUpdateRow(r.id, { hzDms: masked }, false);
+          }
+        }}
+        onBlur={() => {
+          const parsed = parseDmToDeg(r.hzDms);
+          const finalDeg = parsed !== null ? parsed : r.hzDeg;
+          onUpdateRow(
+            r.id,
+            { hzDeg: finalDeg, hzDms: formatDegToDm(finalDeg) },
+            true,
+          );
+        }}
+        className={`w-20 ${inputCls}`}
+      />
+    </td>
+    <td className="p-1.5">
+      <input
+        type="text"
+        inputMode="numeric"
+        placeholder="90°00'"
+        value={r.zenithDms}
+        onChange={(e) => {
+          const masked = maskAngleDmInput(e.target.value, r.zenithDms);
+          const parsed = parseDmToDeg(masked);
+          if (parsed !== null) {
+            onUpdateRow(
+              r.id,
+              { zenithDeg: parsed, zenithDms: masked },
+              true,
+              true,
+            );
+          } else {
+            onUpdateRow(r.id, { zenithDms: masked }, false);
+          }
+        }}
+        onBlur={() => {
+          const parsed = parseDmToDeg(r.zenithDms);
+          const finalDeg = parsed !== null ? parsed : r.zenithDeg;
+          onUpdateRow(
+            r.id,
+            { zenithDeg: finalDeg, zenithDms: formatDegToDm(finalDeg) },
+            true,
+          );
+        }}
+        className={`w-20 ${inputCls}`}
+      />
+    </td>
+    <td className="p-1.5">
+      <input
+        type="number"
+        step="0.001"
+        value={r.fsM}
+        onChange={(e) => onUpdateRow(r.id, { fsM: Number(e.target.value) })}
+        className={`w-16 ${inputCls}`}
+      />
+    </td>
+    <td className="p-1.5">
+      <input
+        type="number"
+        step="0.001"
+        value={r.fmM}
+        onChange={(e) => onUpdateRow(r.id, { fmM: Number(e.target.value) })}
+        className={`w-16 ${inputCls}`}
+      />
+    </td>
+    <td className="p-1.5">
+      <input
+        type="number"
+        step="0.001"
+        value={r.fiM}
+        onChange={(e) => onUpdateRow(r.id, { fiM: Number(e.target.value) })}
+        className={`w-16 ${inputCls}`}
+      />
+    </td>
+    <td className="p-1.5 text-right font-mono font-bold text-sky-300">
+      {r.horizontalDistM.toFixed(2)}
+    </td>
+    <td className="p-1.5 text-right font-mono font-bold text-emerald-300">
+      {r.targetElevationM.toFixed(3)}
+    </td>
+    <td className="p-1.5">
+      <input
+        type="text"
+        value={r.notes}
+        onChange={(e) => onUpdateRow(r.id, { notes: e.target.value }, false)}
+        className={`w-44 ${inputCls}`}
+      />
+    </td>
+    <td className="p-1.5">
+      <button
+        type="button"
+        onClick={() => onDeleteRow(r.id)}
+        className="p-1 text-rose-400 hover:text-rose-300"
+        title="Remover linha"
+      >
+        <Trash2 className="w-3.5 h-3.5" />
+      </button>
+    </td>
+  </tr>
+));
+
+export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
   project,
   points,
   bundle,
@@ -62,6 +250,31 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = ({
   );
   const [statusMsg, setStatusMsg] = useState<string>('');
   const [busyExport, setBusyExport] = useState<boolean>(false);
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isFirstMountRef = useRef<boolean>(true);
+  const onSaveRowsRef = useRef(onSaveRows);
+  onSaveRowsRef.current = onSaveRows;
+
+  // Debounce de 600ms para salvar alterações da caderneta sem travar a digitação no Android
+  useEffect(() => {
+    if (isFirstMountRef.current) {
+      isFirstMountRef.current = false;
+      return;
+    }
+    if (!onSaveRowsRef.current) return;
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+    }
+    autoSaveTimerRef.current = setTimeout(() => {
+      const normalized = rows.map(normalizePrordrRowAnglesToDm);
+      void onSaveRowsRef.current?.(normalized);
+    }, 600);
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+      }
+    };
+  }, [rows]);
 
   const summary = useMemo(() => {
     const stations = new Set(rows.map((r) => r.stationCode)).size;
@@ -119,7 +332,7 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = ({
     setRows((prev) => [...prev, recomputePrordrRowFromManualEdit(raw)]);
   };
 
-  const updateRow = (
+  const updateRow = useCallback((
     id: string,
     patch: Partial<PrordrTacheometricRow>,
     recalculate = true,
@@ -134,10 +347,18 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = ({
           : merged;
       }),
     );
-  };
+  }, []);
+
+  const deleteRow = useCallback((id: string) => {
+    setRows((prev) => prev.filter((item) => item.id !== id));
+  }, []);
 
   const handleSave = async () => {
     if (!onSaveRows) return;
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
     const normalizedRows = rows.map(normalizePrordrRowAnglesToDm);
     setRows(normalizedRows);
     await onSaveRows(normalizedRows);
@@ -327,190 +548,13 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = ({
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr
+              <PrordrRowItem
                 key={r.id}
-                className={`border-t border-slate-800 ${
-                  r.sightKind === 'RE'
-                    ? 'bg-amber-500/10'
-                    : r.sightKind === 'VANTE_ESTACAO'
-                      ? 'bg-sky-500/10'
-                      : ''
-                }`}
-              >
-                <td className="p-1.5">
-                  <input
-                    type="text"
-                    value={r.stationCode}
-                    onChange={(e) =>
-                      updateRow(r.id, { stationCode: e.target.value }, false)
-                    }
-                    className={`w-16 font-bold ${inputCls}`}
-                  />
-                </td>
-                <td className="p-1.5">
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={r.instrumentHeightM}
-                    onChange={(e) =>
-                      updateRow(r.id, { instrumentHeightM: Number(e.target.value) })
-                    }
-                    className={`w-14 ${inputCls}`}
-                  />
-                </td>
-                <td className="p-1.5">
-                  <input
-                    type="text"
-                    value={r.targetCode}
-                    onChange={(e) =>
-                      updateRow(r.id, { targetCode: e.target.value }, false)
-                    }
-                    className={`w-16 font-bold ${inputCls}`}
-                  />
-                </td>
-                <td className="p-1.5">
-                  <select
-                    value={r.sightKind}
-                    onChange={(e) =>
-                      updateRow(
-                        r.id,
-                        { sightKind: e.target.value as PrordrSightKind },
-                        false,
-                      )
-                    }
-                    className={inputCls}
-                  >
-                    <option value="RE">RÉ (00°)</option>
-                    <option value="VANTE_ESTACAO">VANTE EST.</option>
-                    <option value="VANTE_IRRADIACAO">VANTE IRR.</option>
-                  </select>
-                </td>
-                <td className="p-1.5">
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    placeholder="00°00'"
-                    value={r.hzDms}
-                    onChange={(e) => {
-                      const masked = maskAngleDmInput(e.target.value, r.hzDms);
-                      const parsed = parseDmToDeg(masked);
-                      if (parsed !== null) {
-                        updateRow(
-                          r.id,
-                          { hzDeg: parsed, hzDms: masked },
-                          true,
-                          true,
-                        );
-                      } else {
-                        updateRow(r.id, { hzDms: masked }, false);
-                      }
-                    }}
-                    onBlur={() => {
-                      const parsed = parseDmToDeg(r.hzDms);
-                      const finalDeg = parsed !== null ? parsed : r.hzDeg;
-                      updateRow(
-                        r.id,
-                        { hzDeg: finalDeg, hzDms: formatDegToDm(finalDeg) },
-                        true,
-                      );
-                    }}
-                    className={`w-20 ${inputCls}`}
-                  />
-                </td>
-                <td className="p-1.5">
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    placeholder="90°00'"
-                    value={r.zenithDms}
-                    onChange={(e) => {
-                      const masked = maskAngleDmInput(
-                        e.target.value,
-                        r.zenithDms,
-                      );
-                      const parsed = parseDmToDeg(masked);
-                      if (parsed !== null) {
-                        updateRow(
-                          r.id,
-                          { zenithDeg: parsed, zenithDms: masked },
-                          true,
-                          true,
-                        );
-                      } else {
-                        updateRow(r.id, { zenithDms: masked }, false);
-                      }
-                    }}
-                    onBlur={() => {
-                      const parsed = parseDmToDeg(r.zenithDms);
-                      const finalDeg = parsed !== null ? parsed : r.zenithDeg;
-                      updateRow(
-                        r.id,
-                        {
-                          zenithDeg: finalDeg,
-                          zenithDms: formatDegToDm(finalDeg),
-                        },
-                        true,
-                      );
-                    }}
-                    className={`w-20 ${inputCls}`}
-                  />
-                </td>
-                <td className="p-1.5">
-                  <input
-                    type="number"
-                    step="0.001"
-                    value={r.fsM}
-                    onChange={(e) => updateRow(r.id, { fsM: Number(e.target.value) })}
-                    className={`w-16 ${inputCls}`}
-                  />
-                </td>
-                <td className="p-1.5">
-                  <input
-                    type="number"
-                    step="0.001"
-                    value={r.fmM}
-                    onChange={(e) => updateRow(r.id, { fmM: Number(e.target.value) })}
-                    className={`w-16 ${inputCls}`}
-                  />
-                </td>
-                <td className="p-1.5">
-                  <input
-                    type="number"
-                    step="0.001"
-                    value={r.fiM}
-                    onChange={(e) => updateRow(r.id, { fiM: Number(e.target.value) })}
-                    className={`w-16 ${inputCls}`}
-                  />
-                </td>
-                <td className="p-1.5 text-right font-mono font-bold text-sky-300">
-                  {r.horizontalDistM.toFixed(2)}
-                </td>
-                <td className="p-1.5 text-right font-mono font-bold text-emerald-300">
-                  {r.targetElevationM.toFixed(3)}
-                </td>
-                <td className="p-1.5">
-                  <input
-                    type="text"
-                    value={r.notes}
-                    onChange={(e) =>
-                      updateRow(r.id, { notes: e.target.value }, false)
-                    }
-                    className={`w-44 ${inputCls}`}
-                  />
-                </td>
-                <td className="p-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setRows((prev) => prev.filter((item) => item.id !== r.id))
-                    }
-                    className="p-1 text-rose-400 hover:text-rose-300"
-                    title="Remover linha"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </td>
-              </tr>
+                row={r}
+                inputCls={inputCls}
+                onUpdateRow={updateRow}
+                onDeleteRow={deleteRow}
+              />
             ))}
             {rows.length === 0 && (
               <tr>
@@ -524,4 +568,4 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = ({
       </div>
     </div>
   );
-};
+});

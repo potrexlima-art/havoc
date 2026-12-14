@@ -464,6 +464,8 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
             {visionImage && (
               <img
                 src={visionImage}
+                loading="lazy"
+                decoding="async"
                 alt="Poste para análise"
                 className="w-full max-h-64 object-contain rounded-xl bg-black border border-slate-700"
               />

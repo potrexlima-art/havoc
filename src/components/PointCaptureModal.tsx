@@ -3558,6 +3558,8 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                       surveyorProfile?.signatureDataUrl ||
                       project.surveyor?.signatureDataUrl
                     }
+                    loading="lazy"
+                    decoding="async"
                     alt="Assinatura"
                     className="h-6 bg-white rounded px-1"
                   />
@@ -3666,6 +3668,8 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                       >
                         <img
                           src={src}
+                          loading="lazy"
+                          decoding="async"
                           alt={`Rajada ${bIdx + 1}`}
                           className="w-full h-full object-cover"
                         />
@@ -3953,6 +3957,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 </button>
                 <img
                   src={resolvePhotoFullSrc(fullscreenPhoto)}
+                  decoding="async"
                   alt={fullscreenPhoto.caption || code}
                   className="max-w-full max-h-[82vh] object-contain rounded-lg"
                 />

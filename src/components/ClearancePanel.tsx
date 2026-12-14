@@ -881,6 +881,8 @@ export const ClearancePanel: React.FC<ClearancePanelProps> = ({
                   >
                     <img
                       src={ph.dataUrl || ph.thumbnailDataUrl}
+                      loading="lazy"
+                      decoding="async"
                       alt={ph.caption}
                       className="w-full h-24 object-cover"
                     />

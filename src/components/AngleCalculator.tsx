@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { memo, useMemo, useState } from 'react';
 import { Compass, RotateCw, ShieldAlert } from 'lucide-react';
 import type { LiveTelemetry, SurveyPoint } from '../types/models';
+import { getLiveTelemetry, useLiveTelemetry } from '../lib/telemetryStore';
 import {
   calculateFromBearings,
   calculateThreePointGeometry,
@@ -9,13 +10,22 @@ import {
 
 interface AngleCalculatorProps {
   points: SurveyPoint[];
-  telemetry: LiveTelemetry;
+  telemetry?: LiveTelemetry;
   sunlightMode: boolean;
 }
 
-export const AngleCalculator: React.FC<AngleCalculatorProps> = ({
+const LiveCompassHeading = memo(() => {
+  const telemetry = useLiveTelemetry();
+  return (
+    <span className="font-bold flex items-center gap-1.5 text-sky-400">
+      <Compass className="w-4 h-4" />
+      Bússola Ao Vivo: {telemetry.headingDeg.toFixed(1)}°
+    </span>
+  );
+});
+
+export const AngleCalculator: React.FC<AngleCalculatorProps> = memo(({
   points,
-  telemetry,
   sunlightMode,
 }) => {
   const [mode, setMode] = useState<'POINTS' | 'COMPASS'>('POINTS');
@@ -134,10 +144,7 @@ export const AngleCalculator: React.FC<AngleCalculatorProps> = ({
       ) : (
         <div className={`rounded-2xl border p-3 space-y-3 ${cardBg}`}>
           <div className="flex items-center justify-between text-xs">
-            <span className="font-bold flex items-center gap-1.5 text-sky-400">
-              <Compass className="w-4 h-4" />
-              Bússola Ao Vivo: {telemetry.headingDeg.toFixed(1)}°
-            </span>
+            <LiveCompassHeading />
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
             <div>
@@ -151,7 +158,7 @@ export const AngleCalculator: React.FC<AngleCalculatorProps> = ({
                 />
                 <button
                   type="button"
-                  onClick={() => setAzAB(Math.round(telemetry.headingDeg))}
+                  onClick={() => setAzAB(Math.round(getLiveTelemetry().headingDeg))}
                   className="px-2 rounded-lg bg-sky-500/20 text-sky-300 border border-sky-500/40"
                   title="Capturar da bússola"
                 >
@@ -170,7 +177,7 @@ export const AngleCalculator: React.FC<AngleCalculatorProps> = ({
                 />
                 <button
                   type="button"
-                  onClick={() => setAzBC(Math.round(telemetry.headingDeg))}
+                  onClick={() => setAzBC(Math.round(getLiveTelemetry().headingDeg))}
                   className="px-2 rounded-lg bg-sky-500/20 text-sky-300 border border-sky-500/40"
                   title="Capturar da bússola"
                 >
@@ -336,4 +343,4 @@ export const AngleCalculator: React.FC<AngleCalculatorProps> = ({
       )}
     </div>
   );
-};
+});

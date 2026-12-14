@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { memo, useDeferredValue, useMemo, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   Camera,
   Edit3,
@@ -25,7 +26,136 @@ interface PointsPanelProps {
   onFocusOnMap: (pt: SurveyPoint) => void;
 }
 
-export const PointsPanel: React.FC<PointsPanelProps> = ({
+function resolvePointThumbSrc(ph: FieldPhoto): string {
+  if (ph.localFileUri && Capacitor.isNativePlatform()) {
+    return Capacitor.convertFileSrc(ph.localFileUri);
+  }
+  return ph.thumbnailDataUrl || ph.dataUrl || ph.localFileUri || '';
+}
+
+const PointCardItem = memo<{
+  pt: SurveyPoint;
+  ptPhotos: FieldPhoto[];
+  cardBg: string;
+  onEditPoint: (pt: SurveyPoint) => void;
+  onDeletePoint: (pointId: string) => void;
+  onFocusOnMap: (pt: SurveyPoint) => void;
+}>(({ pt, ptPhotos, cardBg, onEditPoint, onDeletePoint, onFocusOnMap }) => {
+  const spec = CEMIG_COLORS[pt.status];
+  return (
+    <div
+      className={`havoc-list-item rounded-2xl border p-3 flex flex-col justify-between gap-2.5 ${cardBg}`}
+      style={{ borderLeftWidth: 5, borderLeftColor: spec.hex }}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="font-mono font-black text-sm">{pt.code}</span>
+            <span
+              className="px-2 py-0.5 rounded-full text-[10px] font-black text-white"
+              style={{ backgroundColor: spec.hex }}
+            >
+              {pt.status}
+            </span>
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                pt.fixQuality === 'MANUAL_SATELITE'
+                  ? 'bg-purple-500/15 text-purple-400 border-purple-500/40'
+                  : 'bg-slate-700/50 text-slate-300 border-slate-600'
+              }`}
+            >
+              {formatFixQualityLabel(pt.fixQuality)}
+            </span>
+            {pt.transformerKva && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 text-[10px] font-bold">
+                {pt.transformerKva} kVA
+              </span>
+            )}
+          </div>
+          <p className="text-xs font-semibold mt-1">
+            {pt.poleType} {pt.poleHeightM ?? '-'}/{pt.poleLoadDaN ?? '-'} daN •{' '}
+            MT: {pt.structureMt ?? '-'} • BT: {pt.structureBt ?? '-'}
+          </p>
+          {pt.luminaireType && (
+            <p className="text-[11px] text-amber-400 font-medium">
+              IP: {pt.luminaireType} ({pt.luminaireArm ?? 'Braço padrão'})
+            </p>
+          )}
+        </div>
+
+        {ptPhotos.length > 0 && (
+          <div className="flex items-center gap-1 shrink-0">
+            {ptPhotos.slice(0, 2).map((ph, idx) => (
+              <img
+                key={ph.id}
+                src={resolvePointThumbSrc(ph)}
+                loading="lazy"
+                decoding="async"
+                alt={`${pt.code} foto ${idx + 1}`}
+                className="w-12 h-12 rounded-lg object-cover border border-slate-700"
+              />
+            ))}
+            {ptPhotos.length > 2 && (
+              <span className="w-8 h-12 rounded-lg bg-slate-800 border border-slate-700 text-[10px] font-black text-amber-400 flex items-center justify-center">
+                +{ptPhotos.length - 2}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="text-[11px] font-mono opacity-80 bg-slate-950/40 rounded-lg px-2 py-1.5">
+        E: {pt.easting.toFixed(2)}m | N: {pt.northing.toFixed(2)}m | Z:{' '}
+        {pt.elevation.toFixed(2)}m (±{pt.accuracyM.toFixed(2)}m)
+      </div>
+
+      {pt.notes && <p className="text-xs opacity-80 line-clamp-2">{pt.notes}</p>}
+
+      <div className="flex items-center justify-between pt-1 border-t border-slate-700/40">
+        <span
+          className={`text-[11px] flex items-center gap-1 px-2 py-0.5 rounded-full font-bold ${
+            ptPhotos.length > 0
+              ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
+              : 'opacity-65'
+          }`}
+        >
+          <Camera className="w-3.5 h-3.5" />
+          📷 {ptPhotos.length} foto{ptPhotos.length === 1 ? '' : 's'}
+        </span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onFocusOnMap(pt)}
+            className="px-2.5 py-1 rounded-lg border border-slate-700 text-xs flex items-center gap-1 hover:border-sky-500"
+          >
+            <MapPin className="w-3.5 h-3.5 text-sky-400" />
+            Mapa
+          </button>
+          <button
+            type="button"
+            onClick={() => onEditPoint(pt)}
+            className="px-2.5 py-1 rounded-lg border border-slate-700 text-xs flex items-center gap-1 hover:border-amber-500"
+          >
+            <Edit3 className="w-3.5 h-3.5 text-amber-400" />
+            Editar / Foto
+          </button>
+          <button
+            type="button"
+            onClick={() => onDeletePoint(pt.id)}
+            className="p-1.5 rounded-lg border border-red-500/30 text-red-400 hover:bg-red-500/15"
+            title="Excluir ponto"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const EMPTY_POINT_PHOTOS: FieldPhoto[] = [];
+
+export const PointsPanel: React.FC<PointsPanelProps> = memo(({
   points,
   photos,
   sunlightMode,
@@ -35,6 +165,7 @@ export const PointsPanel: React.FC<PointsPanelProps> = ({
   onFocusOnMap,
 }) => {
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [statusFilter, setStatusFilter] = useState<PoleStatus | 'ALL'>('ALL');
 
   const photosByPoint = useMemo(() => {
@@ -48,7 +179,7 @@ export const PointsPanel: React.FC<PointsPanelProps> = ({
   }, [photos]);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return [...points]
       .sort((a, b) => a.sequenceNumber - b.sequenceNumber)
       .filter((pt) => {
@@ -61,7 +192,7 @@ export const PointsPanel: React.FC<PointsPanelProps> = ({
           (pt.luminaireType ?? '').toLowerCase().includes(q)
         );
       });
-  }, [points, search, statusFilter]);
+  }, [points, deferredSearch, statusFilter]);
 
   const cardBg = sunlightMode
     ? 'bg-white border-slate-300 text-slate-900'
@@ -126,118 +257,17 @@ export const PointsPanel: React.FC<PointsPanelProps> = ({
 
       {/* List */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-        {filtered.map((pt) => {
-          const spec = CEMIG_COLORS[pt.status];
-          const ptPhotos = photosByPoint.get(pt.id) ?? [];
-          return (
-            <div
-              key={pt.id}
-              className={`rounded-2xl border p-3 flex flex-col justify-between gap-2.5 ${cardBg}`}
-              style={{ borderLeftWidth: 5, borderLeftColor: spec.hex }}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-black text-sm">{pt.code}</span>
-                    <span
-                      className="px-2 py-0.5 rounded-full text-[10px] font-black text-white"
-                      style={{ backgroundColor: spec.hex }}
-                    >
-                      {pt.status}
-                    </span>
-                    <span
-                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold border ${
-                        pt.fixQuality === 'MANUAL_SATELITE'
-                          ? 'bg-purple-500/15 text-purple-400 border-purple-500/40'
-                          : 'bg-slate-700/50 text-slate-300 border-slate-600'
-                      }`}
-                    >
-                      {formatFixQualityLabel(pt.fixQuality)}
-                    </span>
-                    {pt.transformerKva && (
-                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 text-[10px] font-bold">
-                        {pt.transformerKva} kVA
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs font-semibold mt-1">
-                    {pt.poleType} {pt.poleHeightM ?? '-'}/{pt.poleLoadDaN ?? '-'} daN •{' '}
-                    MT: {pt.structureMt ?? '-'} • BT: {pt.structureBt ?? '-'}
-                  </p>
-                  {pt.luminaireType && (
-                    <p className="text-[11px] text-amber-400 font-medium">
-                      IP: {pt.luminaireType} ({pt.luminaireArm ?? 'Braço padrão'})
-                    </p>
-                  )}
-                </div>
-
-                {ptPhotos.length > 0 && (
-                  <div className="flex items-center gap-1 shrink-0">
-                    {ptPhotos.slice(0, 2).map((ph, idx) => (
-                      <img
-                        key={ph.id}
-                        src={ph.dataUrl || ph.thumbnailDataUrl}
-                        alt={`${pt.code} foto ${idx + 1}`}
-                        className="w-12 h-12 rounded-lg object-cover border border-slate-700"
-                      />
-                    ))}
-                    {ptPhotos.length > 2 && (
-                      <span className="w-8 h-12 rounded-lg bg-slate-800 border border-slate-700 text-[10px] font-black text-amber-400 flex items-center justify-center">
-                        +{ptPhotos.length - 2}
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div className="text-[11px] font-mono opacity-80 bg-slate-950/40 rounded-lg px-2 py-1.5">
-                E: {pt.easting.toFixed(2)}m | N: {pt.northing.toFixed(2)}m | Z:{' '}
-                {pt.elevation.toFixed(2)}m (±{pt.accuracyM.toFixed(2)}m)
-              </div>
-
-              {pt.notes && <p className="text-xs opacity-80 line-clamp-2">{pt.notes}</p>}
-
-              <div className="flex items-center justify-between pt-1 border-t border-slate-700/40">
-                <span
-                  className={`text-[11px] flex items-center gap-1 px-2 py-0.5 rounded-full font-bold ${
-                    ptPhotos.length > 0
-                      ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
-                      : 'opacity-65'
-                  }`}
-                >
-                  <Camera className="w-3.5 h-3.5" />
-                  📷 {ptPhotos.length} foto{ptPhotos.length === 1 ? '' : 's'}
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => onFocusOnMap(pt)}
-                    className="px-2.5 py-1 rounded-lg border border-slate-700 text-xs flex items-center gap-1 hover:border-sky-500"
-                  >
-                    <MapPin className="w-3.5 h-3.5 text-sky-400" />
-                    Mapa
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onEditPoint(pt)}
-                    className="px-2.5 py-1 rounded-lg border border-slate-700 text-xs flex items-center gap-1 hover:border-amber-500"
-                  >
-                    <Edit3 className="w-3.5 h-3.5 text-amber-400" />
-                    Editar / Foto
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeletePoint(pt.id)}
-                    className="p-1.5 rounded-lg border border-red-500/30 text-red-400 hover:bg-red-500/15"
-                    title="Excluir ponto"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            </div>
-          );
-        })}
+        {filtered.map((pt) => (
+          <PointCardItem
+            key={pt.id}
+            pt={pt}
+            ptPhotos={photosByPoint.get(pt.id) ?? EMPTY_POINT_PHOTOS}
+            cardBg={cardBg}
+            onEditPoint={onEditPoint}
+            onDeletePoint={onDeletePoint}
+            onFocusOnMap={onFocusOnMap}
+          />
+        ))}
       </div>
 
       {filtered.length === 0 && (
@@ -247,4 +277,4 @@ export const PointsPanel: React.FC<PointsPanelProps> = ({
       )}
     </div>
   );
-};
+});

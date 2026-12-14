@@ -4,6 +4,11 @@ import L from 'leaflet';
 import { beginAppInteraction, endAppInteraction } from '../lib/interactionGuard';
 import { computeCrosshairRulerTelemetry } from '../lib/croquiCadTools';
 import {
+  getLiveTelemetry,
+  subscribeTelemetry,
+  useLiveTelemetry,
+} from '../lib/telemetryStore';
+import {
   computeKmlBounds,
   parseKmlOrKmzFile,
 } from '../lib/kmlImporter';
@@ -145,6 +150,21 @@ interface MapWorkspaceProps {
   repeatLastSpanContinuous?: boolean;
   onToggleRepeatLastSpanContinuous?: (enabled: boolean) => void;
 }
+
+const MapCompassBadge = memo(() => {
+  const telemetry = useLiveTelemetry();
+  return (
+    <div className="min-h-[36px] bg-slate-950/95 border border-slate-700 text-slate-100 rounded-xl px-2 py-1 flex items-center gap-1 flex-shrink-0">
+      <Navigation
+        className="w-3.5 h-3.5 text-red-500 transition-transform duration-200"
+        style={{ transform: `rotate(${telemetry.headingDeg}deg)` }}
+      />
+      <span className="text-[10px] font-mono font-black text-amber-400">
+        {telemetry.headingDeg.toFixed(0)}°
+      </span>
+    </div>
+  );
+});
 
 export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
   projectId = '',
@@ -401,8 +421,9 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
     const container = mapContainerRef.current;
     if (!container || mapRef.current) return;
 
+    const initT = getLiveTelemetry();
     const map = L.map(container, {
-      center: [telemetry.lat, telemetry.lng],
+      center: [initT.lat, initT.lng],
       zoom: 18,
       zoomControl: false,
       maxZoom: 23,
@@ -479,7 +500,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
       northing: utm.northing,
       utmZone: utm.zone,
       utmHemisphere: utm.hemisphere,
-      elevation: demZ !== null ? Number(demZ.toFixed(2)) : telemetry.elevation,
+      elevation: demZ !== null ? Number(demZ.toFixed(2)) : getLiveTelemetry().elevation,
       elevationSource: demZ !== null ? 'MDE' : 'MANUAL',
       fixQuality: 'MANUAL_SATELITE',
       accuracyM: 0.3,
@@ -729,7 +750,6 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
     manualTarget,
     directTapCapture,
     utmZone,
-    telemetry.elevation,
   ]);
 
   // Base Layer switching (OSM / Satellite / Streets / Offline MBTiles)
@@ -1202,7 +1222,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
     onUpdateAnnotation,
   ]);
 
-  // Live GPS cursor (oculto automaticamente quando em Modo Escritório)
+  // Live GPS cursor (via assinatura externa: zero re-render do MapWorkspace a cada fix GPS)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
@@ -1213,18 +1233,24 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
       }
       return;
     }
-    if (!gpsMarkerRef.current) {
-      gpsMarkerRef.current = L.circleMarker([telemetry.lat, telemetry.lng], {
-        radius: 8,
-        color: '#ffffff',
-        fillColor: '#0ea5e9',
-        fillOpacity: 1,
-        weight: 3,
-      }).addTo(map);
-    } else {
-      gpsMarkerRef.current.setLatLng([telemetry.lat, telemetry.lng]);
-    }
-  }, [gpsEnabled, telemetry.lat, telemetry.lng, mapReady]);
+
+    const syncGpsMarker = (t: LiveTelemetry) => {
+      if (!gpsMarkerRef.current) {
+        gpsMarkerRef.current = L.circleMarker([t.lat, t.lng], {
+          radius: 8,
+          color: '#ffffff',
+          fillColor: '#0ea5e9',
+          fillOpacity: 1,
+          weight: 3,
+        }).addTo(map);
+      } else {
+        gpsMarkerRef.current.setLatLng([t.lat, t.lng]);
+      }
+    };
+
+    syncGpsMarker(getLiveTelemetry());
+    return subscribeTelemetry(syncGpsMarker);
+  }, [gpsEnabled, mapReady]);
 
   // Modo Escritório: alterna para Mira livre e habilita arraste sem pulos de GPS
   useEffect(() => {
@@ -1245,7 +1271,8 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
 
   const centerOnGps = () => {
     if (!gpsEnabled) return;
-    mapRef.current?.setView([telemetry.lat, telemetry.lng], 19, {
+    const t = getLiveTelemetry();
+    mapRef.current?.setView([t.lat, t.lng], 19, {
       animate: true,
     });
   };
@@ -1462,15 +1489,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
 
         <div className="pointer-events-auto flex flex-col items-end gap-1.5 flex-shrink-0">
           <div className="flex items-center gap-1">
-            <div className="min-h-[36px] bg-slate-950/95 border border-slate-700 text-slate-100 rounded-xl px-2 py-1 flex items-center gap-1 flex-shrink-0">
-              <Navigation
-                className="w-3.5 h-3.5 text-red-500 transition-transform duration-200"
-                style={{ transform: `rotate(${telemetry.headingDeg}deg)` }}
-              />
-              <span className="text-[10px] font-mono font-black text-amber-400">
-                {telemetry.headingDeg.toFixed(0)}°
-              </span>
-            </div>
+            <MapCompassBadge />
 
             <button
               type="button"
@@ -1812,7 +1831,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
                 Z:
                 {crosshairInfo.elev !== null
                   ? `${crosshairInfo.elev.toFixed(1)}m`
-                  : `${telemetry.elevation.toFixed(1)}m`}
+                  : `${getLiveTelemetry().elevation.toFixed(1)}m`}
               </b>
               <span className="px-1 py-0.2 rounded bg-slate-800 text-[9px] font-black text-sky-300">
                 Z{crosshairInfo.zoom}
@@ -1984,18 +2003,19 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
         <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5">
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
+              const t = getLiveTelemetry();
               onCapturePointAt(
-                crosshairInfo.lat || telemetry.lat,
-                crosshairInfo.lng || telemetry.lng,
-                crosshairInfo.elev ?? telemetry.elevation,
+                crosshairInfo.lat || t.lat,
+                crosshairInfo.lng || t.lng,
+                crosshairInfo.elev ?? t.elevation,
                 {
                   fixQuality: 'MANUAL_SATELITE',
                   accuracyM: 0.05,
                   elevationSource: 'MANUAL',
                 },
-              )
-            }
+              );
+            }}
             className="px-3 py-2.5 rounded-2xl bg-slate-900/95 text-sky-300 border border-sky-500/60 font-black text-xs flex items-center gap-1.5"
             title="Coletar poste informando Coordenada Manual (UTM 23S / LatLon / Z)"
           >
@@ -2050,9 +2070,10 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
           ) : (
             <button
               type="button"
-              onClick={() =>
-                onCapturePointAt(telemetry.lat, telemetry.lng, telemetry.elevation)
-              }
+              onClick={() => {
+                const t = getLiveTelemetry();
+                onCapturePointAt(t.lat, t.lng, t.elevation);
+              }}
               className="px-3.5 py-2.5 rounded-2xl bg-amber-500 text-slate-950 font-black text-xs border border-amber-300 flex items-center gap-1.5 transition"
             >
               <MapPinPlus className="w-4 h-4" />

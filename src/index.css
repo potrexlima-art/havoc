@@ -56,7 +56,19 @@
 .havoc-gpu-layer,
 .havoc-croqui-canvas {
   transform: translate3d(0, 0, 0);
-  will-change: transform;
+}
+
+.havoc-list-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 160px;
+}
+
+button,
+input,
+select,
+textarea {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
 }
 
 .havoc-modal-backdrop {

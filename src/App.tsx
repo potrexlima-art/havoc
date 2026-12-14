@@ -1,5 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import {
+  getLiveTelemetry,
+  setLiveTelemetry,
+  subscribeTelemetry,
+} from './lib/telemetryStore';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
@@ -289,30 +294,8 @@ export function App() {
   const [pendingClearanceSeed, setPendingClearanceSeed] =
     useState<ClearanceDraftSeed | null>(null);
 
-  // Live Telemetry & RTK/BLE
-  const [telemetry, setTelemetry] = useState<LiveTelemetry>(() => {
-    const lat = -19.9227;
-    const lng = -43.9451;
-    const utm = latLngToUtm(lat, lng, 23);
-    return {
-      lat,
-      lng,
-      easting: utm.easting,
-      northing: utm.northing,
-      utmZone: utm.zone,
-      utmHemisphere: utm.hemisphere,
-      elevation: 873.5,
-      elevationSource: 'MDE',
-      accuracyM: 99,
-      fixQuality: 'NONE',
-      satellites: 0,
-      hdop: 99,
-      headingDeg: 0,
-      speedKmh: 0,
-      sourceLabel: 'Buscando GPS...',
-      updatedAt: new Date().toISOString(),
-    };
-  });
+  // Live Telemetry & RTK/BLE isolada em store externa (evita re-render global a cada tick de GPS/Bússola)
+  const initialTelemetryRef = useRef<LiveTelemetry>(getLiveTelemetry());
 
   const [rtkSimulatorOn, setRtkSimulatorOn] = useState(false);
   const [bleConn, setBleConn] = useState<BleNmeaConnection | null>(null);
@@ -358,7 +341,10 @@ export function App() {
   syncRevisionRef.current = syncRevision;
   clientConnectionRef.current = clientConnection;
 
-  const activeProject = projects.find((p) => p.id === settings.activeProjectId);
+  const activeProject = useMemo(
+    () => projects.find((p) => p.id === settings.activeProjectId),
+    [projects, settings.activeProjectId],
+  );
   activeProjectIdRef.current = activeProject?.id ?? settings.activeProjectId ?? '';
   const gpsEnabled = settings.gpsEnabled !== false;
   const gpsEnabledRef = useRef<boolean>(gpsEnabled);
@@ -553,7 +539,7 @@ export function App() {
             : null;
       if (heading !== null && Number.isFinite(heading)) {
         lastHeadingTs = now;
-        setTelemetry((prev) => ({
+        setLiveTelemetry((prev) => ({
           ...prev,
           headingDeg: Number(heading.toFixed(1)),
         }));
@@ -591,7 +577,7 @@ export function App() {
     const demZ = sampleElevation(activeDem, lat, lng);
     const elev = demZ ?? (altitude !== null ? altitude : 850);
 
-    setTelemetry((prev) => ({
+    setLiveTelemetry((prev) => ({
       ...prev,
       lat,
       lng,
@@ -676,7 +662,7 @@ export function App() {
     const parsed = parseNmeaSentence(sentence);
     if (!parsed || !parsed.validChecksum) return;
 
-    setTelemetry((prev) => {
+    setLiveTelemetry((prev) => {
       const lat = parsed.lat ?? prev.lat;
       const lng = parsed.lng ?? prev.lng;
       const utm = latLngToUtm(lat, lng);
@@ -731,29 +717,31 @@ export function App() {
     return () => clearInterval(id);
   }, [gpsEnabled, rtkSimulatorOn, bleConn, activeProject, handleNmeaSentence]);
 
-  // Append active track point when recording
+  // Append active track point when recording (via external subscription, zero App re-render)
   useEffect(() => {
     if (!isRecordingTrack) return;
-    setActiveTrackPoints((prev) => {
-      const last = prev[prev.length - 1];
-      if (
-        last &&
-        haversineDistanceM(last, { lat: telemetry.lat, lng: telemetry.lng }) < 1.5
-      ) {
-        return prev;
-      }
-      return [
-        ...prev,
-        {
-          lat: telemetry.lat,
-          lng: telemetry.lng,
-          elevation: telemetry.elevation,
-          accuracyM: telemetry.accuracyM,
-          timestamp: new Date().toISOString(),
-        },
-      ];
+    return subscribeTelemetry((t) => {
+      setActiveTrackPoints((prev) => {
+        const last = prev[prev.length - 1];
+        if (
+          last &&
+          haversineDistanceM(last, { lat: t.lat, lng: t.lng }) < 1.5
+        ) {
+          return prev;
+        }
+        return [
+          ...prev,
+          {
+            lat: t.lat,
+            lng: t.lng,
+            elevation: t.elevation,
+            accuracyM: t.accuracyM,
+            timestamp: new Date().toISOString(),
+          },
+        ];
+      });
     });
-  }, [isRecordingTrack, telemetry.lat, telemetry.lng, telemetry.elevation, telemetry.accuracyM]);
+  }, [isRecordingTrack]);
 
   const updateSettings = useCallback(async (patch: Partial<AppSettings>) => {
     let nextSettings: AppSettings | null = null;
@@ -1645,14 +1633,15 @@ export function App() {
       await saveFullServiceSnapshotToDisk(activeProjectIdRef.current);
     }
     resetActiveServiceState();
-    const utm = latLngToUtm(telemetry.lat, telemetry.lng);
+    const t = getLiveTelemetry();
+    const utm = latLngToUtm(t.lat, t.lng);
     const proj = await createNewProject({
       name,
       municipality,
       concessionaire: 'CEMIG-D',
       utmZone: utm.zone,
-      centerLat: telemetry.lat,
-      centerLng: telemetry.lng,
+      centerLat: t.lat,
+      centerLng: t.lng,
     });
     activeProjectIdRef.current = proj.id;
     setProjects((prev) => [...prev, proj]);
@@ -1685,7 +1674,8 @@ export function App() {
       await saveFullServiceSnapshotToDisk(activeProjectIdRef.current);
     }
     resetActiveServiceState();
-    const utm = latLngToUtm(telemetry.lat, telemetry.lng, input.utmZone);
+    const t = getLiveTelemetry();
+    const utm = latLngToUtm(t.lat, t.lng, input.utmZone);
     const defaultSurv = settings.defaultSurveyorProfile;
     const surveyor: SurveyorProfile = {
       fullName: input.responsibleName || defaultSurv?.fullName || '',
@@ -1704,8 +1694,8 @@ export function App() {
       municipality: input.municipality,
       concessionaire: input.concessionaire || 'CEMIG-D',
       utmZone: input.utmZone || utm.zone,
-      centerLat: telemetry.lat,
-      centerLng: telemetry.lng,
+      centerLat: t.lat,
+      centerLng: t.lng,
       responsibleName: surveyor.fullName,
       surveyor,
     });
@@ -2031,13 +2021,14 @@ export function App() {
     }
     setQuickVoiceOpen(false);
     setEditingPoint(null);
+    const t = getLiveTelemetry();
     setCaptureLatLng({
-      lat: telemetry.lat,
-      lng: telemetry.lng,
-      elevation: telemetry.elevation,
-      fixQuality: telemetry.fixQuality,
-      accuracyM: telemetry.accuracyM,
-      elevationSource: telemetry.elevationSource,
+      lat: t.lat,
+      lng: t.lng,
+      elevation: t.elevation,
+      fixQuality: t.fixQuality,
+      accuracyM: t.accuracyM,
+      elevationSource: t.elevationSource,
     });
     setVoiceDraft(parsed);
     setCaptureModalOpen(true);
@@ -2272,14 +2263,15 @@ export function App() {
     try {
       const buf = await file.arrayBuffer();
       const lower = file.name.toLowerCase();
+      const t = getLiveTelemetry();
       const grid = lower.endsWith('.hgt')
         ? parseHgtBuffer(buf, file.name, {
-            minLat: Math.floor(telemetry.lat),
-            minLng: Math.floor(telemetry.lng),
+            minLat: Math.floor(t.lat),
+            minLng: Math.floor(t.lng),
           })
         : await parseGeoTiffBuffer(buf, file.name, {
-            lat: telemetry.lat,
-            lng: telemetry.lng,
+            lat: t.lat,
+            lng: t.lng,
           });
       hasCustomDemRef.current = true;
       setDem(grid);
@@ -2583,15 +2575,16 @@ export function App() {
     const existing = points.find((p) => p.sequenceNumber === seq);
     const now = new Date().toISOString();
 
+    const t = getLiveTelemetry();
     // Slightly offset each voice-created new point if GPS didn't move yet
     const lat = existing
       ? existing.lat
-      : Number((telemetry.lat + (seq - 1) * 0.00018).toFixed(7));
+      : Number((t.lat + (seq - 1) * 0.00018).toFixed(7));
     const lng = existing
       ? existing.lng
-      : Number((telemetry.lng + (seq - 1) * 0.00014).toFixed(7));
+      : Number((t.lng + (seq - 1) * 0.00014).toFixed(7));
     const utm = latLngToUtm(lat, lng, activeProject.utmZone);
-    const elev = sampleElevation(dem, lat, lng) ?? telemetry.elevation;
+    const elev = sampleElevation(dem, lat, lng) ?? t.elevation;
 
     const pt: SurveyPoint = {
       id: existing?.id ?? `pt-voice-${Date.now()}`,
@@ -2605,10 +2598,10 @@ export function App() {
       utmZone: utm.zone,
       utmHemisphere: utm.hemisphere,
       elevation: elev,
-      elevationSource: telemetry.elevationSource,
-      accuracyM: telemetry.accuracyM,
-      fixQuality: telemetry.fixQuality,
-      azimuthDeg: telemetry.headingDeg,
+      elevationSource: t.elevationSource,
+      accuracyM: t.accuracyM,
+      fixQuality: t.fixQuality,
+      azimuthDeg: t.headingDeg,
       status: cmd.status ?? existing?.status ?? 'IMPLANTAR',
       poleType: cmd.poleType ?? existing?.poleType ?? 'CIRCULAR',
       poleHeightM: cmd.poleHeightM ?? existing?.poleHeightM ?? 11,
@@ -2672,12 +2665,13 @@ export function App() {
   const handleToggleTrackRecording = async () => {
     if (!activeProject) return;
     if (!isRecordingTrack) {
+      const t = getLiveTelemetry();
       setActiveTrackPoints([
         {
-          lat: telemetry.lat,
-          lng: telemetry.lng,
-          elevation: telemetry.elevation,
-          accuracyM: telemetry.accuracyM,
+          lat: t.lat,
+          lng: t.lng,
+          elevation: t.elevation,
+          accuracyM: t.accuracyM,
           timestamp: new Date().toISOString(),
         },
       ]);
@@ -2822,6 +2816,28 @@ export function App() {
     );
   }
 
+  const handleOpenAddPointHere = useCallback(() => {
+    const t = getLiveTelemetry();
+    setEditingPoint(null);
+    setCaptureLatLng({
+      lat: t.lat,
+      lng: t.lng,
+      elevation: t.elevation,
+    });
+    setCaptureModalOpen(true);
+  }, []);
+
+  const handleOpenEditPoint = useCallback((pt: SurveyPoint) => {
+    setEditingPoint(pt);
+    setCaptureLatLng(null);
+    setCaptureModalOpen(true);
+  }, []);
+
+  const handleFocusPointOnMap = useCallback((pt: SurveyPoint) => {
+    setFocusLatLng({ lat: pt.lat, lng: pt.lng });
+    setActiveTab('MAP');
+  }, []);
+
   const nextSeq =
     points.reduce((max, p) => Math.max(max, p.sequenceNumber), 0) + 1;
 
@@ -2835,7 +2851,7 @@ export function App() {
         <TopTelemetryBar
           projects={projects}
           activeProject={activeProject}
-          telemetry={telemetry}
+          telemetry={initialTelemetryRef.current}
           isOnline={isOnline}
           sunlightMode={settings.sunlightMode}
           gpsEnabled={gpsEnabled}
@@ -2854,7 +2870,7 @@ export function App() {
             if (!next) {
               if (rtkSimulatorOn) setRtkSimulatorOn(false);
               hasAutoCenteredGpsRef.current = true;
-              setTelemetry((prev) => ({
+              setLiveTelemetry((prev) => ({
                 ...prev,
                 sourceLabel: 'Modo Escritório (GPS Inativo)',
               }));
@@ -2862,7 +2878,7 @@ export function App() {
                 'Modo Escritório ativado: GPS pausado, mapa destravado para edição livre.',
               );
             } else {
-              setTelemetry((prev) => ({
+              setLiveTelemetry((prev) => ({
                 ...prev,
                 sourceLabel: 'GPS Celular',
               }));
@@ -2877,7 +2893,7 @@ export function App() {
       </div>
 
       {toast && (
-        <div className="fixed top-24 left-1/2 -translate-x-1/2 z-[1000] px-4 py-2 rounded-full bg-amber-500 text-slate-950 font-black text-xs shadow-2xl">
+        <div className="fixed top-24 left-1/2 -translate-x-1/2 z-[1000] px-4 py-2 rounded-full bg-amber-500 text-slate-950 font-black text-xs shadow-lg">
           {toast}
         </div>
       )}
@@ -2898,7 +2914,7 @@ export function App() {
               tracks={tracks}
               activeTrackPoints={activeTrackPoints}
               isRecordingTrack={isRecordingTrack}
-              telemetry={telemetry}
+              telemetry={initialTelemetryRef.current}
               utmZone={activeProject.utmZone}
               dem={dem}
               mbtiles={mbtiles}
@@ -2984,25 +3000,10 @@ export function App() {
             points={points}
             photos={photos}
             sunlightMode={settings.sunlightMode}
-            onAddPointHere={() => {
-              setEditingPoint(null);
-              setCaptureLatLng({
-                lat: telemetry.lat,
-                lng: telemetry.lng,
-                elevation: telemetry.elevation,
-              });
-              setCaptureModalOpen(true);
-            }}
-            onEditPoint={(pt) => {
-              setEditingPoint(pt);
-              setCaptureLatLng(null);
-              setCaptureModalOpen(true);
-            }}
+            onAddPointHere={handleOpenAddPointHere}
+            onEditPoint={handleOpenEditPoint}
             onDeletePoint={handleDeletePoint}
-            onFocusOnMap={(pt) => {
-              setFocusLatLng({ lat: pt.lat, lng: pt.lng });
-              setActiveTab('MAP');
-            }}
+            onFocusOnMap={handleFocusPointOnMap}
           />
         )}
 
@@ -3021,7 +3022,7 @@ export function App() {
             prunings={prunings}
             clearances={clearances}
             dem={dem}
-            telemetry={telemetry}
+            telemetry={initialTelemetryRef.current}
             sunlightMode={settings.sunlightMode}
             tabletRamSaverMode={settings.tabletRamSaverMode ?? false}
             satelliteProvider={settings.satelliteProvider ?? 'GOOGLE_HYBRID'}
@@ -3265,7 +3266,7 @@ export function App() {
             project={activeProject}
             points={points}
             messages={chatMessages}
-            telemetry={telemetry}
+            telemetry={initialTelemetryRef.current}
             settings={settings}
             sunlightMode={settings.sunlightMode}
             onUpdateSettings={updateSettings}
@@ -3304,7 +3305,7 @@ export function App() {
         {activeTab === 'ANGLES' && (
           <AngleCalculator
             points={points}
-            telemetry={telemetry}
+            telemetry={initialTelemetryRef.current}
             sunlightMode={settings.sunlightMode}
           />
         )}
@@ -3330,7 +3331,7 @@ export function App() {
             prunings={prunings}
             serviceDrops={serviceDrops}
             clearances={clearances}
-            telemetry={telemetry}
+            telemetry={initialTelemetryRef.current}
             pendingPruningCoord={pendingPruningCoord}
             onClearPendingPruningCoord={() => setPendingPruningCoord(null)}
             pendingClearanceSeed={pendingClearanceSeed}
@@ -3712,7 +3713,7 @@ export function App() {
         <PointCaptureModal
           isOpen={captureModalOpen}
           project={activeProject}
-          telemetry={telemetry}
+          telemetry={getLiveTelemetry()}
           existingPoint={editingPoint}
           initialLatLng={captureLatLng}
           nextSequenceNumber={nextSeq}

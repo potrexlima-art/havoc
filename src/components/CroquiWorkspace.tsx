@@ -161,6 +161,7 @@ import {
   resolvePointGuyingAnchors,
   resolveRemovalAnnotation,
 } from '../lib/remoCemigFormatting';
+import { getLiveTelemetry } from '../lib/telemetryStore';
 import { generateDxfString } from '../lib/exporters/dxfExporter';
 import { PhotoGalleryEditor } from './PhotoGalleryEditor';
 import { getFencePhotos, readFileAsDataUrl } from '../lib/photoAttachments';
@@ -876,8 +877,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     const hasPrunings = showPrunings && prunings.length > 0;
     const hasClearances = clearanceFootprints.length > 0;
     if (points.length === 0 && !hasPrunings && !hasClearances) {
-      const refLat = telemetry?.lat ?? project.centerLat;
-      const refLng = telemetry?.lng ?? project.centerLng;
+      const liveT = getLiveTelemetry();
+      const refLat = project.centerLat ?? telemetry?.lat ?? liveT.lat;
+      const refLng = project.centerLng ?? telemetry?.lng ?? liveT.lng;
       const centerUtm = latLngToUtm(refLat, refLng, project.utmZone);
       return {
         minE: centerUtm.easting - 80,
@@ -2120,7 +2122,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
           if (d < Math.max(4, totalLengthM * 0.08)) nearestLabel = pt.code;
         }
       }
-      if (Number.isNaN(elev)) elev = telemetry?.elevation ?? 0;
+      if (Number.isNaN(elev)) elev = getLiveTelemetry().elevation ?? telemetry?.elevation ?? 0;
       sampleElevations.push({
         distM: Number((totalLengthM * t).toFixed(2)),
         elevationM: Number(elev.toFixed(2)),
@@ -3306,7 +3308,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   const captureCroquiAt = (easting: number, northing: number) => {
     const ll = utmToLatLng(easting, northing, project.utmZone, project.utmHemisphere);
     const demZ = sampleElevation(dem, ll.lat, ll.lng);
-    const elev = demZ !== null ? Number(demZ.toFixed(2)) : telemetry?.elevation ?? 0;
+    const elev =
+      demZ !== null
+        ? Number(demZ.toFixed(2))
+        : getLiveTelemetry().elevation ?? telemetry?.elevation ?? 0;
     const elevationSource: ElevationSource = demZ !== null ? 'MDE' : 'MANUAL';
 
     if (manualTarget === 'POLE') {
@@ -4729,7 +4734,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                   Z:{' '}
                   {croquiCenterInfo.elev !== null
                     ? `${croquiCenterInfo.elev.toFixed(2)}m`
-                    : `${(telemetry?.elevation ?? 0).toFixed(2)}m`}
+                    : `${(getLiveTelemetry().elevation ?? telemetry?.elevation ?? 0).toFixed(2)}m`}
                 </span>
               </div>
 

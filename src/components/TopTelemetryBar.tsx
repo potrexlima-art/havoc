@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { memo, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
@@ -14,11 +14,12 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import type { LiveTelemetry, Project } from '../types/models';
+import { useLiveTelemetry } from '../lib/telemetryStore';
 
 interface TopTelemetryBarProps {
   projects: Project[];
   activeProject?: Project;
-  telemetry: LiveTelemetry;
+  telemetry?: LiveTelemetry;
   isOnline: boolean;
   sunlightMode: boolean;
   gpsEnabled: boolean;
@@ -33,27 +34,11 @@ interface TopTelemetryBarProps {
   onOpenRtkConfig: () => void;
 }
 
-export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
-  projects,
-  activeProject,
-  telemetry,
-  isOnline,
-  sunlightMode,
-  gpsEnabled,
-  syncRole = 'NONE',
-  onSelectProject,
-  onCreateProject,
-  onOpenServicesManager,
-  onCompleteService,
-  onOpenLocalSync,
-  onToggleSunlight,
-  onToggleGpsEnabled,
-  onOpenRtkConfig,
-}) => {
-  const isClientControlledByHost = syncRole === 'CLIENT';
-  const [showNewProj, setShowNewProj] = useState(false);
-  const [projName, setProjName] = useState('');
-  const [projCity, setProjCity] = useState('Belo Horizonte - MG');
+const LiveGpsStatusPill = memo<{
+  gpsEnabled: boolean;
+  onOpenRtkConfig: () => void;
+}>(({ gpsEnabled, onOpenRtkConfig }) => {
+  const telemetry = useLiveTelemetry();
 
   const fixColor =
     telemetry.fixQuality === 'RTK_FIXED'
@@ -74,6 +59,79 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
           : telemetry.fixQuality === 'NONE'
             ? 'SEM GPS'
             : 'SIM';
+
+  return (
+    <button
+      type="button"
+      onClick={onOpenRtkConfig}
+      className={`flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border text-[10px] sm:text-[11px] font-bold flex-shrink-0 ${
+        !gpsEnabled
+          ? 'bg-slate-800/80 text-slate-400 border-slate-700'
+          : fixColor
+      }`}
+      title="Configurar GNSS / RTK Bluetooth"
+    >
+      {telemetry.fixQuality === 'RTK_FIXED' ? (
+        <Radio className="w-3 h-3 animate-pulse" />
+      ) : (
+        <Satellite className="w-3 h-3" />
+      )}
+      <span>{gpsEnabled ? fixLabel : 'ESCRITÓRIO'}</span>
+      {gpsEnabled && telemetry.fixQuality !== 'NONE' && (
+        <span className="font-mono">±{telemetry.accuracyM.toFixed(1)}m</span>
+      )}
+    </button>
+  );
+});
+
+const LiveTelemetryCoordsStrip = memo<{ subBg: string }>(({ subBg }) => {
+  const telemetry = useLiveTelemetry();
+  return (
+    <div
+      className={`mt-1 flex items-center gap-2 overflow-x-auto no-scrollbar whitespace-nowrap text-[11px] sm:text-xs font-mono px-2.5 py-0.5 rounded-md border ${subBg}`}
+    >
+      <div className="flex items-center gap-2 flex-shrink-0">
+        <span className="text-amber-500 font-bold">
+          SIRGAS {telemetry.utmZone}
+          {telemetry.utmHemisphere}
+        </span>
+        <span>E:{telemetry.easting.toFixed(1)}</span>
+        <span>N:{telemetry.northing.toFixed(1)}</span>
+        <span className="text-emerald-400 font-semibold">
+          Z:{telemetry.elevation.toFixed(1)}m
+        </span>
+      </div>
+      <div className="flex items-center gap-2 opacity-80 flex-shrink-0 ml-auto">
+        <span className="flex items-center gap-0.5">
+          <Compass className="w-3 h-3 text-sky-400" />
+          {telemetry.headingDeg.toFixed(0)}°
+        </span>
+        <span>Sats:{telemetry.satellites}</span>
+      </div>
+    </div>
+  );
+});
+
+export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
+  projects,
+  activeProject,
+  isOnline,
+  sunlightMode,
+  gpsEnabled,
+  syncRole = 'NONE',
+  onSelectProject,
+  onCreateProject,
+  onOpenServicesManager,
+  onCompleteService,
+  onOpenLocalSync,
+  onToggleSunlight,
+  onToggleGpsEnabled,
+  onOpenRtkConfig,
+}) => {
+  const isClientControlledByHost = syncRole === 'CLIENT';
+  const [showNewProj, setShowNewProj] = useState(false);
+  const [projName, setProjName] = useState('');
+  const [projCity, setProjCity] = useState('Belo Horizonte - MG');
 
   const bgClass = sunlightMode
     ? 'bg-white border-slate-300 text-slate-900'
@@ -222,26 +280,10 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={onOpenRtkConfig}
-            className={`flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border text-[10px] sm:text-[11px] font-bold flex-shrink-0 ${
-              !gpsEnabled
-                ? 'bg-slate-800/80 text-slate-400 border-slate-700'
-                : fixColor
-            }`}
-            title="Configurar GNSS / RTK Bluetooth"
-          >
-            {telemetry.fixQuality === 'RTK_FIXED' ? (
-              <Radio className="w-3 h-3 animate-pulse" />
-            ) : (
-              <Satellite className="w-3 h-3" />
-            )}
-            <span>{gpsEnabled ? fixLabel : 'ESCRITÓRIO'}</span>
-            {gpsEnabled && telemetry.fixQuality !== 'NONE' && (
-              <span className="font-mono">±{telemetry.accuracyM.toFixed(1)}m</span>
-            )}
-          </button>
+          <LiveGpsStatusPill
+            gpsEnabled={gpsEnabled}
+            onOpenRtkConfig={onOpenRtkConfig}
+          />
 
           <span
             className={`flex items-center gap-1 px-1.5 py-0.5 sm:py-1 rounded-full border text-[10px] font-semibold flex-shrink-0 ${
@@ -270,29 +312,8 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
         </div>
       </div>
 
-      {/* Linha 2: Coordenadas SIRGAS 23S + Z + Azimute deslizável horizontalmente sem cortar */}
-      <div
-        className={`mt-1 flex items-center gap-2 overflow-x-auto no-scrollbar whitespace-nowrap text-[11px] sm:text-xs font-mono px-2.5 py-0.5 rounded-md border ${subBg}`}
-      >
-        <div className="flex items-center gap-2 flex-shrink-0">
-          <span className="text-amber-500 font-bold">
-            SIRGAS {telemetry.utmZone}
-            {telemetry.utmHemisphere}
-          </span>
-          <span>E:{telemetry.easting.toFixed(1)}</span>
-          <span>N:{telemetry.northing.toFixed(1)}</span>
-          <span className="text-emerald-400 font-semibold">
-            Z:{telemetry.elevation.toFixed(1)}m
-          </span>
-        </div>
-        <div className="flex items-center gap-2 opacity-80 flex-shrink-0 ml-auto">
-          <span className="flex items-center gap-0.5">
-            <Compass className="w-3 h-3 text-sky-400" />
-            {telemetry.headingDeg.toFixed(0)}°
-          </span>
-          <span>Sats:{telemetry.satellites}</span>
-        </div>
-      </div>
+      {/* Linha 2: Coordenadas SIRGAS 23S + Z + Azimute isolado para não re-renderizar o app */}
+      <LiveTelemetryCoordsStrip subBg={subBg} />
 
       {showNewProj && (
         <form
@@ -339,4 +360,4 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
       )}
     </header>
   );
-};
+});

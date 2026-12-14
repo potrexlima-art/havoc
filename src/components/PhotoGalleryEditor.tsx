@@ -269,6 +269,8 @@ export const PhotoGalleryEditor: React.FC<PhotoGalleryEditorProps> = ({
               >
                 <img
                   src={resolveAttachedPhotoPreviewSrc(ph)}
+                  loading="lazy"
+                  decoding="async"
                   alt={formatPhotoSequenceLabel(code, idx, photos.length)}
                   className={`w-full object-cover ${compact ? 'h-16' : 'h-24'}`}
                 />
@@ -319,6 +321,7 @@ export const PhotoGalleryEditor: React.FC<PhotoGalleryEditorProps> = ({
           </button>
           <img
             src={resolveAttachedPhotoPreviewSrc(fullscreen)}
+            decoding="async"
             alt={fullscreen.caption || code}
             className="max-w-full max-h-[85vh] object-contain rounded-lg"
           />
