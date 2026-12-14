@@ -2,9 +2,14 @@ import React, { useRef, useState } from 'react';
 import { Camera, ImagePlus, Maximize2, Trash2, X } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import type { AttachedPhoto } from '../types/models';
-import { formatPhotoSequenceLabel, readFileAsDataUrl } from '../lib/photoAttachments';
+import {
+  formatPhotoSequenceLabel,
+  readFileAsDataUrl,
+  resolveAttachedPhotoPreviewSrc,
+} from '../lib/photoAttachments';
 import {
   captureNativeHighResPhoto,
+  capturePruningPhoto2K,
   enqueuePhotoProcessing,
 } from '../lib/nativeCameraService';
 
@@ -14,18 +19,30 @@ export interface PhotoStampContext {
   total: number;
 }
 
+export interface StampedPhotoOutput {
+  dataUrl: string;
+  thumbnailDataUrl?: string;
+  localFileUri?: string;
+  fileName?: string;
+  relativePath?: string;
+  displayUrl?: string;
+  projectId?: string;
+}
+
 interface PhotoGalleryEditorProps {
   code: string;
   photos: AttachedPhoto[];
   utm?: AttachedPhoto['utm'];
   /** Aplica carimbo georreferenciado (data/hora, UTM, numeração) na foto bruta. */
   stampPhoto?: (
-    rawDataUrl: string,
+    rawSource: string | Blob,
     ctx: PhotoStampContext,
-  ) => Promise<{ dataUrl: string; thumbnailDataUrl?: string }>;
+  ) => Promise<StampedPhotoOutput>;
   onChange: (photos: AttachedPhoto[]) => void | Promise<void>;
   captionSuggestions?: string[];
   compact?: boolean;
+  /** Quando true (seção de Podas), captura em 2K (2560px) via Blob/URI sem Base64 gigante na RAM. */
+  usePruning2kCapture?: boolean;
 }
 
 const DEFAULT_SUGGESTIONS = [
@@ -45,28 +62,47 @@ export const PhotoGalleryEditor: React.FC<PhotoGalleryEditorProps> = ({
   onChange,
   captionSuggestions = DEFAULT_SUGGESTIONS,
   compact = false,
+  usePruning2kCapture = false,
 }) => {
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
   const [fullscreen, setFullscreen] = useState<AttachedPhoto | null>(null);
   const listId = `cap-sugg-${code.replace(/[^a-zA-Z0-9]/g, '')}`;
 
-  const appendRawDataUrl = async (raw: string, indexOffset = 0, batch = 1) => {
+  const appendRawSource = async (
+    raw: string | Blob,
+    indexOffset = 0,
+    batch = 1,
+  ) => {
     return enqueuePhotoProcessing(async () => {
       const next = [...photos];
       const index = next.length + indexOffset;
       const total = photos.length + batch;
       const label = formatPhotoSequenceLabel(code, index, total);
-      const stamped = stampPhoto
-        ? await stampPhoto(raw, { label, index, total })
-        : { dataUrl: raw, thumbnailDataUrl: raw };
+      let stamped: StampedPhotoOutput;
+      if (stampPhoto) {
+        stamped = await stampPhoto(raw, { label, index, total });
+      } else {
+        const fallbackUrl =
+          typeof raw === 'string' ? raw : await readFileAsDataUrl(raw as File);
+        stamped = { dataUrl: fallbackUrl, thumbnailDataUrl: fallbackUrl };
+      }
+      const isDiskBacked = Boolean(stamped.localFileUri) && !stamped.dataUrl;
       await onChange([
         ...next,
         {
           id: `aph-${Date.now()}-${indexOffset}-${Math.random().toString(36).slice(2, 6)}`,
-          dataUrl: stamped.dataUrl,
-          thumbnailDataUrl: stamped.thumbnailDataUrl ?? stamped.dataUrl,
+          dataUrl: isDiskBacked ? '' : stamped.dataUrl,
+          thumbnailDataUrl: isDiskBacked
+            ? undefined
+            : stamped.thumbnailDataUrl ?? stamped.dataUrl,
+          localFileUri: stamped.localFileUri,
+          fileName: stamped.fileName,
+          relativePath: stamped.relativePath,
+          displayUrl: stamped.displayUrl,
+          projectId: stamped.projectId,
           timestamp: new Date().toISOString(),
           utm,
           caption: '',
@@ -76,16 +112,22 @@ export const PhotoGalleryEditor: React.FC<PhotoGalleryEditorProps> = ({
   };
 
   const handleNativeCameraClick = async () => {
+    setErrorMsg('');
     if (Capacitor.isNativePlatform()) {
       setBusy(true);
       try {
-        const raw = await captureNativeHighResPhoto();
+        const raw = usePruning2kCapture
+          ? await capturePruningPhoto2K()
+          : await captureNativeHighResPhoto();
         if (raw) {
-          await appendRawDataUrl(raw, 0, 1);
+          await appendRawSource(raw, 0, 1);
           return;
         }
-      } catch {
-        // fallback to input capture
+      } catch (err) {
+        setErrorMsg(
+          `Falha ao capturar/salvar foto: ${err instanceof Error ? err.message : 'erro inesperado'}`,
+        );
+        return;
       } finally {
         setBusy(false);
       }
@@ -95,28 +137,48 @@ export const PhotoGalleryEditor: React.FC<PhotoGalleryEditorProps> = ({
 
   const handleFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
+    setErrorMsg('');
     setBusy(true);
     try {
       const next = [...photos];
       const fileArr = Array.from(files);
       for (let i = 0; i < fileArr.length; i++) {
-        const raw = await readFileAsDataUrl(fileArr[i]);
+        const file = fileArr[i];
         const index = next.length;
         const total = photos.length + fileArr.length;
         const label = formatPhotoSequenceLabel(code, index, total);
-        const stamped = stampPhoto
-          ? await stampPhoto(raw, { label, index, total })
-          : { dataUrl: raw, thumbnailDataUrl: raw };
+        let stamped: StampedPhotoOutput;
+        if (stampPhoto) {
+          const sourceForStamp = usePruning2kCapture
+            ? file
+            : await readFileAsDataUrl(file);
+          stamped = await stampPhoto(sourceForStamp, { label, index, total });
+        } else {
+          const raw = await readFileAsDataUrl(file);
+          stamped = { dataUrl: raw, thumbnailDataUrl: raw };
+        }
+        const isDiskBacked = Boolean(stamped.localFileUri) && !stamped.dataUrl;
         next.push({
           id: `aph-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
-          dataUrl: stamped.dataUrl,
-          thumbnailDataUrl: stamped.thumbnailDataUrl ?? stamped.dataUrl,
+          dataUrl: isDiskBacked ? '' : stamped.dataUrl,
+          thumbnailDataUrl: isDiskBacked
+            ? undefined
+            : stamped.thumbnailDataUrl ?? stamped.dataUrl,
+          localFileUri: stamped.localFileUri,
+          fileName: stamped.fileName,
+          relativePath: stamped.relativePath,
+          displayUrl: stamped.displayUrl,
+          projectId: stamped.projectId,
           timestamp: new Date().toISOString(),
           utm,
           caption: '',
         });
       }
       await onChange(next);
+    } catch (err) {
+      setErrorMsg(
+        `Não foi possível processar a imagem: ${err instanceof Error ? err.message : 'erro de memória/armazenamento'}`,
+      );
     } finally {
       setBusy(false);
     }
@@ -184,6 +246,11 @@ export const PhotoGalleryEditor: React.FC<PhotoGalleryEditorProps> = ({
           Aplicando carimbo georreferenciado...
         </p>
       )}
+      {errorMsg && (
+        <p className="text-[10px] text-red-400 bg-red-500/10 border border-red-500/40 rounded px-2 py-1">
+          {errorMsg}
+        </p>
+      )}
 
       {photos.length > 0 && (
         <div
@@ -201,7 +268,7 @@ export const PhotoGalleryEditor: React.FC<PhotoGalleryEditorProps> = ({
                 title="Ver em tela cheia"
               >
                 <img
-                  src={ph.dataUrl || ph.thumbnailDataUrl}
+                  src={resolveAttachedPhotoPreviewSrc(ph)}
                   alt={formatPhotoSequenceLabel(code, idx, photos.length)}
                   className={`w-full object-cover ${compact ? 'h-16' : 'h-24'}`}
                 />
@@ -251,7 +318,7 @@ export const PhotoGalleryEditor: React.FC<PhotoGalleryEditorProps> = ({
             <X className="w-5 h-5" />
           </button>
           <img
-            src={fullscreen.dataUrl}
+            src={resolveAttachedPhotoPreviewSrc(fullscreen)}
             alt={fullscreen.caption || code}
             className="max-w-full max-h-[85vh] object-contain rounded-lg"
           />

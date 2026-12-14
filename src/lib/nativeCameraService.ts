@@ -308,6 +308,10 @@ export async function readPhotoDataUrlFromDisk(photo: {
       if (!candidateDataPaths.includes(constructed)) {
         candidateDataPaths.push(constructed);
       }
+      const constructedPoda = `havoc_media/${safeService}/podas/${safeFile}`;
+      if (!candidateDataPaths.includes(constructedPoda)) {
+        candidateDataPaths.push(constructedPoda);
+      }
     }
     candidateDataPaths.push(`havoc_photos/${photo.id}.jpg`);
 
@@ -507,6 +511,127 @@ export async function captureNativeHighResPhoto(): Promise<string | null> {
     return photo.webPath;
   }
   throw new Error('A câmera nativa não retornou a imagem capturada.');
+}
+
+/**
+ * Captura exclusiva da seção de Podas em resolução 2K (lado maior máximo 2560px, qualidade 90,
+ * CameraResultType.Uri), evitando alocação de 50MP brutos na RAM da WebView.
+ */
+export async function capturePruningPhoto2K(): Promise<string | null> {
+  if (!Capacitor.isNativePlatform()) {
+    return null;
+  }
+
+  const photo = await Camera.getPhoto({
+    quality: 90,
+    width: 2560,
+    height: 2560,
+    allowEditing: false,
+    resultType: CameraResultType.Uri,
+    source: CameraSource.Camera,
+    correctOrientation: true,
+    saveToGallery: false,
+  });
+
+  if (photo.path) {
+    return Capacitor.convertFileSrc(photo.path);
+  }
+  if (photo.webPath) {
+    return photo.webPath;
+  }
+  throw new Error('A câmera nativa não retornou a imagem da poda capturada.');
+}
+
+/**
+ * Grava foto 2K carimbada exclusiva da seção de Podas em
+ * `Directory.Data/havoc_media/<serviceId>/podas/<fileName>` e retorna apenas
+ * referências leves de arquivo + `Capacitor.convertFileSrc(uri)` (sem Base64 no estado).
+ */
+export async function persistPruningPhotoToDataDir(
+  serviceId: string,
+  projectName: string,
+  pruningCode: string,
+  jpegDataUrl: string,
+  existingFileNames: string[] = [],
+  photoIdForDesktop?: string,
+): Promise<{
+  fileName: string;
+  relativePath: string;
+  localFileUri?: string;
+  displayUrl?: string;
+}> {
+  const safeServiceId = sanitizePathSegment(serviceId || 'srv', 'srv');
+  const fileName = buildStandardizedPhotoFileName(
+    pruningCode || 'PODA',
+    'Poda',
+    existingFileNames,
+  );
+  const dirPath = `havoc_media/${safeServiceId}/podas`;
+  const relativePath = `${dirPath}/${fileName}`;
+
+  if (isElectronDesktop()) {
+    const uri = await persistPhotoToDesktopStorage(
+      photoIdForDesktop || fileName.replace(/\.jpg$/i, ''),
+      jpegDataUrl,
+    );
+    return {
+      fileName,
+      relativePath,
+      localFileUri: uri,
+      displayUrl: uri,
+    };
+  }
+
+  if (!Capacitor.isNativePlatform()) {
+    return { fileName, relativePath };
+  }
+
+  try {
+    await Filesystem.mkdir({
+      path: dirPath,
+      directory: Directory.Data,
+      recursive: true,
+    });
+  } catch {
+    // Diretório já pode existir
+  }
+
+  const base64 = jpegDataUrl.includes(',')
+    ? jpegDataUrl.split(',')[1] ?? ''
+    : jpegDataUrl;
+  if (!base64) {
+    throw new Error('Conteúdo JPEG inválido ao salvar foto da poda.');
+  }
+
+  const writeRes = await Filesystem.writeFile({
+    path: relativePath,
+    data: base64,
+    directory: Directory.Data,
+    recursive: true,
+  });
+
+  const uriRes = await Filesystem.getUri({
+    path: relativePath,
+    directory: Directory.Data,
+  }).catch(() => ({ uri: writeRes.uri }));
+
+  const localFileUri = uriRes.uri || writeRes.uri;
+  const displayUrl = localFileUri
+    ? Capacitor.convertFileSrc(localFileUri)
+    : undefined;
+
+  void persistPhotoToProjectDocumentsFolder(
+    projectName,
+    fileName,
+    jpegDataUrl,
+  );
+
+  return {
+    fileName,
+    relativePath,
+    localFileUri,
+    displayUrl,
+  };
 }
 
 /**

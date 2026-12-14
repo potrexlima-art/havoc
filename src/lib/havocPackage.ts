@@ -176,23 +176,65 @@ export async function exportProjectToHavocPackage(
     throw new Error('Serviço não encontrado para exportação.');
   }
   const data = await loadIsolatedProjectData(projectId);
-  const hydratedPhotos: FieldPhoto[] = await Promise.all(
-    data.photos.map(async (ph) => {
-      if (ph.dataUrl && ph.dataUrl.startsWith('data:image/')) return ph;
-      const diskUrl = await readPhotoDataUrlFromDisk(ph);
+  const hydratedPhotos: FieldPhoto[] = [];
+  for (const ph of data.photos) {
+    if (ph.dataUrl && ph.dataUrl.startsWith('data:image/')) {
+      hydratedPhotos.push(ph);
+      continue;
+    }
+    const diskUrl = await readPhotoDataUrlFromDisk(ph);
+    if (diskUrl && diskUrl.startsWith('data:image/')) {
+      hydratedPhotos.push({
+        ...ph,
+        dataUrl: diskUrl,
+        thumbnailDataUrl: ph.thumbnailDataUrl || diskUrl,
+      });
+    } else {
+      hydratedPhotos.push(ph);
+    }
+  }
+
+  const hydratedPrunings: PruningRecord[] = [];
+  for (const pd of data.prunings) {
+    const nextList = [];
+    for (const ph of pd.photos ?? []) {
+      if (ph.dataUrl && ph.dataUrl.startsWith('data:image/')) {
+        nextList.push(ph);
+        continue;
+      }
+      const diskUrl = await readPhotoDataUrlFromDisk({
+        id: ph.id,
+        dataUrl: ph.dataUrl,
+        relativePath: ph.relativePath,
+        localFileUri: ph.localFileUri,
+        fileName: ph.fileName,
+        projectId: ph.projectId || pd.projectId || projectId,
+      });
       if (diskUrl && diskUrl.startsWith('data:image/')) {
-        return {
+        nextList.push({
           ...ph,
           dataUrl: diskUrl,
           thumbnailDataUrl: ph.thumbnailDataUrl || diskUrl,
-        };
+        });
+      } else {
+        nextList.push(ph);
       }
-      return ph;
-    }),
-  );
+    }
+    hydratedPrunings.push({
+      ...pd,
+      photos: nextList.length > 0 ? nextList : pd.photos,
+      photoDataUrl: nextList[0]?.dataUrl || pd.photoDataUrl,
+      photoThumbnailDataUrl:
+        nextList[0]?.thumbnailDataUrl ||
+        nextList[0]?.dataUrl ||
+        pd.photoThumbnailDataUrl,
+    });
+  }
+
   const pkg = buildHavocPackageObject(project, {
     ...data,
     photos: hydratedPhotos,
+    prunings: hydratedPrunings,
   });
   const filename = buildServiceExportFilename(project.name, '', 'havoc');
   return {

@@ -1,9 +1,12 @@
 import JSZip from 'jszip';
-import { Capacitor } from '@capacitor/core';
-import { Directory, Filesystem } from '@capacitor/filesystem';
 import { getFencePhotos, getPruningPhotos } from '../photoAttachments';
 import { readPhotoDataUrlFromDisk } from '../nativeCameraService';
 import { sanitizeFilename } from './downloadHelper';
+import {
+  buildServiceExportFilename,
+  exportFileNativeOrWeb,
+  exportRawPhotoNativeOrWeb,
+} from './exportFileHelper';
 import { dataUrlToUint8Array, type ExportBundle } from './types';
 
 export interface UnifiedGalleryPhotoItem {
@@ -106,15 +109,31 @@ export function collectAllProjectPhotos(
     const pdPhotos = getPruningPhotos(pd);
     const safeCode = sanitizeFilename(pd.code).toUpperCase() || 'PODA';
     pdPhotos.forEach((ph, idx) => {
-      if (!ph.dataUrl && !ph.thumbnailDataUrl) return;
+      const hasDiskOrData = Boolean(
+        ph.dataUrl ||
+          ph.thumbnailDataUrl ||
+          ph.localFileUri ||
+          ph.relativePath ||
+          ph.displayUrl,
+      );
+      if (!hasDiskOrData) return;
+      const fileName =
+        ph.fileName && ph.fileName.trim()
+          ? ph.fileName.trim()
+          : `${safeCode}_Foto_${idx + 1}_de_${pdPhotos.length}.jpg`;
       items.push({
         id: `${pd.id}-${ph.id}`,
+        photoId: ph.id,
+        projectId: ph.projectId || pd.projectId || bundle.project.id,
+        relativePath: ph.relativePath,
+        localFileUri: ph.localFileUri,
         category: 'PODA',
         elementCode: pd.code,
         folderName: `Podas/${safeCode}`,
-        filename: `${safeCode}_Foto_${idx + 1}_de_${pdPhotos.length}.jpg`,
+        filename: fileName,
         dataUrl: ph.dataUrl || ph.thumbnailDataUrl || '',
-        thumbnailDataUrl: ph.thumbnailDataUrl || ph.dataUrl || '',
+        thumbnailDataUrl:
+          ph.displayUrl || ph.thumbnailDataUrl || ph.dataUrl || '',
         caption: ph.caption || `${pd.species} (${pd.pruningType})`,
         timestamp: ph.timestamp || pd.createdAt,
         easting: pd.easting,
@@ -276,51 +295,57 @@ export async function generatePhotosZipBlob(
 }
 
 /**
- * Salva imagens diretamente no armazenamento do dispositivo (Documents/Havoc_Fotos/<Projeto>/)
- * no Android nativo, ou dispara download individual no navegador Desktop.
+ * Exporta uma única foto diretamente do arquivo `.jpg` salvo (sem recomprimir)
+ * abrindo a folha nativa do Android (`Directory.Cache` -> `Filesystem.getUri` -> `Share.share`).
+ */
+export async function exportSinglePhotoNativeOrWeb(
+  item: UnifiedGalleryPhotoItem,
+) {
+  return exportRawPhotoNativeOrWeb({
+    filename: item.filename,
+    dataUrl: item.dataUrl,
+    relativePath: item.relativePath,
+    localFileUri: item.localFileUri,
+    photoId: item.photoId || item.id,
+    projectId: item.projectId,
+    dialogTitle: `Exportar / Salvar ${item.filename}`,
+  });
+}
+
+/**
+ * Exporta foto individual (sem recomprimir) ou pacote `.zip` sequencial com várias fotos
+ * via helper padronizado (`Directory.Cache` + `Share.share` no Android / download na Web).
  */
 export async function savePhotosToDeviceGallery(
   projectName: string,
   items: UnifiedGalleryPhotoItem[],
 ): Promise<{ savedCount: number; locationLabel: string }> {
-  const safeProj = sanitizeFilename(projectName) || 'havoc';
+  if (items.length === 0) {
+    return { savedCount: 0, locationLabel: 'Nenhuma foto selecionada' };
+  }
 
-  if (Capacitor.isNativePlatform()) {
-    let savedCount = 0;
-    for (const item of items) {
-      const resolvedSrc = await resolveUnifiedPhotoDataUrl(item);
-      if (!resolvedSrc || !resolvedSrc.startsWith('data:image/')) continue;
-      const base64 = resolvedSrc.split(',')[1] ?? '';
-      if (!base64) continue;
-      const path = `Havoc_Fotos/${safeProj}/${item.folderName}/${item.filename}`;
-      await Filesystem.writeFile({
-        path,
-        data: base64,
-        directory: Directory.Documents,
-        recursive: true,
-      });
-      savedCount += 1;
-    }
+  if (items.length === 1) {
+    const res = await exportSinglePhotoNativeOrWeb(items[0]);
     return {
-      savedCount,
-      locationLabel: `Documentos/Havoc_Fotos/${safeProj}/`,
+      savedCount: 1,
+      locationLabel: res.savedPath || items[0].filename,
     };
   }
 
-  // Web fallback: save single photo or trigger ZIP for batch
-  let savedCount = 0;
-  for (const item of items.slice(0, 10)) {
-    if (!item.dataUrl.startsWith('data:image/')) continue;
-    const a = document.createElement('a');
-    a.href = item.dataUrl;
-    a.download = item.filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    savedCount += 1;
-  }
+  const zipBlob = await generatePhotosZipBlob(projectName, items);
+  const zipFilename = buildServiceExportFilename(
+    projectName,
+    'fotos_selecionadas',
+    'zip',
+  );
+  const res = await exportFileNativeOrWeb({
+    filename: zipFilename,
+    blob: zipBlob,
+    mimeType: 'application/zip',
+    dialogTitle: `Exportar / Salvar ${zipFilename}`,
+  });
   return {
-    savedCount,
-    locationLabel: 'Downloads do navegador',
+    savedCount: items.length,
+    locationLabel: res.savedPath || zipFilename,
   };
 }

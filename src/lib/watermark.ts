@@ -401,25 +401,84 @@ function drawPruningOverlay(
   }
 }
 
+export const PRUNING_MAX_PHOTO_DIMENSION = 2560;
+export const PRUNING_JPEG_QUALITY = 0.90;
+
 export async function renderPruningWatermarkedPhoto(
-  imageSource: string,
+  imageSource: string | Blob,
   meta: PruningWatermarkMeta,
   options?: RenderWatermarkedPhotoOptions,
 ): Promise<{ dataUrl: string; thumbnailDataUrl: string }> {
-  const img = await loadImage(imageSource);
-  const rawW = Math.max(1, img.naturalWidth || img.width || 640);
-  const rawH = Math.max(1, img.naturalHeight || img.height || 480);
-  const maxDim = options?.maxDimension ?? DEFAULT_MAX_PHOTO_DIMENSION;
-  const scale =
-    maxDim > 0 && Math.max(rawW, rawH) > maxDim
-      ? maxDim / Math.max(rawW, rawH)
-      : 1;
-  const w = Math.max(1, Math.round(rawW * scale));
-  const h = Math.max(1, Math.round(rawH * scale));
+  const maxDim = options?.maxDimension ?? PRUNING_MAX_PHOTO_DIMENSION;
+  const quality = options?.jpegQuality ?? PRUNING_JPEG_QUALITY;
 
   const canvas = document.createElement('canvas');
   let ctx: CanvasRenderingContext2D | null = null;
+  let bitmap: ImageBitmap | null = null;
+  let tempObjectUrl: string | null = null;
+
   try {
+    let drawTarget: CanvasImageSource;
+    let srcW: number;
+    let srcH: number;
+
+    const canUseBitmap = typeof createImageBitmap === 'function';
+    let sourceBlob: Blob | null = imageSource instanceof Blob ? imageSource : null;
+    if (
+      !sourceBlob &&
+      canUseBitmap &&
+      typeof fetch === 'function' &&
+      typeof imageSource === 'string'
+    ) {
+      try {
+        const resp = await fetch(imageSource);
+        if (resp.ok) {
+          sourceBlob = await resp.blob();
+        }
+      } catch {
+        sourceBlob = null;
+      }
+    }
+
+    if (canUseBitmap && sourceBlob) {
+      try {
+        // Decodifica diretamente com teto 2560px (2K) para não alocar 50MP brutos na WebView
+        const shouldPreResize = sourceBlob.size >= 250_000;
+        bitmap = shouldPreResize
+          ? await createImageBitmap(sourceBlob, {
+              resizeWidth: maxDim,
+              resizeQuality: 'high',
+            })
+          : await createImageBitmap(sourceBlob);
+        drawTarget = bitmap;
+        srcW = Math.max(1, bitmap.width);
+        srcH = Math.max(1, bitmap.height);
+      } catch {
+        bitmap = null;
+        tempObjectUrl = URL.createObjectURL(sourceBlob);
+        const img = await loadImage(tempObjectUrl);
+        drawTarget = img;
+        srcW = Math.max(1, img.naturalWidth || img.width || 640);
+        srcH = Math.max(1, img.naturalHeight || img.height || 480);
+      }
+    } else {
+      const urlToLoad =
+        imageSource instanceof Blob
+          ? (tempObjectUrl = URL.createObjectURL(imageSource))
+          : imageSource;
+      const img = await loadImage(urlToLoad);
+      drawTarget = img;
+      srcW = Math.max(1, img.naturalWidth || img.width || 640);
+      srcH = Math.max(1, img.naturalHeight || img.height || 480);
+    }
+
+    const scale =
+      maxDim > 0 && Math.max(srcW, srcH) > maxDim
+        ? maxDim / Math.max(srcW, srcH)
+        : 1;
+    const w = Math.max(1, Math.round(srcW * scale));
+    const h = Math.max(1, Math.round(srcH * scale));
+
     canvas.width = w;
     canvas.height = h;
     ctx = canvas.getContext('2d');
@@ -427,16 +486,32 @@ export async function renderPruningWatermarkedPhoto(
 
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(img, 0, 0, w, h);
+    ctx.drawImage(drawTarget, 0, 0, w, h);
     drawPruningOverlay(ctx, w, h, meta);
 
-    const dataUrl = canvas.toDataURL('image/jpeg', options?.jpegQuality ?? DEFAULT_JPEG_QUALITY);
+    const dataUrl = canvas.toDataURL('image/jpeg', quality);
 
     return {
       dataUrl,
       thumbnailDataUrl: dataUrl,
     };
   } finally {
+    if (bitmap) {
+      try {
+        bitmap.close();
+      } catch {
+        // ignore
+      }
+      bitmap = null;
+    }
+    if (tempObjectUrl) {
+      try {
+        URL.revokeObjectURL(tempObjectUrl);
+      } catch {
+        // ignore
+      }
+      tempObjectUrl = null;
+    }
     canvas.width = 0;
     canvas.height = 0;
     ctx = null;

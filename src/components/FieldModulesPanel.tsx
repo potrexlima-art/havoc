@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   AlertTriangle,
   Bluetooth,
@@ -27,6 +28,7 @@ import {
 } from 'lucide-react';
 import type {
   AppSettings,
+  AttachedPhoto,
   ClearanceRecord,
   ConnectionPhase,
   CroquiAnnotation,
@@ -65,9 +67,16 @@ import {
 import { latLngToUtm } from '../lib/coords';
 import { analyzeTreePhoto } from '../lib/cemigRag';
 import {
+  PRUNING_JPEG_QUALITY,
+  PRUNING_MAX_PHOTO_DIMENSION,
   generateSimulatedTreePhoto,
   renderPruningWatermarkedPhoto,
 } from '../lib/watermark';
+import {
+  capturePruningPhoto2K,
+  enqueuePhotoProcessing,
+  persistPruningPhotoToDataDir,
+} from '../lib/nativeCameraService';
 import { generateDxfString } from '../lib/exporters/dxfExporter';
 import { generateKmlString, generateKmzBlob } from '../lib/exporters/kmlExporter';
 import {
@@ -106,7 +115,11 @@ import { PhotoExportPanel } from './PhotoExportPanel';
 import { HighwayOccupationPanel } from './HighwayOccupationPanel';
 import { TransmissionCrossingPanel } from './TransmissionCrossingPanel';
 import { RoadClearanceReportSection } from './RoadClearanceReportSection';
-import { getPruningPhotos, normalizePruningPhotos } from '../lib/photoAttachments';
+import {
+  getPruningPhotos,
+  normalizePruningPhotos,
+  resolveAttachedPhotoPreviewSrc,
+} from '../lib/photoAttachments';
 import {
   formatRamalSideLabel,
   formatServiceDropTag,
@@ -286,9 +299,9 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
   const [distMt, setDistMt] = useState(1.2);
   const [distBt, setDistBt] = useState(0.5);
   const [podaNotes, setPodaNotes] = useState('');
-  const [podaRawPhoto, setPodaRawPhoto] = useState<string>('');
-  const [podaStampedPhoto, setPodaStampedPhoto] = useState<string>('');
-  const [podaThumbPhoto, setPodaThumbPhoto] = useState<string>('');
+  const [podaDraftPhoto, setPodaDraftPhoto] = useState<AttachedPhoto | null>(null);
+  const [podaPhotoError, setPodaPhotoError] = useState('');
+  const [podaSaving, setPodaSaving] = useState(false);
   const [treeAi, setTreeAi] = useState<TreeAiAnalysis | null>(null);
   const [treeAnalyzing, setTreeAnalyzing] = useState(false);
   const treeFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -390,138 +403,241 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
     );
   };
 
-  const processTreeImageWithAi = async (rawDataUrl: string) => {
-    setPodaRawPhoto(rawDataUrl);
+  const processTreeImageWithAi = async (source: string | Blob) => {
+    setPodaPhotoError('');
     setTreeAnalyzing(true);
     try {
-      const analysis = await analyzeTreePhoto(
-        rawDataUrl,
-        settings.geminiApiKey,
-        `${species} ${podaNotes}`,
-      );
-      setTreeAi(analysis);
-      const displaySpecies = analysis.scientificName
-        ? `${analysis.popularName} (${analysis.scientificName})`
-        : analysis.popularName;
-      setSpecies(displaySpecies);
-      setScientificName(analysis.scientificName);
-      setTreeSize(analysis.treeSize);
-      setEstimatedHeightM(analysis.estimatedHeightM);
-      setDistMt(analysis.suggestedDistanceMtM);
-      setDistBt(analysis.suggestedDistanceBtM);
-      setPruningType(analysis.recommendedPruningType);
-      setPodaNotes(analysis.riskSummary);
+      await enqueuePhotoProcessing(async () => {
+        const targetLat = pendingPruningCoord?.lat ?? telemetry.lat;
+        const targetLng = pendingPruningCoord?.lng ?? telemetry.lng;
+        const targetElev = pendingPruningCoord?.elevation ?? telemetry.elevation;
+        const utm = pendingPruningCoord
+          ? {
+              easting: pendingPruningCoord.easting,
+              northing: pendingPruningCoord.northing,
+              zone: pendingPruningCoord.utmZone,
+              hemisphere: pendingPruningCoord.utmHemisphere,
+            }
+          : latLngToUtm(targetLat, targetLng, project.utmZone);
+        const nextCode = `PD-${String(prunings.length + 1).padStart(3, '0')}`;
+        const capturedAt = new Date().toISOString();
 
-      const utm = latLngToUtm(telemetry.lat, telemetry.lng, project.utmZone);
-      const nextCode = `PD-${String(prunings.length + 1).padStart(3, '0')}`;
-      const stamped = await renderPruningWatermarkedPhoto(rawDataUrl, {
-        projectName: project.name,
-        code: nextCode,
-        species: analysis.popularName,
-        scientificName: analysis.scientificName,
-        treeSize: analysis.treeSize,
-        estimatedHeightM: analysis.estimatedHeightM,
-        pruningType: analysis.recommendedPruningType,
-        distanceMtM: analysis.suggestedDistanceMtM,
-        distanceBtM: analysis.suggestedDistanceBtM,
-        easting: utm.easting,
-        northing: utm.northing,
-        utmZone: utm.zone,
-        utmHemisphere: utm.hemisphere,
-        elevation: telemetry.elevation,
-        capturedAt: new Date().toISOString(),
-        notes: analysis.riskSummary,
+        // 1) Redimensiona em 2K (2560px) via createImageBitmap e aplica carimbo leve
+        let working = await renderPruningWatermarkedPhoto(
+          source,
+          {
+            projectName: project.name,
+            code: nextCode,
+            species,
+            scientificName: scientificName || undefined,
+            treeSize,
+            estimatedHeightM,
+            pruningType,
+            distanceMtM: distMt,
+            distanceBtM: distBt,
+            easting: utm.easting,
+            northing: utm.northing,
+            utmZone: utm.zone,
+            utmHemisphere: utm.hemisphere,
+            elevation: targetElev,
+            capturedAt,
+            notes: podaNotes,
+          },
+          {
+            maxDimension: PRUNING_MAX_PHOTO_DIMENSION,
+            jpegQuality: PRUNING_JPEG_QUALITY,
+          },
+        );
+
+        // 2) Análise de IA opcional usando imagem já reduzida para 2K (sem 50MP na RAM)
+        let nextSpecies = species;
+        let nextSci = scientificName;
+        let nextTreeSize = treeSize;
+        let nextHeight = estimatedHeightM;
+        let nextDistMt = distMt;
+        let nextDistBt = distBt;
+        let nextPruningType = pruningType;
+        let nextNotes = podaNotes;
+
+        try {
+          const analysis = await analyzeTreePhoto(
+            working.dataUrl,
+            settings.geminiApiKey,
+            `${species} ${podaNotes}`,
+          );
+          setTreeAi(analysis);
+          const displaySpecies = analysis.scientificName
+            ? `${analysis.popularName} (${analysis.scientificName})`
+            : analysis.popularName;
+          nextSpecies = displaySpecies;
+          nextSci = analysis.scientificName;
+          nextTreeSize = analysis.treeSize;
+          nextHeight = analysis.estimatedHeightM;
+          nextDistMt = analysis.suggestedDistanceMtM;
+          nextDistBt = analysis.suggestedDistanceBtM;
+          nextPruningType = analysis.recommendedPruningType;
+          nextNotes = analysis.riskSummary;
+
+          setSpecies(displaySpecies);
+          setScientificName(analysis.scientificName);
+          setTreeSize(analysis.treeSize);
+          setEstimatedHeightM(analysis.estimatedHeightM);
+          setDistMt(analysis.suggestedDistanceMtM);
+          setDistBt(analysis.suggestedDistanceBtM);
+          setPruningType(analysis.recommendedPruningType);
+          setPodaNotes(analysis.riskSummary);
+
+          working = await renderPruningWatermarkedPhoto(
+            working.dataUrl,
+            {
+              projectName: project.name,
+              code: nextCode,
+              species: analysis.popularName,
+              scientificName: analysis.scientificName,
+              treeSize: analysis.treeSize,
+              estimatedHeightM: analysis.estimatedHeightM,
+              pruningType: analysis.recommendedPruningType,
+              distanceMtM: analysis.suggestedDistanceMtM,
+              distanceBtM: analysis.suggestedDistanceBtM,
+              easting: utm.easting,
+              northing: utm.northing,
+              utmZone: utm.zone,
+              utmHemisphere: utm.hemisphere,
+              elevation: targetElev,
+              capturedAt,
+              notes: analysis.riskSummary,
+            },
+            {
+              maxDimension: PRUNING_MAX_PHOTO_DIMENSION,
+              jpegQuality: PRUNING_JPEG_QUALITY,
+            },
+          );
+        } catch {
+          // Falha na IA não impede o salvamento seguro da foto da poda
+        }
+
+        const photoId = `aph-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const stored = await persistPruningPhotoToDataDir(
+          project.id,
+          project.name,
+          nextCode,
+          working.dataUrl,
+          podaDraftPhoto?.fileName ? [podaDraftPhoto.fileName] : [],
+          photoId,
+        );
+        const isNativeDisk = Boolean(stored.localFileUri) && Capacitor.isNativePlatform();
+        setPodaDraftPhoto({
+          id: photoId,
+          projectId: project.id,
+          dataUrl: isNativeDisk ? '' : working.dataUrl,
+          thumbnailDataUrl: isNativeDisk ? undefined : working.dataUrl,
+          fileName: stored.fileName,
+          relativePath: stored.relativePath,
+          localFileUri: stored.localFileUri,
+          displayUrl: stored.displayUrl,
+          timestamp: capturedAt,
+          utm: {
+            easting: utm.easting,
+            northing: utm.northing,
+            zone: utm.zone,
+            hemisphere: utm.hemisphere,
+          },
+          caption: nextSpecies ? `${nextSpecies} (${nextPruningType})` : nextNotes || 'Foto da poda',
+        });
       });
-      setPodaStampedPhoto(stamped.dataUrl);
-      setPodaThumbPhoto(stamped.thumbnailDataUrl);
+    } catch (err) {
+      setPodaPhotoError(
+        `Erro ao capturar ou salvar foto da poda: ${err instanceof Error ? err.message : 'erro inesperado'}`,
+      );
     } finally {
       setTreeAnalyzing(false);
     }
   };
 
-  const handleTreePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async () => {
-      if (typeof reader.result === 'string') {
-        await processTreeImageWithAi(reader.result);
+  const handleCaptureTreeCamera = async () => {
+    setPodaPhotoError('');
+    if (Capacitor.isNativePlatform()) {
+      setTreeAnalyzing(true);
+      try {
+        const uri = await capturePruningPhoto2K();
+        if (uri) {
+          await processTreeImageWithAi(uri);
+          return;
+        }
+      } catch (err) {
+        setPodaPhotoError(
+          `Não foi possível capturar foto da poda: ${err instanceof Error ? err.message : 'verifique a câmera'}`,
+        );
+        setTreeAnalyzing(false);
+        return;
       }
-    };
-    reader.readAsDataURL(file);
+      setTreeAnalyzing(false);
+    }
+    treeFileInputRef.current?.click();
+  };
+
+  const handleTreePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
     e.target.value = '';
+    if (!file) return;
+    await processTreeImageWithAi(file);
   };
 
   const handleSavePruning = async (e: React.FormEvent) => {
     e.preventDefault();
-    const targetLat = pendingPruningCoord?.lat ?? telemetry.lat;
-    const targetLng = pendingPruningCoord?.lng ?? telemetry.lng;
-    const targetElev = pendingPruningCoord?.elevation ?? telemetry.elevation;
-    const utm = pendingPruningCoord
-      ? {
-          easting: pendingPruningCoord.easting,
-          northing: pendingPruningCoord.northing,
-          zone: pendingPruningCoord.utmZone,
-          hemisphere: pendingPruningCoord.utmHemisphere,
-        }
-      : latLngToUtm(targetLat, targetLng, project.utmZone);
-    const code = `PD-${String(prunings.length + 1).padStart(3, '0')}`;
+    if (podaSaving) return;
+    setPodaPhotoError('');
+    setPodaSaving(true);
+    try {
+      const targetLat = pendingPruningCoord?.lat ?? telemetry.lat;
+      const targetLng = pendingPruningCoord?.lng ?? telemetry.lng;
+      const targetElev = pendingPruningCoord?.elevation ?? telemetry.elevation;
+      const utm = pendingPruningCoord
+        ? {
+            easting: pendingPruningCoord.easting,
+            northing: pendingPruningCoord.northing,
+            zone: pendingPruningCoord.utmZone,
+            hemisphere: pendingPruningCoord.utmHemisphere,
+          }
+        : latLngToUtm(targetLat, targetLng, project.utmZone);
+      const code = `PD-${String(prunings.length + 1).padStart(3, '0')}`;
 
-    let finalPhoto = podaStampedPhoto;
-    let finalThumb = podaThumbPhoto;
-    if (podaRawPhoto) {
-      const reStamped = await renderPruningWatermarkedPhoto(podaRawPhoto, {
-        projectName: project.name,
+      const record = normalizePruningPhotos({
+        id: `poda-${Date.now()}`,
+        projectId: project.id,
         code,
         species,
         scientificName: scientificName || undefined,
         treeSize,
         estimatedHeightM,
-        pruningType,
         distanceMtM: distMt,
         distanceBtM: distBt,
+        pruningType,
+        networkRisk: treeAi?.networkContactRisk,
+        lat: targetLat,
+        lng: targetLng,
         easting: utm.easting,
         northing: utm.northing,
-        utmZone: utm.zone,
-        utmHemisphere: utm.hemisphere,
         elevation: targetElev,
-        capturedAt: new Date().toISOString(),
+        photos: podaDraftPhoto ? [podaDraftPhoto] : undefined,
+        aiAnalysis: treeAi ?? undefined,
         notes: podaNotes,
+        createdAt: new Date().toISOString(),
       });
-      finalPhoto = reStamped.dataUrl;
-      finalThumb = reStamped.thumbnailDataUrl;
-    }
 
-    await onAddPruning({
-      id: `poda-${Date.now()}`,
-      projectId: project.id,
-      code,
-      species,
-      scientificName: scientificName || undefined,
-      treeSize,
-      estimatedHeightM,
-      distanceMtM: distMt,
-      distanceBtM: distBt,
-      pruningType,
-      networkRisk: treeAi?.networkContactRisk,
-      lat: targetLat,
-      lng: targetLng,
-      easting: utm.easting,
-      northing: utm.northing,
-      elevation: targetElev,
-      photoDataUrl: finalPhoto || undefined,
-      photoThumbnailDataUrl: finalThumb || undefined,
-      aiAnalysis: treeAi ?? undefined,
-      notes: podaNotes,
-      createdAt: new Date().toISOString(),
-    });
-    onClearPendingPruningCoord?.();
-    setPodaNotes('');
-    setScientificName('');
-    setPodaRawPhoto('');
-    setPodaStampedPhoto('');
-    setPodaThumbPhoto('');
-    setTreeAi(null);
+      await onAddPruning(record);
+      onClearPendingPruningCoord?.();
+      setPodaNotes('');
+      setScientificName('');
+      setPodaDraftPhoto(null);
+      setTreeAi(null);
+    } catch (err) {
+      setPodaPhotoError(
+        `Erro ao salvar poda: ${err instanceof Error ? err.message : 'tente novamente'}`,
+      );
+    } finally {
+      setPodaSaving(false);
+    }
   };
 
   const resetDropForm = () => {
@@ -1228,18 +1344,18 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                   <button
                     type="button"
                     disabled={treeAnalyzing}
-                    onClick={() => treeFileInputRef.current?.click()}
+                    onClick={() => void handleCaptureTreeCamera()}
                     className="px-3 py-1.5 rounded-xl bg-purple-600 text-white font-bold text-xs flex items-center gap-1.5 shadow disabled:opacity-50"
                   >
                     <Camera className="w-3.5 h-3.5" />
                     {treeAnalyzing
-                      ? 'Identificando IA...'
+                      ? 'Processando 2K / IA...'
                       : 'Identificar Árvore por Foto (IA)'}
                   </button>
                   <button
                     type="button"
                     disabled={treeAnalyzing}
-                    onClick={() => processTreeImageWithAi(generateSimulatedTreePhoto())}
+                    onClick={() => void processTreeImageWithAi(generateSimulatedTreePhoto())}
                     className="px-2.5 py-1.5 rounded-xl border border-emerald-500/40 text-emerald-400 font-semibold text-xs flex items-center gap-1"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
@@ -1250,7 +1366,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                     type="file"
                     accept="image/*"
                     capture="environment"
-                    onChange={handleTreePhotoUpload}
+                    onChange={(e) => void handleTreePhotoUpload(e)}
                     className="hidden"
                   />
                 </div>
@@ -1295,10 +1411,16 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                 </div>
               )}
 
-              {podaStampedPhoto && (
+              {podaPhotoError && (
+                <div className="rounded-xl border border-red-500/50 bg-red-500/15 px-3 py-2 text-xs text-red-300 font-semibold">
+                  {podaPhotoError}
+                </div>
+              )}
+
+              {podaDraftPhoto && (
                 <div className="rounded-xl overflow-hidden border border-emerald-500/40 bg-black">
                   <img
-                    src={podaStampedPhoto}
+                    src={resolveAttachedPhotoPreviewSrc(podaDraftPhoto)}
                     alt="Foto da árvore carimbada"
                     className="w-full max-h-56 object-contain"
                   />
@@ -1365,9 +1487,10 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                 />
                 <button
                   type="submit"
-                  className="px-4 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-black"
+                  disabled={podaSaving || treeAnalyzing}
+                  className="px-4 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-black disabled:opacity-50"
                 >
-                  Salvar Poda GPS
+                  {podaSaving ? 'Salvando...' : 'Salvar Poda GPS'}
                 </button>
               </div>
             </form>
@@ -1422,6 +1545,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                           hemisphere: project.utmHemisphere,
                         }}
                         compact
+                        usePruning2kCapture
                         captionSuggestions={[
                           'Copa da árvore',
                           'Contato com rede MT',
@@ -1429,26 +1553,58 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = ({
                           'Tronco / Base',
                           'Vista geral',
                         ]}
-                        stampPhoto={async (raw, ctx) =>
-                          renderPruningWatermarkedPhoto(raw, {
-                            projectName: project.name,
-                            code: ctx.label,
-                            species: pd.species,
-                            scientificName: pd.scientificName,
-                            treeSize: pd.treeSize,
-                            estimatedHeightM: pd.estimatedHeightM,
-                            pruningType: pd.pruningType,
-                            distanceMtM: pd.distanceMtM,
-                            distanceBtM: pd.distanceBtM,
-                            easting: pd.easting,
-                            northing: pd.northing,
-                            utmZone: project.utmZone,
-                            utmHemisphere: project.utmHemisphere,
-                            elevation: pd.elevation,
-                            capturedAt: new Date().toISOString(),
-                            notes: pd.notes,
-                          })
-                        }
+                        stampPhoto={async (raw, ctx) => {
+                          const stamped = await renderPruningWatermarkedPhoto(
+                            raw,
+                            {
+                              projectName: project.name,
+                              code: ctx.label,
+                              species: pd.species,
+                              scientificName: pd.scientificName,
+                              treeSize: pd.treeSize,
+                              estimatedHeightM: pd.estimatedHeightM,
+                              pruningType: pd.pruningType,
+                              distanceMtM: pd.distanceMtM,
+                              distanceBtM: pd.distanceBtM,
+                              easting: pd.easting,
+                              northing: pd.northing,
+                              utmZone: project.utmZone,
+                              utmHemisphere: project.utmHemisphere,
+                              elevation: pd.elevation,
+                              capturedAt: new Date().toISOString(),
+                              notes: pd.notes,
+                            },
+                            {
+                              maxDimension: PRUNING_MAX_PHOTO_DIMENSION,
+                              jpegQuality: PRUNING_JPEG_QUALITY,
+                            },
+                          );
+                          const photoId = `aph-${Date.now()}-${ctx.index}`;
+                          const stored = await persistPruningPhotoToDataDir(
+                            project.id,
+                            project.name,
+                            pd.code,
+                            stamped.dataUrl,
+                            pdPhotos
+                              .map((p) => p.fileName)
+                              .filter((f): f is string => Boolean(f)),
+                            photoId,
+                          );
+                          const isNativeDisk =
+                            Boolean(stored.localFileUri) &&
+                            Capacitor.isNativePlatform();
+                          return {
+                            dataUrl: isNativeDisk ? '' : stamped.dataUrl,
+                            thumbnailDataUrl: isNativeDisk
+                              ? undefined
+                              : stamped.thumbnailDataUrl,
+                            localFileUri: stored.localFileUri,
+                            fileName: stored.fileName,
+                            relativePath: stored.relativePath,
+                            displayUrl: stored.displayUrl,
+                            projectId: project.id,
+                          };
+                        }}
                         onChange={(nextPhotos) =>
                           onUpdatePruning(
                             normalizePruningPhotos({ ...pd, photos: nextPhotos }),

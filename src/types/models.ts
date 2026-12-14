@@ -589,6 +589,11 @@ export interface AttachedPhoto {
   id: string;
   dataUrl: string;
   thumbnailDataUrl?: string;
+  localFileUri?: string;
+  fileName?: string;
+  relativePath?: string;
+  displayUrl?: string;
+  projectId?: string;
   timestamp: string;
   utm?: {
     easting: number;
@@ -806,6 +811,9 @@ export interface PruningRecord {
   elevation: number;
   photoDataUrl?: string;
   photoThumbnailDataUrl?: string;
+  photoFileName?: string;
+  photoRelativePath?: string;
+  photoLocalFileUri?: string;
   photos?: AttachedPhoto[];
   aiAnalysis?: TreeAiAnalysis;
   notes: string;

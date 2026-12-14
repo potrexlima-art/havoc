@@ -2,6 +2,8 @@ import { Capacitor } from '@capacitor/core';
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { sanitizeFilename, triggerBlobDownload } from './downloadHelper';
+import { readPhotoDataUrlFromDisk } from '../nativeCameraService';
+import { dataUrlToUint8Array } from './types';
 import {
   isElectronDesktop,
   saveFileNativeDesktop,
@@ -18,7 +20,10 @@ function buildExtensionFilters(filename: string) {
     kmz: 'Google Earth KMZ (.kmz)',
     docx: 'Documento Word (.docx)',
     xlsx: 'Planilha Excel (.xlsx)',
+    csv: 'Planilha CSV (.csv)',
     png: 'Imagem PNG (.png)',
+    jpg: 'Imagem JPEG (.jpg)',
+    jpeg: 'Imagem JPEG (.jpeg)',
   };
   if (ext && map[ext]) {
     return [{ name: map[ext], extensions: [ext] }];
@@ -88,47 +93,34 @@ export async function exportFileNativeOrWeb(opts: {
   }
 
   if (Capacitor.isNativePlatform()) {
+    const safeFileName = filename.replace(/[\\/]+/g, '_');
     const base64Data = await blobToBase64(blob);
-    let savedPath = `Cache/${filename}`;
-    let savedUri: string | undefined;
-    try {
-      const docRes = await Filesystem.writeFile({
-        path: `Havoc/${filename}`,
-        data: base64Data,
-        directory: Directory.Documents,
-        recursive: true,
-      });
-      savedPath = `Documents/Havoc/${filename}`;
-      savedUri = docRes.uri;
-    } catch {
-      // Fallback to Cache if Documents write is restricted on older Android builds
-    }
 
     const writeRes = await Filesystem.writeFile({
-      path: filename,
+      path: safeFileName,
       data: base64Data,
       directory: Directory.Cache,
     });
-    const uriRes = await Filesystem.getUri({
-      path: filename,
+    const uriResult = await Filesystem.getUri({
+      path: safeFileName,
       directory: Directory.Cache,
     }).catch(() => ({ uri: writeRes.uri }));
 
     try {
       await Share.share({
-        title: filename,
-        files: [uriRes.uri],
-        dialogTitle: dialogTitle ?? `Compartilhar / Salvar ${filename}`,
+        title: safeFileName,
+        url: uriResult.uri,
+        dialogTitle: dialogTitle ?? 'Exportar / Salvar arquivo',
       });
     } catch {
-      // User canceled Share dialog; file remains safely saved on device
+      // Usuário cancelou a folha de compartilhamento; arquivo permanece salvo no Cache
     }
 
     return {
       mode: 'NATIVE_SHARE',
-      filename,
-      uri: savedUri ?? uriRes.uri,
-      savedPath,
+      filename: safeFileName,
+      uri: uriResult.uri,
+      savedPath: `Cache/${safeFileName}`,
     };
   }
 
@@ -166,48 +158,33 @@ export async function exportTextFileNativeOrWeb(
   }
 
   if (Capacitor.isNativePlatform()) {
-    let savedPath = `Cache/${filename}`;
-    let savedUri: string | undefined;
-    try {
-      const docRes = await Filesystem.writeFile({
-        path: `Havoc/${filename}`,
-        data: content,
-        directory: Directory.Documents,
-        encoding: Encoding.UTF8,
-        recursive: true,
-      });
-      savedPath = `Documents/Havoc/${filename}`;
-      savedUri = docRes.uri;
-    } catch {
-      // Fallback to Cache if Documents is unavailable
-    }
-
+    const safeFileName = filename.replace(/[\\/]+/g, '_');
     const cacheRes = await Filesystem.writeFile({
-      path: filename,
+      path: safeFileName,
       data: content,
       directory: Directory.Cache,
       encoding: Encoding.UTF8,
     });
-    const uriRes = await Filesystem.getUri({
-      path: filename,
+    const uriResult = await Filesystem.getUri({
+      path: safeFileName,
       directory: Directory.Cache,
     }).catch(() => ({ uri: cacheRes.uri }));
 
     try {
       await Share.share({
-        title: filename,
-        files: [uriRes.uri],
-        dialogTitle: dialogTitle ?? `Salvar / Compartilhar ${filename}`,
+        title: safeFileName,
+        url: uriResult.uri,
+        dialogTitle: dialogTitle ?? 'Exportar / Salvar arquivo',
       });
     } catch {
-      // Share dismissal should not abort export after persisting to storage
+      // Usuário cancelou a folha de compartilhamento; arquivo permanece salvo no Cache
     }
 
     return {
       mode: 'NATIVE_SHARE',
-      filename,
-      uri: savedUri ?? uriRes.uri,
-      savedPath,
+      filename: safeFileName,
+      uri: uriResult.uri,
+      savedPath: `Cache/${safeFileName}`,
     };
   }
 
@@ -218,4 +195,122 @@ export async function exportTextFileNativeOrWeb(
     filename,
     savedPath: filename,
   };
+}
+
+/**
+ * Exporta uma foto `.jpg` individual diretamente do armazenamento físico sem recomprimir,
+ * gravando em `Directory.Cache`, obtendo `Filesystem.getUri` e abrindo `Share.share` no Android.
+ */
+export async function exportRawPhotoNativeOrWeb(opts: {
+  filename: string;
+  dataUrl?: string;
+  relativePath?: string;
+  localFileUri?: string;
+  photoId?: string;
+  projectId?: string;
+  dialogTitle?: string;
+}): Promise<NativeExportResult> {
+  const safeFileName = (opts.filename || 'foto.jpg').replace(/[\\/]+/g, '_');
+
+  if (Capacitor.isNativePlatform()) {
+    let copied = false;
+    if (opts.relativePath) {
+      try {
+        await Filesystem.copy({
+          from: opts.relativePath,
+          directory: Directory.Data,
+          to: safeFileName,
+          toDirectory: Directory.Cache,
+        });
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (!copied && opts.localFileUri) {
+      try {
+        await Filesystem.copy({
+          from: opts.localFileUri,
+          to: safeFileName,
+          toDirectory: Directory.Cache,
+        });
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (!copied) {
+      const diskDataUrl =
+        (opts.dataUrl && opts.dataUrl.startsWith('data:image/')
+          ? opts.dataUrl
+          : null) ??
+        (await readPhotoDataUrlFromDisk({
+          id: opts.photoId || safeFileName,
+          dataUrl: opts.dataUrl,
+          relativePath: opts.relativePath,
+          localFileUri: opts.localFileUri,
+          fileName: safeFileName,
+          projectId: opts.projectId,
+        }));
+      if (!diskDataUrl) {
+        throw new Error('Arquivo físico da foto não encontrado no armazenamento.');
+      }
+      const base64 = diskDataUrl.includes(',')
+        ? diskDataUrl.split(',')[1] ?? ''
+        : diskDataUrl;
+      await Filesystem.writeFile({
+        path: safeFileName,
+        data: base64,
+        directory: Directory.Cache,
+      });
+    }
+
+    const uriResult = await Filesystem.getUri({
+      path: safeFileName,
+      directory: Directory.Cache,
+    });
+
+    try {
+      await Share.share({
+        title: safeFileName,
+        url: uriResult.uri,
+        dialogTitle: opts.dialogTitle ?? 'Exportar / Salvar arquivo',
+      });
+    } catch {
+      // Usuário cancelou a folha de compartilhamento
+    }
+
+    return {
+      mode: 'NATIVE_SHARE',
+      filename: safeFileName,
+      uri: uriResult.uri,
+      savedPath: `Cache/${safeFileName}`,
+    };
+  }
+
+  const rawDataUrl =
+    (opts.dataUrl && opts.dataUrl.startsWith('data:image/') ? opts.dataUrl : null) ??
+    (await readPhotoDataUrlFromDisk({
+      id: opts.photoId || safeFileName,
+      dataUrl: opts.dataUrl,
+      relativePath: opts.relativePath,
+      localFileUri: opts.localFileUri,
+      fileName: safeFileName,
+      projectId: opts.projectId,
+    }));
+  if (!rawDataUrl || !rawDataUrl.startsWith('data:image/')) {
+    throw new Error('Foto indisponível para exportação.');
+  }
+  const bytes = dataUrlToUint8Array(rawDataUrl);
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy], { type: 'image/jpeg' });
+  return exportFileNativeOrWeb({
+    filename: safeFileName,
+    blob,
+    mimeType: 'image/jpeg',
+    dialogTitle: opts.dialogTitle ?? `Exportar Foto (${safeFileName})`,
+  });
 }

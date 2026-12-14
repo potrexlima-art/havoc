@@ -1110,38 +1110,123 @@ export async function generatePruningsDossierZipBlob(
   bundle: ExportBundle,
   opts?: { includeWatermark?: boolean },
 ): Promise<Blob> {
+  const hydratedBundle = await hydrateBundlePhotosFromDisk(bundle);
   const zip = new JSZip();
-  const safeName = sanitizeFilename(bundle.project.name) || 'Servico';
+  const safeName = sanitizeFilename(hydratedBundle.project.name) || 'Servico';
   zip.file(
     '05_Relatorio_Tecnico_e_Fotografico_Podas.pdf',
-    generatePruningsReportAndPhotoPdfBlob(bundle, opts),
+    generatePruningsReportAndPhotoPdfBlob(hydratedBundle, opts),
   );
-  zip.file(`06_Podas_${safeName}.kml`, generatePruningsOnlyKmlString(bundle));
-  appendPruningPhotosToFolder(zip.folder('fotos/Podas'), bundle);
+  zip.file(
+    `06_Podas_${safeName}.kml`,
+    generatePruningsOnlyKmlString(hydratedBundle),
+  );
+  appendPruningPhotosToFolder(zip.folder('fotos/Podas'), hydratedBundle);
   return zip.generateAsync({ type: 'blob' });
 }
 
 async function hydrateBundlePhotosFromDisk(
   bundle: ExportBundle,
 ): Promise<ExportBundle> {
-  if (!bundle.photos || bundle.photos.length === 0) return bundle;
-  let changed = false;
-  const hydratedPhotos = await Promise.all(
-    bundle.photos.map(async (ph) => {
-      if (ph.dataUrl && ph.dataUrl.startsWith('data:image/')) return ph;
-      const diskDataUrl = await readPhotoDataUrlFromDisk(ph);
-      if (diskDataUrl && diskDataUrl.startsWith('data:image/')) {
-        changed = true;
-        return {
-          ...ph,
-          dataUrl: diskDataUrl,
-          thumbnailDataUrl: ph.thumbnailDataUrl || diskDataUrl,
-        };
+  let photosChanged = false;
+  const hydratedPhotos = [];
+  for (const ph of bundle.photos ?? []) {
+    if (ph.dataUrl && ph.dataUrl.startsWith('data:image/')) {
+      hydratedPhotos.push(ph);
+      continue;
+    }
+    const diskDataUrl = await readPhotoDataUrlFromDisk(ph);
+    if (diskDataUrl && diskDataUrl.startsWith('data:image/')) {
+      photosChanged = true;
+      hydratedPhotos.push({
+        ...ph,
+        dataUrl: diskDataUrl,
+        thumbnailDataUrl: ph.thumbnailDataUrl || diskDataUrl,
+      });
+    } else {
+      hydratedPhotos.push(ph);
+    }
+  }
+
+  let pruningsChanged = false;
+  const hydratedPrunings = [];
+  for (const pd of bundle.prunings ?? []) {
+    const existingList = pd.photos ?? [];
+    if (existingList.length === 0) {
+      if (
+        !pd.photoDataUrl &&
+        (pd.photoLocalFileUri || pd.photoRelativePath || pd.photoFileName)
+      ) {
+        const diskUrl = await readPhotoDataUrlFromDisk({
+          id: `${pd.id}-legacy`,
+          relativePath: pd.photoRelativePath,
+          localFileUri: pd.photoLocalFileUri,
+          fileName: pd.photoFileName,
+          projectId: pd.projectId || bundle.project.id,
+        });
+        if (diskUrl && diskUrl.startsWith('data:image/')) {
+          pruningsChanged = true;
+          hydratedPrunings.push({
+            ...pd,
+            photoDataUrl: diskUrl,
+            photoThumbnailDataUrl: pd.photoThumbnailDataUrl || diskUrl,
+          });
+          continue;
+        }
       }
-      return ph;
-    }),
-  );
-  return changed ? { ...bundle, photos: hydratedPhotos } : bundle;
+      hydratedPrunings.push(pd);
+      continue;
+    }
+
+    let listChanged = false;
+    const nextList = [];
+    for (const ph of existingList) {
+      if (ph.dataUrl && ph.dataUrl.startsWith('data:image/')) {
+        nextList.push(ph);
+        continue;
+      }
+      const diskUrl = await readPhotoDataUrlFromDisk({
+        id: ph.id,
+        dataUrl: ph.dataUrl,
+        relativePath: ph.relativePath,
+        localFileUri: ph.localFileUri,
+        fileName: ph.fileName,
+        projectId: ph.projectId || pd.projectId || bundle.project.id,
+      });
+      if (diskUrl && diskUrl.startsWith('data:image/')) {
+        listChanged = true;
+        pruningsChanged = true;
+        nextList.push({
+          ...ph,
+          dataUrl: diskUrl,
+          thumbnailDataUrl: ph.thumbnailDataUrl || diskUrl,
+        });
+      } else {
+        nextList.push(ph);
+      }
+    }
+
+    if (listChanged) {
+      hydratedPrunings.push({
+        ...pd,
+        photos: nextList,
+        photoDataUrl: nextList[0]?.dataUrl || pd.photoDataUrl,
+        photoThumbnailDataUrl:
+          nextList[0]?.thumbnailDataUrl ||
+          nextList[0]?.dataUrl ||
+          pd.photoThumbnailDataUrl,
+      });
+    } else {
+      hydratedPrunings.push(pd);
+    }
+  }
+
+  if (!photosChanged && !pruningsChanged) return bundle;
+  return {
+    ...bundle,
+    photos: photosChanged ? hydratedPhotos : bundle.photos,
+    prunings: pruningsChanged ? hydratedPrunings : bundle.prunings,
+  };
 }
 
 /**

@@ -560,7 +560,10 @@ export async function generateKmzBlob(bundle: ExportBundle): Promise<Blob> {
     const embeddedForPruning: KmzPhotoRefEntry[] = [];
 
     for (const ph of candidates) {
-      const bytes = await resolvePhotoBytes(ph);
+      const bytes = await resolvePhotoBytes({
+        ...ph,
+        projectId: ph.projectId || pd.projectId || bundle.project.id,
+      });
       if (!bytes || bytes.byteLength === 0) continue;
 
       const base =

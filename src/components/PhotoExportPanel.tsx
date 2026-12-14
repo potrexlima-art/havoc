@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   Camera,
   CheckSquare,
@@ -11,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   collectAllProjectPhotos,
+  exportSinglePhotoNativeOrWeb,
   generatePhotosZipBlob,
   savePhotosToDeviceGallery,
   type UnifiedGalleryPhotoItem,
@@ -125,6 +127,30 @@ export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = ({
     } catch (err) {
       setStatusMsg(
         `Erro ao salvar fotos: ${err instanceof Error ? err.message : 'desconhecido'}`,
+      );
+    } finally {
+      setBusyMsg('');
+    }
+  };
+
+  const resolvePreviewSrc = (item: UnifiedGalleryPhotoItem): string => {
+    if (item.localFileUri && Capacitor.isNativePlatform()) {
+      return Capacitor.convertFileSrc(item.localFileUri);
+    }
+    return item.dataUrl || item.thumbnailDataUrl || item.localFileUri || '';
+  };
+
+  const handleSaveSinglePhoto = async (item: UnifiedGalleryPhotoItem) => {
+    setBusyMsg(`Preparando ${item.filename}...`);
+    setStatusMsg('');
+    try {
+      const res = await exportSinglePhotoNativeOrWeb(item);
+      setStatusMsg(
+        `Foto "${item.filename}" pronta para salvar/compartilhar (${res.savedPath || res.filename}).`,
+      );
+    } catch (err) {
+      setStatusMsg(
+        `Erro ao exportar foto: ${err instanceof Error ? err.message : 'desconhecido'}`,
       );
     } finally {
       setBusyMsg('');
@@ -261,7 +287,7 @@ export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = ({
                     title="Abrir em tela cheia"
                   >
                     <img
-                      src={item.dataUrl || item.thumbnailDataUrl}
+                      src={resolvePreviewSrc(item)}
                       alt={item.filename}
                       className="w-full h-32 object-cover"
                     />
@@ -307,8 +333,9 @@ export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => void savePhotosToDeviceGallery(bundle.project.name, [item])}
-                    className="w-full mt-1 py-1 rounded-lg border border-slate-700 hover:border-amber-500 text-[10px] font-bold flex items-center justify-center gap-1"
+                    disabled={Boolean(busyMsg)}
+                    onClick={() => void handleSaveSinglePhoto(item)}
+                    className="w-full mt-1 py-1 rounded-lg border border-slate-700 hover:border-amber-500 text-[10px] font-bold flex items-center justify-center gap-1 disabled:opacity-40"
                   >
                     <Download className="w-3 h-3" />
                     Salvar Foto
@@ -333,7 +360,7 @@ export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = ({
             <X className="w-5 h-5" />
           </button>
           <img
-            src={fullscreen.dataUrl}
+            src={resolvePreviewSrc(fullscreen)}
             alt={fullscreen.filename}
             className="max-w-full max-h-[82vh] object-contain rounded-lg"
           />
