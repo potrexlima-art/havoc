@@ -49,6 +49,7 @@ function drawTechnicalHudOverlay(
   w: number,
   h: number,
   meta: WatermarkMeta,
+  opaqueFooter = false,
 ) {
   const baseFont = Math.max(16, Math.round(w * 0.022));
   const titleFont = Math.round(baseFont * 1.12);
@@ -71,11 +72,31 @@ function drawTechnicalHudOverlay(
     bodyFont +
     (obsLine ? lineGap + smallFont : 0) +
     pad * 0.65;
-  const barHeight = Math.max(Math.round(h * 0.22), Math.round(requiredBarHeight));
+  const requiredWithObs =
+    accentH +
+    pad * 0.65 +
+    titleFont +
+    lineGap +
+    bodyFont +
+    lineGap +
+    bodyFont +
+    lineGap +
+    bodyFont +
+    lineGap +
+    smallFont +
+    pad * 0.65;
+  const barHeight = Math.max(
+    Math.round(h * 0.22),
+    Math.round(
+      opaqueFooter
+        ? Math.max(requiredBarHeight, requiredWithObs)
+        : requiredBarHeight,
+    ),
+  );
   const y0 = h - barHeight;
 
-  // Dark translucent footer band
-  ctx.fillStyle = 'rgba(9, 13, 24, 0.86)';
+  // Dark translucent footer band (or solid opaque band when re-stamping over an existing watermark)
+  ctx.fillStyle = opaqueFooter ? '#090D18' : 'rgba(9, 13, 24, 0.86)';
   ctx.fillRect(0, y0, w, barHeight);
 
   // Accent bar in CEMIG status color
@@ -148,10 +169,12 @@ function drawTechnicalHudOverlay(
 }
 
 export interface RenderWatermarkedPhotoOptions {
-  /** Teto técnico máximo no lado maior para WebView (padrão: 4096px) */
+  /** Teto técnico máximo no lado maior para WebView (padrão: 4096px; 0 = preservar 100% original) */
   maxDimension?: number;
   /** Qualidade JPEG (padrão: 0.96) */
   jpegQuality?: number;
+  /** Pinta faixa inferior 100% opaca ao recarimbar imagem já marcada */
+  opaqueFooter?: boolean;
 }
 
 export async function renderWatermarkedPhoto(
@@ -181,7 +204,7 @@ export async function renderWatermarkedPhoto(
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, w, h);
-    drawTechnicalHudOverlay(ctx, w, h, meta);
+    drawTechnicalHudOverlay(ctx, w, h, meta, Boolean(options?.opaqueFooter));
 
     const quality = options?.jpegQuality ?? DEFAULT_JPEG_QUALITY;
     const dataUrl = canvas.toDataURL('image/jpeg', quality);

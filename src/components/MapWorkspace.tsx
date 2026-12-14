@@ -22,6 +22,7 @@ import {
   FileUp,
   Layers,
   Link2,
+  LocateFixed,
   MapPinPlus,
   Mic,
   Mountain,
@@ -62,6 +63,10 @@ import {
   createOfflineAwareTileLayer,
   type OfflineBounds,
 } from '../lib/offlineTileCache';
+import {
+  loadMapViewport,
+  saveMapViewport,
+} from '../lib/mapViewportStorage';
 import { OfflineMapsPanel } from './OfflineMapsPanel';
 import {
   generateContours,
@@ -108,6 +113,7 @@ interface MapWorkspaceProps {
   mbtiles: MbTilesArchive | null;
   settings: AppSettings;
   focusLatLng?: { lat: number; lng: number } | null;
+  onClearFocusLatLng?: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onUploadDemFile: (file: File) => Promise<void>;
   onUploadMbTilesFile: (file: File) => Promise<void>;
@@ -190,6 +196,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
   mbtiles,
   settings,
   focusLatLng,
+  onClearFocusLatLng,
   onUpdateSettings,
   onUploadDemFile,
   onUploadMbTilesFile,
@@ -236,6 +243,10 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
   const [showLayerMenu, setShowLayerMenu] = useState(false);
   const [showOfflinePanel, setShowOfflinePanel] = useState(false);
   const [offlineStatusLabel, setOfflineStatusLabel] = useState<string | null>(null);
+  const hasResolvedInitialViewRef = useRef(false);
+  const userMovedMapRef = useRef(false);
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
 
   const getCurrentMapBounds = useCallback((): OfflineBounds | null => {
     const map = mapRef.current;
@@ -447,15 +458,59 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
     return renderHypsometryDataUrl(dem);
   }, [dem, settings.showHypsometry]);
 
+  const getValidServicePoints = (list: SurveyPoint[]): SurveyPoint[] =>
+    list.filter(
+      (p) =>
+        Number.isFinite(p.lat) &&
+        Number.isFinite(p.lng) &&
+        (Math.abs(p.lat) > 0.0001 || Math.abs(p.lng) > 0.0001),
+    );
+
+  const fitServicePointsOnMap = (
+    map: L.Map,
+    list: SurveyPoint[],
+    animate: boolean,
+  ): boolean => {
+    const valid = getValidServicePoints(list);
+    if (valid.length === 0) return false;
+    if (valid.length === 1) {
+      map.setView([valid[0].lat, valid[0].lng], 19, { animate });
+      return true;
+    }
+    const bounds = L.latLngBounds(
+      valid.map((p) => [p.lat, p.lng] as [number, number]),
+    );
+    map.fitBounds(bounds, {
+      padding: [48, 48],
+      maxZoom: 19,
+      animate,
+    });
+    return true;
+  };
+
   // Initialize Leaflet map once with tablet 60FPS Canvas + GPU flags + keyboard focus guard
   useEffect(() => {
     const container = mapContainerRef.current;
     if (!container || mapRef.current) return;
 
     const initT = getLiveTelemetry();
+    const savedVp = loadMapViewport(projectIdRef.current);
+    const validInitialPts = getValidServicePoints(pointsRef.current);
+
+    let initialCenter: [number, number] = [initT.lat, initT.lng];
+    let initialZoom = 18;
+    if (savedVp) {
+      initialCenter = [savedVp.lat, savedVp.lng];
+      initialZoom = savedVp.zoom;
+      hasResolvedInitialViewRef.current = true;
+    } else if (validInitialPts.length > 0) {
+      initialCenter = [validInitialPts[0].lat, validInitialPts[0].lng];
+      initialZoom = 19;
+    }
+
     const map = L.map(container, {
-      center: [initT.lat, initT.lng],
-      zoom: 18,
+      center: initialCenter,
+      zoom: initialZoom,
       zoomControl: false,
       maxZoom: 23,
       preferCanvas: true,
@@ -464,6 +519,17 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
       markerZoomAnimation: false,
       inertiaDeceleration: 3000,
     });
+
+    if (!savedVp && validInitialPts.length > 0) {
+      fitServicePointsOnMap(map, validInitialPts, false);
+      hasResolvedInitialViewRef.current = true;
+      const c = map.getCenter();
+      saveMapViewport(projectIdRef.current, {
+        lat: c.lat,
+        lng: c.lng,
+        zoom: map.getZoom(),
+      });
+    }
 
     L.control.zoom({ position: 'bottomleft' }).addTo(map);
     L.control.scale({ metric: true, imperial: false, position: 'bottomleft' }).addTo(map);
@@ -505,6 +571,14 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
     }
 
     return () => {
+      if (hasResolvedInitialViewRef.current || userMovedMapRef.current) {
+        const c = map.getCenter();
+        saveMapViewport(projectIdRef.current, {
+          lat: c.lat,
+          lng: c.lng,
+          zoom: map.getZoom(),
+        });
+      }
       document.removeEventListener('focusin', onFocusIn);
       document.removeEventListener('focusout', onFocusOut);
       clearTimeout(resizeTimer);
@@ -520,6 +594,27 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
       setMapReady(false);
     };
   }, []);
+
+  // Centraliza automaticamente no levantamento quando pontos carregam e não há viewport salvo
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    if (hasResolvedInitialViewRef.current || userMovedMapRef.current) return;
+    if (loadMapViewport(projectId)) {
+      hasResolvedInitialViewRef.current = true;
+      return;
+    }
+    const validPts = getValidServicePoints(points);
+    if (validPts.length > 0 && fitServicePointsOnMap(map, validPts, false)) {
+      hasResolvedInitialViewRef.current = true;
+      const c = map.getCenter();
+      saveMapViewport(projectId, {
+        lat: c.lat,
+        lng: c.lng,
+        zoom: map.getZoom(),
+      });
+    }
+  }, [points, mapReady, projectId]);
 
   const buildManualTargetAt = (lat: number, lng: number): CapturedCoordTarget => {
     const utm = latLngToUtm(lat, lng, utmZone);
@@ -743,17 +838,41 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
       captureAtRef.current(ev.latlng.lat, ev.latlng.lng);
     };
 
-    const onMoveStart = () => beginAppInteraction();
+    const onMoveStart = () => {
+      beginAppInteraction();
+      userMovedMapRef.current = true;
+      hasResolvedInitialViewRef.current = true;
+    };
     const onMoveEnd = () => {
       endAppInteraction();
       syncCenter();
       setBoundsVersion((v) => v + 1);
+      if (hasResolvedInitialViewRef.current || userMovedMapRef.current) {
+        const c = map.getCenter();
+        saveMapViewport(projectIdRef.current, {
+          lat: c.lat,
+          lng: c.lng,
+          zoom: map.getZoom(),
+        });
+      }
     };
-    const onZoomStart = () => beginAppInteraction();
+    const onZoomStart = () => {
+      beginAppInteraction();
+      userMovedMapRef.current = true;
+      hasResolvedInitialViewRef.current = true;
+    };
     const onZoomEnd = () => {
       endAppInteraction();
       syncCenter();
       setBoundsVersion((v) => v + 1);
+      if (hasResolvedInitialViewRef.current || userMovedMapRef.current) {
+        const c = map.getCenter();
+        saveMapViewport(projectIdRef.current, {
+          lat: c.lat,
+          lng: c.lng,
+          zoom: map.getZoom(),
+        });
+      }
     };
 
     syncCenter();
@@ -1280,32 +1399,65 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
     return subscribeTelemetry(syncGpsMarker);
   }, [gpsEnabled, mapReady]);
 
-  // Modo Escritório: alterna para Mira livre e habilita arraste sem pulos de GPS
+  // Modo Escritório: garante Mira desligada por padrão e habilita arraste sem pulos de GPS
   useEffect(() => {
     if (!gpsEnabled) {
-      setCaptureMode('MANUAL_CROSSHAIR');
+      setCaptureMode('GPS_RTK');
       setDragPolesEnabled(true);
     }
   }, [gpsEnabled]);
 
-  // Focus map when requested from PointsPanel
+  // Focus map when requested from PointsPanel or explicit GPS fix
   useEffect(() => {
     if (focusLatLng && mapRef.current && mapReady) {
       mapRef.current.setView([focusLatLng.lat, focusLatLng.lng], 19, {
         animate: true,
       });
+      hasResolvedInitialViewRef.current = true;
+      saveMapViewport(projectIdRef.current, {
+        lat: focusLatLng.lat,
+        lng: focusLatLng.lng,
+        zoom: 19,
+      });
+      onClearFocusLatLng?.();
     }
-  }, [focusLatLng, mapReady]);
+  }, [focusLatLng, mapReady, onClearFocusLatLng]);
 
   const centerOnGps = () => {
     if (!gpsEnabled) return;
     const t = getLiveTelemetry();
-    mapRef.current?.setView([t.lat, t.lng], 19, {
-      animate: true,
-    });
+    if (mapRef.current) {
+      mapRef.current.setView([t.lat, t.lng], 19, {
+        animate: true,
+      });
+      hasResolvedInitialViewRef.current = true;
+      saveMapViewport(projectIdRef.current, {
+        lat: t.lat,
+        lng: t.lng,
+        zoom: 19,
+      });
+    }
   };
 
-  const activateManualCrosshair = () => {
+  const centerOnService = () => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (fitServicePointsOnMap(map, points, true)) {
+      hasResolvedInitialViewRef.current = true;
+      const c = map.getCenter();
+      saveMapViewport(projectIdRef.current, {
+        lat: c.lat,
+        lng: c.lng,
+        zoom: map.getZoom(),
+      });
+    }
+  };
+
+  const toggleManualCrosshair = () => {
+    if (captureMode === 'MANUAL_CROSSHAIR') {
+      setCaptureMode('GPS_RTK');
+      return;
+    }
     setCaptureMode('MANUAL_CROSSHAIR');
     setDragPolesEnabled(true);
     if (settings.baseLayer === 'OSM' || settings.baseLayer === 'STREETS') {
@@ -1386,10 +1538,8 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
             <button
               type="button"
               onClick={() => {
-                if (gpsEnabled) {
-                  setCaptureMode('GPS_RTK');
-                } else {
-                  setCaptureMode('MANUAL_CROSSHAIR');
+                setCaptureMode('GPS_RTK');
+                if (!gpsEnabled) {
                   setDragPolesEnabled(true);
                 }
               }}
@@ -1397,13 +1547,13 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
                 captureMode === 'GPS_RTK' && gpsEnabled
                   ? 'bg-sky-500 text-slate-950'
                   : !gpsEnabled
-                    ? 'text-slate-500 cursor-not-allowed'
+                    ? 'text-slate-500'
                     : 'text-slate-300 hover:text-white'
               }`}
               title={
                 gpsEnabled
                   ? 'Capturar na posição GPS atual'
-                  : 'Desativado no Modo Escritório (use Mira ou clique no mapa)'
+                  : 'GPS desligado (Modo Escritório — clique em Mira se quiser usar régua manual)'
               }
             >
               <Crosshair className="w-3.5 h-3.5" />
@@ -1411,12 +1561,13 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
             </button>
             <button
               type="button"
-              onClick={activateManualCrosshair}
+              onClick={toggleManualCrosshair}
               className={`min-h-[36px] px-2.5 py-1 rounded-lg text-[10px] sm:text-[11px] font-black flex items-center gap-1 transition whitespace-nowrap flex-shrink-0 ${
                 captureMode === 'MANUAL_CROSSHAIR'
                   ? 'bg-amber-500 text-slate-950'
                   : 'text-slate-300 hover:text-white'
               }`}
+              title="Ativar/desativar Mira manual e régua de azimute/distância"
             >
               <Satellite className="w-3.5 h-3.5" />
               <span>Mira</span>
@@ -1977,6 +2128,17 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
               <span className="hidden sm:inline">Trajeto</span>
             </>
           )}
+        </button>
+
+        <button
+          type="button"
+          disabled={points.length === 0}
+          onClick={centerOnService}
+          className="h-10 px-2.5 rounded-xl bg-slate-900/95 text-amber-300 border border-slate-700 hover:border-amber-400 font-bold text-[11px] flex items-center gap-1 disabled:opacity-40"
+          title="Centralizar mapa nos pontos do serviço"
+        >
+          <LocateFixed className="w-4 h-4 text-amber-400" />
+          <span className="hidden sm:inline">Ir para o Serviço</span>
         </button>
 
         <button

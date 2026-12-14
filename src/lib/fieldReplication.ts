@@ -122,6 +122,45 @@ export function buildNextCodeFromSequence(nextSequenceNumber: number): string {
   return `PT-${String(safeSeq).padStart(3, '0')}`;
 }
 
+/**
+ * Extrai o inteiro positivo ao final do código do ponto (ex.: `PT-012` -> `12`, `P5` -> `5`, `12` -> `12`).
+ */
+export function parsePointCodeNumber(code?: string | null): number | null {
+  if (!code) return null;
+  const match = /(\d+)\s*$/.exec(code.trim());
+  if (!match) return null;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : null;
+}
+
+/**
+ * Busca o menor número inteiro positivo disponível (1, 2, 3...) que ainda não
+ * esteja em uso na lista atual de pontos do projeto, preenchendo lacunas após exclusões.
+ */
+export function findNextAvailablePointSequence(
+  points: ReadonlyArray<Pick<SurveyPoint, 'sequenceNumber' | 'code'>>,
+): number {
+  const usedNumbers = new Set<number>();
+  for (const pt of points) {
+    if (
+      typeof pt.sequenceNumber === 'number' &&
+      Number.isInteger(pt.sequenceNumber) &&
+      pt.sequenceNumber >= 1
+    ) {
+      usedNumbers.add(pt.sequenceNumber);
+    }
+    const codeNum = parsePointCodeNumber(pt.code);
+    if (codeNum !== null) {
+      usedNumbers.add(codeNum);
+    }
+  }
+  let candidate = 1;
+  while (usedNumbers.has(candidate)) {
+    candidate += 1;
+  }
+  return candidate;
+}
+
 export interface ResolvedSpanEndpoint {
   easting: number;
   northing: number;

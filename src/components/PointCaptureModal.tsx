@@ -73,7 +73,10 @@ import {
   computeVertexDeflections,
   validateAllPoleAngles,
 } from '../lib/deflectionAndSummary';
-import { extractPoleReplicationTemplate } from '../lib/fieldReplication';
+import {
+  extractPoleReplicationTemplate,
+  parsePointCodeNumber,
+} from '../lib/fieldReplication';
 import { HybridComboInput } from './HybridComboInput';
 import {
   BuildingClearanceFormSection,
@@ -927,11 +930,21 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
         )
       : existingPoint?.displacementDistanceM;
 
+    const finalCode = code.trim() || defaultCode;
+    const parsedCodeNum = parsePointCodeNumber(finalCode);
+    const resolvedSeq = existingPoint
+      ? finalCode !== existingPoint.code && parsedCodeNum !== null
+        ? parsedCodeNum
+        : seq
+      : parsedCodeNum !== null
+        ? parsedCodeNum
+        : seq;
+
     return {
       id: pointId,
       projectId: project.id,
-      code: code.trim() || defaultCode,
-      sequenceNumber: seq,
+      code: finalCode,
+      sequenceNumber: resolvedSeq,
       lat: Number(coordLat),
       lng: Number(coordLng),
       easting: Number(coordEasting),

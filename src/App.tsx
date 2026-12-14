@@ -107,6 +107,9 @@ import {
   loadPreCameraCheckpoint,
   savePreCameraCheckpoint,
 } from './lib/nativeCameraService';
+import { findNextAvailablePointSequence } from './lib/fieldReplication';
+import { loadMapViewport } from './lib/mapViewportStorage';
+import { syncPointPhotosWatermark } from './lib/photoWatermarkSync';
 import { convertKmlToProjectEntities } from './lib/kmlImporter';
 import {
   clearSyncSessionConfig,
@@ -161,6 +164,7 @@ import type {
   ManualSketchRecord,
   NetworkSpan,
   PlacedCemigBlock,
+  PointPhotoRef,
   PoleAiAnalysis,
   Project,
   ProjectCroquiSettings,
@@ -326,6 +330,8 @@ export function App() {
   const syncRevisionRef = useRef<number>(1);
   const clientConnectionRef = useRef<ActiveClientConnection | null>(null);
   const activeProjectIdRef = useRef<string>('');
+  const pointsCountRef = useRef<number>(0);
+  pointsCountRef.current = points.length;
   const lastDeltaSeqRef = useRef<number>(0);
   const hostPackageSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
@@ -384,6 +390,8 @@ export function App() {
     setVoiceDraft(null);
     setPendingPruningCoord(null);
     setPendingClearanceSeed(null);
+    setFocusLatLng(null);
+    hasAutoCenteredGpsRef.current = false;
   }, []);
 
   const loadProjectData = useCallback(
@@ -602,7 +610,10 @@ export function App() {
 
     if (!hasAutoCenteredGpsRef.current) {
       hasAutoCenteredGpsRef.current = true;
-      setFocusLatLng({ lat, lng });
+      const pid = activeProjectIdRef.current;
+      if (!loadMapViewport(pid) && pointsCountRef.current === 0) {
+        setFocusLatLng({ lat, lng });
+      }
     }
   }, []);
 
@@ -2304,19 +2315,80 @@ export function App() {
     deletedPhotoIds: string[],
   ) => {
     const existingPt = await db.points.get(point.id);
-    const mergedPhotoRefs = [...(point.photos ?? existingPt?.photos ?? [])].filter(
-      (ref) => !deletedPhotoIds.includes(ref.id),
-    );
+    const existingDbPhotos = await db.photos
+      .where('pointId')
+      .equals(point.id)
+      .toArray();
+    const photoMap = new Map<string, FieldPhoto>();
+    for (const dbPh of existingDbPhotos) {
+      if (!deletedPhotoIds.includes(dbPh.id)) {
+        photoMap.set(dbPh.id, dbPh);
+      }
+    }
     for (const np of pointPhotos) {
-      if (np.fileName && np.relativePath && !mergedPhotoRefs.some((r) => r.id === np.id)) {
-        mergedPhotoRefs.push({
-          id: np.id,
-          fileName: np.fileName,
-          relativePath: np.relativePath,
-          timestamp: np.createdAt,
-          lat: np.watermark.lat,
-          lng: np.watermark.lng,
-        });
+      if (!deletedPhotoIds.includes(np.id)) {
+        photoMap.set(np.id, np);
+      }
+    }
+    const activePointPhotos = Array.from(photoMap.values());
+
+    const pointRenumbered = Boolean(
+      existingPt &&
+        (existingPt.code !== point.code ||
+          existingPt.sequenceNumber !== point.sequenceNumber),
+    );
+    const hasStalePhotoCode = activePointPhotos.some(
+      (ph) => ph.watermark?.pointCode !== point.code,
+    );
+
+    let finalPointPhotos = pointPhotos;
+    let syncedAllPointPhotos: FieldPhoto[] | null = null;
+    let syncedPhotoRefs: PointPhotoRef[] | null = null;
+    let restampedCount = 0;
+
+    if (
+      (pointRenumbered || hasStalePhotoCode) &&
+      activePointPhotos.length > 0 &&
+      activeProject
+    ) {
+      const syncResult = await syncPointPhotosWatermark({
+        point,
+        project: activeProject,
+        photos: activePointPhotos,
+        technicianName:
+          settings.defaultSurveyorProfile?.fullName ||
+          activeProject.surveyor?.fullName ||
+          activeProject.responsibleEngineer ||
+          undefined,
+      });
+      syncedAllPointPhotos = syncResult.photos;
+      syncedPhotoRefs = syncResult.photoRefs;
+      restampedCount = syncResult.restampedCount;
+      finalPointPhotos = syncResult.photos;
+    }
+
+    const mergedPhotoRefs =
+      syncedPhotoRefs && syncedPhotoRefs.length > 0
+        ? syncedPhotoRefs
+        : [...(point.photos ?? existingPt?.photos ?? [])].filter(
+            (ref) => !deletedPhotoIds.includes(ref.id),
+          );
+    if (!syncedPhotoRefs) {
+      for (const np of finalPointPhotos) {
+        if (
+          np.fileName &&
+          np.relativePath &&
+          !mergedPhotoRefs.some((r) => r.id === np.id)
+        ) {
+          mergedPhotoRefs.push({
+            id: np.id,
+            fileName: np.fileName,
+            relativePath: np.relativePath,
+            timestamp: np.createdAt,
+            lat: np.watermark.lat,
+            lng: np.watermark.lng,
+          });
+        }
       }
     }
     const finalPoint: SurveyPoint = {
@@ -2325,9 +2397,9 @@ export function App() {
     };
 
     await db.points.put(finalPoint);
-    if (pointPhotos.length > 0) {
-      await db.photos.bulkPut(pointPhotos);
-      for (const np of pointPhotos) {
+    if (finalPointPhotos.length > 0) {
+      await db.photos.bulkPut(finalPointPhotos);
+      for (const np of finalPointPhotos) {
         if (np.fileName && np.relativePath) {
           enqueueMediaSync({
             serviceId: finalPoint.projectId,
@@ -2349,12 +2421,13 @@ export function App() {
         : [...prev, finalPoint];
     });
     setPhotos((prev) => {
-      const kept = prev.filter(
-        (ph) =>
-          !deletedPhotoIds.includes(ph.id) &&
-          !pointPhotos.some((np) => np.id === ph.id),
+      const updatedMap = new Map(
+        (syncedAllPointPhotos ?? finalPointPhotos).map((p) => [p.id, p]),
       );
-      return [...pointPhotos, ...kept];
+      const kept = prev.filter(
+        (ph) => !deletedPhotoIds.includes(ph.id) && !updatedMap.has(ph.id),
+      );
+      return [...Array.from(updatedMap.values()), ...kept];
     });
     await saveFullServiceSnapshotToDisk(finalPoint.projectId);
     if (syncRoleRef.current === 'CLIENT' && clientConnectionRef.current) {
@@ -2364,7 +2437,11 @@ export function App() {
       ).catch(() => 0);
     }
     emitLocalDelta('POINT_UPSERT', finalPoint, finalPoint.projectId);
-    showToast(`Ponto e ${pointPhotos.length} foto(s) salvos com sucesso`);
+    showToast(
+      restampedCount > 0
+        ? `Ponto ${finalPoint.code} e marca d'água de ${restampedCount} foto(s) atualizados`
+        : `Ponto e ${finalPointPhotos.length} foto(s) salvos com sucesso`,
+    );
   };
 
   const handleDeletePoint = async (pointId: string) => {
@@ -2570,8 +2647,7 @@ export function App() {
     }
 
     const seq =
-      cmd.pointNumber ??
-      (points.reduce((m, p) => Math.max(m, p.sequenceNumber), 0) + 1);
+      cmd.pointNumber ?? findNextAvailablePointSequence(points);
     const existing = points.find((p) => p.sequenceNumber === seq);
     const now = new Date().toISOString();
 
@@ -2838,8 +2914,14 @@ export function App() {
     setActiveTab('MAP');
   }, []);
 
-  const nextSeq =
-    points.reduce((max, p) => Math.max(max, p.sequenceNumber), 0) + 1;
+  const handleClearFocusLatLng = useCallback(() => {
+    setFocusLatLng(null);
+  }, []);
+
+  const nextSeq = useMemo(
+    () => findNextAvailablePointSequence(points),
+    [points],
+  );
 
   const rootTheme = settings.sunlightMode
     ? 'bg-slate-100 text-slate-900'
@@ -2920,6 +3002,7 @@ export function App() {
               mbtiles={mbtiles}
               settings={settings}
               focusLatLng={focusLatLng}
+              onClearFocusLatLng={handleClearFocusLatLng}
               onUpdateSettings={updateSettings}
               onUploadDemFile={handleUploadDemFile}
               onUploadMbTilesFile={handleUploadMbTilesFile}
