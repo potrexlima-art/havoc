@@ -9,8 +9,12 @@ import type {
 } from '../../types/models';
 import { formatWeatherReportSummary } from '../weather';
 import {
+  formatDegToDm,
   formatDegToDms,
   generatePrordrFieldbookFromPoints,
+  maskAngleDmInput,
+  normalizePrordrRowAnglesToDm,
+  parseDmToDeg,
   recomputePrordrRowFromManualEdit,
 } from '../prordrTacheometry';
 import {
@@ -108,7 +112,7 @@ describe('Bloco 3 — Clima nos Relatórios, PRORDR REMO e Travessias Rodovia/LT
     expect(txt).toContain('Céu Limpo / Ensolarado');
   });
 
-  it('2. gera Caderneta Taqueométrica PRORDR com cálculo reverso coerente e mudança automática de estação em curvas > 3° com Ré zerada 00°00\'00"', () => {
+  it('2. gera Caderneta Taqueométrica PRORDR com cálculo reverso coerente e mudança automática de estação em curvas > 3° com Ré zerada 00°00\'', () => {
     // Alinhamento reto PT-001 -> PT-002 -> PT-003 (0° de deflexão) e curva acentuada 90° em PT-003 -> PT-004
     const p1 = makePt(1, 584000, 7792000, 850.0);
     const p2 = makePt(2, 584040, 7792000, 851.5); // 40m Leste (Az 90°), ΔZ +1.5m
@@ -124,7 +128,7 @@ describe('Bloco 3 — Clima nos Relatórios, PRORDR REMO e Travessias Rodovia/LT
     // Esperado:
     // 1) Est PT-001 -> PT-002 (VANTE_IRRADIACAO, 40m)
     // 2) Est PT-001 -> PT-003 (VANTE_ESTACAO, 80m - marcada mudança de estação pela curva 90° em PT-003)
-    // 3) Est PT-003 -> PT-001 (RE zerada 00°00'00")
+    // 3) Est PT-003 -> PT-001 (RE zerada 00°00')
     // 4) Est PT-003 -> PT-004 (VANTE_IRRADIACAO, 45m)
     expect(rows.length).toBe(4);
     expect(rows[0].stationCode).toBe('PT-001');
@@ -140,12 +144,32 @@ describe('Bloco 3 — Clima nos Relatórios, PRORDR REMO e Travessias Rodovia/LT
     expect(backsightRow.targetCode).toBe('PT-001');
     expect(backsightRow.sightKind).toBe('RE');
     expect(backsightRow.hzDeg).toBe(0);
-    expect(backsightRow.hzDms).toBe(formatDegToDms(0)); // "00°00'00\""
+    expect(backsightRow.hzDms).toBe(formatDegToDm(0)); // "00°00'"
+    expect(backsightRow.hzDms).toBe("00°00'");
+    expect(formatDegToDms(0)).toBe("00°00'");
 
     expect(rows[3].stationCode).toBe('PT-003');
     expect(rows[3].targetCode).toBe('PT-004');
     expect(rows[3].horizontalDistM).toBeCloseTo(45, 0);
     expect(rows[3].targetElevationM).toBeCloseTo(855.0, 1);
+
+    // Máscara DM, parse `DDD°MM'` e normalização de valores legados com segundos
+    expect(maskAngleDmInput('28704')).toBe("287°04'");
+    expect(maskAngleDmInput('8536')).toBe("85°36'");
+    expect(maskAngleDmInput('287°04\'18"')).toBe("287°04'");
+    expect(maskAngleDmInput('85°36', "85°36'")).toBe('853');
+    expect(parseDmToDeg("287°04'")).toBeCloseTo(287 + 4 / 60, 6);
+    expect(parseDmToDeg("85°36'")).toBeCloseTo(85 + 36 / 60, 6);
+    expect(parseDmToDeg('287°04\'18"')).toBeCloseTo(287 + 4 / 60, 6);
+    const normalizedLegacy = normalizePrordrRowAnglesToDm({
+      ...rows[0],
+      hzDms: '287°04\'18"',
+      zenithDms: '85°36\'42"',
+    });
+    expect(normalizedLegacy.hzDms).toBe("287°04'");
+    expect(normalizedLegacy.zenithDms).toBe("85°36'");
+    expect(normalizedLegacy.hzDeg).toBeCloseTo(287 + 4 / 60, 6);
+    expect(normalizedLegacy.zenithDeg).toBeCloseTo(85 + 36 / 60, 6);
 
     // Edição manual recalculada
     const edited = recomputePrordrRowFromManualEdit({
@@ -157,6 +181,7 @@ describe('Bloco 3 — Clima nos Relatórios, PRORDR REMO e Travessias Rodovia/LT
       instrumentHeightM: 1.5,
     });
     expect(edited.horizontalDistM).toBeCloseTo(50, 1);
+    expect(edited.zenithDms).toBe("90°00'");
 
     const bundle: ExportBundle = {
       project: BASE_PROJECT,
@@ -172,7 +197,10 @@ describe('Bloco 3 — Clima nos Relatórios, PRORDR REMO e Travessias Rodovia/LT
     const pdfBlob = generatePrordrA3PdfBlob(bundle, rows);
     expect(pdfBlob.size).toBeGreaterThan(2500);
     const csv = generatePrordrCsvString(bundle, rows);
-    expect(csv).toContain('00°00\'00"');
+    expect(csv).toContain("00°00'");
+    expect(csv).toContain('Hz_DM');
+    expect(csv).toContain('Z_DM');
+    expect(csv).not.toContain('00°00\'00"');
     expect(csv).toContain('Betim - MG');
   });
 

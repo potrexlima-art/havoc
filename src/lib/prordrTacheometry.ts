@@ -10,40 +10,226 @@ export function normalizeAngle360(deg: number): number {
 }
 
 /**
- * Converte ângulo decimal em graus para formato DMS `DD°MM'SS"`.
+ * Converte ângulo decimal em graus para formato DM `DD°MM'` / `DDD°MM'` (sem segundos).
  */
-export function formatDegToDms(deg: number): string {
+export function formatDegToDm(deg: number): string {
   const safe = normalizeAngle360(Number.isFinite(deg) ? deg : 0);
-  let totalSec = Math.round(safe * 3600);
-  const fullCircle = 360 * 3600;
-  if (totalSec >= fullCircle) totalSec -= fullCircle;
-  const d = Math.floor(totalSec / 3600);
-  const rem = totalSec % 3600;
-  const m = Math.floor(rem / 60);
-  const s = rem % 60;
-  return `${String(d).padStart(2, '0')}°${String(m).padStart(2, '0')}'${String(s).padStart(2, '0')}"`;
+  let totalMin = Math.round(safe * 60);
+  const fullCircle = 360 * 60;
+  if (totalMin >= fullCircle) totalMin -= fullCircle;
+  const d = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return `${String(d).padStart(2, '0')}°${String(m).padStart(2, '0')}'`;
 }
 
 /**
- * Interpreta string DMS (`12°34'56"` ou `12 34 56`) ou decimal (`12.58`) para graus decimais.
+ * Alias de compatibilidade: formata ângulo decimal para Graus e Minutos (`DD°MM'`).
  */
-export function parseDmsToDeg(raw: string): number | null {
+export function formatDegToDms(deg: number): string {
+  return formatDegToDm(deg);
+}
+
+function formatDigitsAsDmMask(digits: string): string {
+  if (!digits) return '';
+  if (digits.length <= 3) return digits;
+  if (digits.length === 4) {
+    const d2 = digits.slice(0, 2);
+    const m2 = digits.slice(2, 4);
+    const d3 = Number(digits.slice(0, 3));
+    if (Number(m2) > 59 && d3 <= 360) {
+      return `${digits.slice(0, 3)}°${digits.slice(3)}`;
+    }
+    return `${d2}°${m2}'`;
+  }
+  const d3 = digits.slice(0, 3);
+  const m2 = digits.slice(3, 5);
+  return `${d3}°${m2}'`;
+}
+
+/**
+ * Converte ou trunca string legada com segundos (`287°04'18"`, `00°00'00"`, `287 04 18`)
+ * ou já em Graus e Minutos (`287°04'`, `85°36'`) para o formato `DD°MM'` / `DDD°MM'`.
+ */
+export function normalizeAngleDmString(raw: string): string {
+  const clean = raw.trim();
+  if (!clean) return '';
+
+  const legacyDmsMatch = clean.match(
+    /^(-?\d{1,3})\s*[°\s:]\s*(\d{1,2})\s*['\s:]+\s*(\d{1,2})[\s"']*$/,
+  );
+  if (legacyDmsMatch) {
+    const d = Math.abs(Number(legacyDmsMatch[1]));
+    const m = Number(legacyDmsMatch[2]);
+    if (Number.isFinite(d) && Number.isFinite(m)) {
+      const totalMin = d * 60 + m;
+      const fullCircle = 360 * 60;
+      const wrapped = ((totalMin % fullCircle) + fullCircle) % fullCircle;
+      const outD = Math.floor(wrapped / 60);
+      const outM = wrapped % 60;
+      return `${String(outD).padStart(2, '0')}°${String(outM).padStart(2, '0')}'`;
+    }
+  }
+
+  const dmMatch = clean.match(/^(-?\d{1,3})\s*[°\s:]\s*(\d{1,2})[\s']*$/);
+  if (dmMatch) {
+    const d = Math.abs(Number(dmMatch[1]));
+    const m = Number(dmMatch[2]);
+    if (Number.isFinite(d) && Number.isFinite(m)) {
+      const totalMin = d * 60 + m;
+      const fullCircle = 360 * 60;
+      const wrapped = ((totalMin % fullCircle) + fullCircle) % fullCircle;
+      const outD = Math.floor(wrapped / 60);
+      const outM = wrapped % 60;
+      return `${String(outD).padStart(2, '0')}°${String(outM).padStart(2, '0')}'`;
+    }
+  }
+
+  const parsed = parseDmToDeg(clean);
+  return parsed !== null ? formatDegToDm(parsed) : '';
+}
+
+/**
+ * Máscara de digitação automática para ângulos em Graus e Minutos (`DDD°MM'`), sem segundos (`"`).
+ * Exemplos: `28704` -> `287°04'`, `8536` -> `85°36'`, `287°04'18"` -> `287°04'`.
+ */
+export function maskAngleDmInput(raw: string, prev = ''): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+
+  // Permite apagar normalmente quando o cursor está após o `'` final
+  if (prev.endsWith("'") && raw === prev.slice(0, -1)) {
+    const prevDigits = prev.replace(/\D/g, '');
+    return formatDigitsAsDmMask(prevDigits.slice(0, -1));
+  }
+
+  // Valor legado colado com segundos (`287°04'18"`, `00°00'00"`, `287 04 18`)
+  const legacyThreeGroups = trimmed.match(
+    /^(-?\d{1,3})\s*[°\s:]\s*(\d{1,2})\s*['\s:]+\s*(\d{1,2})[\s"']*$/,
+  );
+  if (legacyThreeGroups || trimmed.includes('"')) {
+    const normalized = normalizeAngleDmString(trimmed);
+    if (normalized) return normalized;
+  }
+
+  // Edição com separador explícito (`°`, `:`, espaço), exceto quando continuando digitação após `'`
+  const hasTrailingDigitAfterMinuteQuote = /'\s*\d+$/.test(trimmed);
+  if (!hasTrailingDigitAfterMinuteQuote && /[°:\s]/.test(trimmed)) {
+    const explicitMatch = trimmed.match(/^(\d{1,3})[°:\s]+(\d{0,2})'?$/);
+    if (explicitMatch) {
+      const degPart = explicitMatch[1];
+      const minPart = explicitMatch[2];
+      if (minPart.length === 0) return `${degPart}°`;
+      if (minPart.length === 1) return `${degPart}°${minPart}`;
+      return `${degPart}°${minPart}'`;
+    }
+  }
+
+  let digits = trimmed.replace(/\D/g, '');
+  const prevDigits = prev.replace(/\D/g, '');
+
+  // Valor numérico legado colado com segundos (`853618` -> `8536`, `2870418` -> `28704`)
+  if (digits.length === 6 && prevDigits.length <= 4) {
+    digits = digits.slice(0, 4);
+  } else if (digits.length >= 7 && prevDigits.length <= 4) {
+    digits = digits.slice(0, 5);
+  } else if (digits.length > 5) {
+    digits = digits.slice(0, 5);
+  }
+
+  if (digits.length === 5 && Number(digits.slice(0, 3)) > 360) {
+    if (prev && prevDigits.length === 4) {
+      return prev;
+    }
+    digits = digits.slice(0, 4);
+  }
+
+  return formatDigitsAsDmMask(digits);
+}
+
+/**
+ * Interpreta string de ângulo em Graus e Minutos (`287°04'`, `85°36'`, `00°00'`, `287 04`, `28704`),
+ * legado DMS truncando segundos (`287°04'18"` -> `graus + minutos / 60`) ou decimal (`85.6`)
+ * para graus decimais.
+ */
+export function parseDmToDeg(raw: string): number | null {
   const clean = raw.trim();
   if (!clean) return null;
-  const dmsMatch = clean.match(
-    /^(-?\d+(?:[.,]\d+)?)[°\s:]+(\d+(?:[.,]\d+)?)['\s:]*(\d+(?:[.,]\d+)?)?["']?$/,
+  const dmMatch = clean.match(
+    /^(-?\d+(?:[.,]\d+)?)[°\s:]+(\d+(?:[.,]\d+)?)?(?:['\s:]+(\d+(?:[.,]\d+)?))?["']*$/,
   );
-  if (dmsMatch) {
-    const d = Number(dmsMatch[1].replace(',', '.'));
-    const m = Number((dmsMatch[2] ?? '0').replace(',', '.'));
-    const s = Number((dmsMatch[3] ?? '0').replace(',', '.'));
-    if ([d, m, s].every(Number.isFinite)) {
+  if (dmMatch) {
+    const d = Number(dmMatch[1].replace(',', '.'));
+    const m = Number((dmMatch[2] ?? '0').replace(',', '.'));
+    if (Number.isFinite(d) && Number.isFinite(m)) {
       const sign = d < 0 ? -1 : 1;
-      return normalizeAngle360(sign * (Math.abs(d) + m / 60 + s / 3600));
+      return normalizeAngle360(sign * (Math.abs(d) + m / 60));
+    }
+  }
+  if (/^\d{4}$/.test(clean)) {
+    const d = Number(clean.slice(0, 2));
+    const m = Number(clean.slice(2, 4));
+    if (m <= 59) {
+      return normalizeAngle360(d + m / 60);
+    }
+  }
+  if (/^\d{5}$/.test(clean)) {
+    const d = Number(clean.slice(0, 3));
+    const m = Number(clean.slice(3, 5));
+    if (d <= 360 && m <= 59) {
+      return normalizeAngle360(d + m / 60);
     }
   }
   const num = Number(clean.replace(',', '.').replace(/[°'"]/g, ''));
   return Number.isFinite(num) ? normalizeAngle360(num) : null;
+}
+
+/**
+ * Alias de compatibilidade: interpreta ângulo DM/DMS para graus decimais (`graus + minutos / 60`).
+ */
+export function parseDmsToDeg(raw: string): number | null {
+  return parseDmToDeg(raw);
+}
+
+/**
+ * Normaliza/trunca os campos Hz e Z de uma linha da Caderneta PRORDR para Graus e Minutos (`DDD°MM'`),
+ * convertendo registros legados que contenham segundos (`287°04'18"`).
+ */
+export function normalizePrordrRowAnglesToDm(
+  row: PrordrTacheometricRow,
+): PrordrTacheometricRow {
+  const hzHasLegacySec = /["]|^\s*-?\d+\s*[°\s:]\s*\d+\s*['\s:]+\s*\d+/.test(
+    row.hzDms ?? '',
+  );
+  const zHasLegacySec = /["]|^\s*-?\d+\s*[°\s:]\s*\d+\s*['\s:]+\s*\d+/.test(
+    row.zenithDms ?? '',
+  );
+
+  const normalizedHzStr =
+    (row.hzDms ? normalizeAngleDmString(row.hzDms) : '') ||
+    formatDegToDm(row.hzDeg);
+  const normalizedZStr =
+    (row.zenithDms ? normalizeAngleDmString(row.zenithDms) : '') ||
+    formatDegToDm(row.zenithDeg);
+
+  const hzDeg = hzHasLegacySec
+    ? (parseDmToDeg(normalizedHzStr) ?? normalizeAngle360(row.hzDeg))
+    : Number.isFinite(row.hzDeg)
+      ? normalizeAngle360(row.hzDeg)
+      : (parseDmToDeg(normalizedHzStr) ?? 0);
+
+  const zenithDeg = zHasLegacySec
+    ? (parseDmToDeg(normalizedZStr) ?? row.zenithDeg)
+    : Number.isFinite(row.zenithDeg)
+      ? row.zenithDeg
+      : (parseDmToDeg(normalizedZStr) ?? 90);
+
+  return {
+    ...row,
+    hzDeg,
+    hzDms: normalizedHzStr,
+    zenithDeg,
+    zenithDms: normalizedZStr,
+  };
 }
 
 /**
@@ -86,7 +272,7 @@ export interface ReverseSightPointRef {
 
 /**
  * Cálculo taqueométrico reverso exato: a partir de estação e ponto visado (UTM + cota Z),
- * gera Azimute, Hz (com Ré zerada em 00°00'00"), Ângulo Zenital Z, DH, ΔZ e fios
+ * gera Azimute, Hz (com Ré zerada em 00°00'), Ângulo Zenital Z, DH, ΔZ e fios
  * estadimétricos FS, FM, FI coerentes com DH = 100·(FS-FI)·sen²(Z) e ΔZ = DH·cot(Z)+HI-FM.
  */
 export function computeReverseTacheometrySight(params: {
@@ -170,9 +356,9 @@ export function computeReverseTacheometrySight(params: {
     sightKind: params.sightKind,
     azimuthDeg,
     hzDeg,
-    hzDms: formatDegToDms(hzDeg),
+    hzDms: formatDegToDm(hzDeg),
     zenithDeg,
-    zenithDms: formatDegToDms(zenithDeg),
+    zenithDms: formatDegToDm(zenithDeg),
     fsM,
     fmM,
     fiM,
@@ -203,7 +389,7 @@ function pointToRef(pt: SurveyPoint): ReverseSightPointRef {
 /**
  * Gera automaticamente a Caderneta Taqueométrica PRORDR (padrão REMO Engenharia)
  * a partir dos pontos levantados em campo, aplicando mudança de estação e Ré zerada
- * (`00°00'00"`) sempre que a deflexão em curva ultrapassar `stationChangeThresholdDeg` (3°).
+ * (`00°00'`) sempre que a deflexão em curva ultrapassar `stationChangeThresholdDeg` (3°).
  */
 export function generatePrordrFieldbookFromPoints(
   points: SurveyPoint[],
@@ -276,7 +462,7 @@ export function generatePrordrFieldbookFromPoints(
         prevStation.northing,
       );
 
-      // Visada de Ré zerada (00°00'00") na estação anterior
+      // Visada de Ré zerada (00°00') na estação anterior
       rows.push(
         computeReverseTacheometrySight({
           id: `prordr-${seqIdx++}`,
@@ -291,7 +477,7 @@ export function generatePrordrFieldbookFromPoints(
           backsightAzimuthDeg: backsightAz,
           deflectionDeg: deflection,
           isStationChange: true,
-          notes: `Ré zerada 00°00'00" (curva ${deflection.toFixed(1)}° > ${thresholdDeg}°)`,
+          notes: `Ré zerada 00°00' (curva ${deflection.toFixed(1)}° > ${thresholdDeg}°)`,
         }),
       );
 
@@ -332,16 +518,20 @@ export function generatePrordrFieldbookFromPoints(
 }
 
 /**
- * Recalcula DH, ΔZ, Cota Z e DMS a partir de edição manual direta na caderneta PRORDR.
+ * Recalcula DH, ΔZ, Cota Z e DM (`DDD°MM'`) a partir de edição manual direta na caderneta PRORDR.
  */
 export function recomputePrordrRowFromManualEdit(
   row: PrordrTacheometricRow,
+  options?: { preserveDisplayStrings?: boolean },
 ): PrordrTacheometricRow {
-  const safeHz = normalizeAngle360(Number.isFinite(row.hzDeg) ? row.hzDeg : 0);
-  const safeZen = Math.max(
-    1,
-    Math.min(179, Number.isFinite(row.zenithDeg) ? row.zenithDeg : 90),
-  );
+  const parsedHz = Number.isFinite(row.hzDeg)
+    ? row.hzDeg
+    : (parseDmToDeg(row.hzDms) ?? 0);
+  const parsedZen = Number.isFinite(row.zenithDeg)
+    ? row.zenithDeg
+    : (parseDmToDeg(row.zenithDms) ?? 90);
+  const safeHz = normalizeAngle360(parsedHz);
+  const safeZen = Math.max(1, Math.min(179, parsedZen));
   const zRad = (safeZen * Math.PI) / 180;
   const sinZ = Math.sin(zRad);
   const fs = Number(row.fsM) || 0;
@@ -358,13 +548,14 @@ export function recomputePrordrRowFromManualEdit(
       : Number((hi - fm).toFixed(3));
 
   const targetElev = Number((row.stationElevationM + deltaZM).toFixed(3));
+  const preserveDisplay = options?.preserveDisplayStrings === true;
 
   return {
     ...row,
     hzDeg: safeHz,
-    hzDms: formatDegToDms(safeHz),
+    hzDms: preserveDisplay ? row.hzDms : formatDegToDm(safeHz),
     zenithDeg: safeZen,
-    zenithDms: formatDegToDms(safeZen),
+    zenithDms: preserveDisplay ? row.zenithDms : formatDegToDm(safeZen),
     fsM: Number(fs.toFixed(3)),
     fmM: Number(fm.toFixed(3)),
     fiM: Number(fi.toFixed(3)),

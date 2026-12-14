@@ -3,16 +3,21 @@ import autoTable from 'jspdf-autotable';
 import type { PrordrTacheometricRow } from '../../types/models';
 import { HAVOC_AUTHORSHIP_FOOTER } from '../remoCemigFormatting';
 import { formatWeatherReportSummary } from '../weather';
-import { generatePrordrFieldbookFromPoints } from '../prordrTacheometry';
+import {
+  generatePrordrFieldbookFromPoints,
+  normalizePrordrRowAnglesToDm,
+} from '../prordrTacheometry';
 import type { ExportBundle } from './types';
 
 function resolvePrordrRows(
   bundle: ExportBundle,
   rowsOverride?: PrordrTacheometricRow[],
 ): PrordrTacheometricRow[] {
-  if (rowsOverride && rowsOverride.length > 0) return rowsOverride;
+  if (rowsOverride && rowsOverride.length > 0) {
+    return rowsOverride.map(normalizePrordrRowAnglesToDm);
+  }
   if (bundle.prordrEntries && bundle.prordrEntries.length > 0) {
-    return bundle.prordrEntries;
+    return bundle.prordrEntries.map(normalizePrordrRowAnglesToDm);
   }
   return generatePrordrFieldbookFromPoints(bundle.points);
 }
@@ -50,7 +55,7 @@ function addPrordrA3HeaderFooter(
   doc.setFontSize(8.2);
   doc.setTextColor(148, 163, 184);
   doc.text(
-    `Resp. Técnico: ${respName} (${surv?.registryNumber || bundle.project.crea || '-'})  |  Datum: ${bundle.project.datum} UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}  |  Regra de Curva: Mudança de Estação p/ Deflexão > 3° c/ Ré 00°00'00"`,
+    `Resp. Técnico: ${respName} (${surv?.registryNumber || bundle.project.crea || '-'})  |  Datum: ${bundle.project.datum} UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}  |  Regra de Curva: Mudança de Estação p/ Deflexão > 3° c/ Ré 00°00'`,
     10,
     20.2,
   );
@@ -125,8 +130,8 @@ export function generatePrordrA3PdfBlob(
         'HI (m)',
         'Ponto Visado',
         'Tipo Visada',
-        'Hz (DMS)',
-        'Z (DMS)',
+        'Hz (DM)',
+        'Z (DM)',
         'FS (m)',
         'FM (m)',
         'FI (m)',
@@ -263,8 +268,8 @@ export function generatePrordrCsvString(
     'Ponto_Visado',
     'Tipo_Visada',
     'Azimute_Deg',
-    'Hz_DMS',
-    'Z_DMS',
+    'Hz_DM',
+    'Z_DM',
     'FS_m',
     'FM_m',
     'FI_m',

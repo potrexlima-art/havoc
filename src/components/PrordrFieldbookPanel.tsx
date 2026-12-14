@@ -15,8 +15,11 @@ import type {
   SurveyPoint,
 } from '../types/models';
 import {
+  formatDegToDm,
   generatePrordrFieldbookFromPoints,
-  parseDmsToDeg,
+  maskAngleDmInput,
+  normalizePrordrRowAnglesToDm,
+  parseDmToDeg,
   recomputePrordrRowFromManualEdit,
 } from '../lib/prordrTacheometry';
 import {
@@ -51,7 +54,7 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = ({
   const [curveThresholdDeg, setCurveThresholdDeg] = useState<number>(3);
   const [rows, setRows] = useState<PrordrTacheometricRow[]>(() =>
     initialRows && initialRows.length > 0
-      ? initialRows
+      ? initialRows.map(normalizePrordrRowAnglesToDm)
       : generatePrordrFieldbookFromPoints(points, {
           instrumentHeightM: 1.5,
           stationChangeThresholdDeg: 3,
@@ -99,9 +102,9 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = ({
       sightKind: 'VANTE_IRRADIACAO',
       azimuthDeg: 0,
       hzDeg: 0,
-      hzDms: "00°00'00\"",
+      hzDms: "00°00'",
       zenithDeg: 90,
-      zenithDms: "90°00'00\"",
+      zenithDms: "90°00'",
       fsM: 1.65,
       fmM: 1.5,
       fiM: 1.35,
@@ -120,26 +123,32 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = ({
     id: string,
     patch: Partial<PrordrTacheometricRow>,
     recalculate = true,
+    preserveDisplayStrings = false,
   ) => {
     setRows((prev) =>
       prev.map((r) => {
         if (r.id !== id) return r;
         const merged = { ...r, ...patch };
-        return recalculate ? recomputePrordrRowFromManualEdit(merged) : merged;
+        return recalculate
+          ? recomputePrordrRowFromManualEdit(merged, { preserveDisplayStrings })
+          : merged;
       }),
     );
   };
 
   const handleSave = async () => {
     if (!onSaveRows) return;
-    await onSaveRows(rows);
+    const normalizedRows = rows.map(normalizePrordrRowAnglesToDm);
+    setRows(normalizedRows);
+    await onSaveRows(normalizedRows);
     setStatusMsg('Caderneta PRORDR salva no serviço!');
   };
 
   const handleExportA3Pdf = async () => {
     setBusyExport(true);
     try {
-      const blob = generatePrordrA3PdfBlob(bundle, rows);
+      const normalizedRows = rows.map(normalizePrordrRowAnglesToDm);
+      const blob = generatePrordrA3PdfBlob(bundle, normalizedRows);
       const filename = buildServiceExportFilename(
         project.name,
         'PRORDR_REMO_A3',
@@ -160,7 +169,8 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = ({
   const handleExportCsv = async () => {
     setBusyExport(true);
     try {
-      const csv = generatePrordrCsvString(bundle, rows);
+      const normalizedRows = rows.map(normalizePrordrRowAnglesToDm);
+      const csv = generatePrordrCsvString(bundle, normalizedRows);
       const filename = buildServiceExportFilename(
         project.name,
         'PRORDR_REMO',
@@ -194,7 +204,7 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = ({
             Caderneta Taqueométrica PRORDR (Padrão REMO Engenharia — A3)
           </h3>
           <p className="text-[11px] opacity-75">
-            Cálculo reverso das coordenadas/elevações ou edição manual. Curvas &gt; {curveThresholdDeg}° geram mudança de estação e Ré zerada 00°00&apos;00&quot;.
+            Cálculo reverso das coordenadas/elevações ou edição manual. Curvas &gt; {curveThresholdDeg}° geram mudança de estação e Ré zerada 00°00&apos;.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -304,8 +314,8 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = ({
               <th className="p-2">HI (m)</th>
               <th className="p-2">Visado</th>
               <th className="p-2">Tipo</th>
-              <th className="p-2">Hz (DMS)</th>
-              <th className="p-2">Z (DMS)</th>
+              <th className="p-2">Hz (DM)</th>
+              <th className="p-2">Z (DM)</th>
               <th className="p-2">FS (m)</th>
               <th className="p-2">FM (m)</th>
               <th className="p-2">FI (m)</th>
@@ -378,31 +388,71 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = ({
                 <td className="p-1.5">
                   <input
                     type="text"
+                    inputMode="numeric"
+                    placeholder="00°00'"
                     value={r.hzDms}
                     onChange={(e) => {
-                      const parsed = parseDmsToDeg(e.target.value);
+                      const masked = maskAngleDmInput(e.target.value, r.hzDms);
+                      const parsed = parseDmToDeg(masked);
                       if (parsed !== null) {
-                        updateRow(r.id, { hzDeg: parsed });
+                        updateRow(
+                          r.id,
+                          { hzDeg: parsed, hzDms: masked },
+                          true,
+                          true,
+                        );
                       } else {
-                        updateRow(r.id, { hzDms: e.target.value }, false);
+                        updateRow(r.id, { hzDms: masked }, false);
                       }
                     }}
-                    className={`w-24 ${inputCls}`}
+                    onBlur={() => {
+                      const parsed = parseDmToDeg(r.hzDms);
+                      const finalDeg = parsed !== null ? parsed : r.hzDeg;
+                      updateRow(
+                        r.id,
+                        { hzDeg: finalDeg, hzDms: formatDegToDm(finalDeg) },
+                        true,
+                      );
+                    }}
+                    className={`w-20 ${inputCls}`}
                   />
                 </td>
                 <td className="p-1.5">
                   <input
                     type="text"
+                    inputMode="numeric"
+                    placeholder="90°00'"
                     value={r.zenithDms}
                     onChange={(e) => {
-                      const parsed = parseDmsToDeg(e.target.value);
+                      const masked = maskAngleDmInput(
+                        e.target.value,
+                        r.zenithDms,
+                      );
+                      const parsed = parseDmToDeg(masked);
                       if (parsed !== null) {
-                        updateRow(r.id, { zenithDeg: parsed });
+                        updateRow(
+                          r.id,
+                          { zenithDeg: parsed, zenithDms: masked },
+                          true,
+                          true,
+                        );
                       } else {
-                        updateRow(r.id, { zenithDms: e.target.value }, false);
+                        updateRow(r.id, { zenithDms: masked }, false);
                       }
                     }}
-                    className={`w-24 ${inputCls}`}
+                    onBlur={() => {
+                      const parsed = parseDmToDeg(r.zenithDms);
+                      const finalDeg = parsed !== null ? parsed : r.zenithDeg;
+                      updateRow(
+                        r.id,
+                        {
+                          zenithDeg: finalDeg,
+                          zenithDms: formatDegToDm(finalDeg),
+                        },
+                        true,
+                      );
+                    }}
+                    className={`w-20 ${inputCls}`}
                   />
                 </td>
                 <td className="p-1.5">
