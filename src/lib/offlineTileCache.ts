@@ -1,0 +1,699 @@
+import type L from 'leaflet';
+import type { SatelliteProvider } from '../types/models';
+import { SATELLITE_PROVIDERS } from './satelliteProviders';
+
+export type OfflineTileLayerKind = 'map' | 'sat';
+export type OfflineDownloadMode = 'sat' | 'map' | 'both';
+
+export interface OfflineBounds {
+  north: number;
+  south: number;
+  east: number;
+  west: number;
+}
+
+export interface OfflineTileTask {
+  layer: OfflineTileLayerKind;
+  z: number;
+  x: number;
+  y: number;
+  url: string;
+}
+
+export interface OfflineTileCacheStats {
+  totalTiles: number;
+  totalBytes: number;
+  satTiles: number;
+  satBytes: number;
+  mapTiles: number;
+  mapBytes: number;
+}
+
+export interface OfflineRegionPlan {
+  minZoom: number;
+  maxZoom: number;
+  cappedTo18: boolean;
+  tooLarge: boolean;
+  totalTiles: number;
+  satTiles: number;
+  mapTiles: number;
+  estimatedMb: number;
+  buildTasks: () => OfflineTileTask[];
+}
+
+export interface OfflineDownloadProgress {
+  completed: number;
+  downloaded: number;
+  skipped: number;
+  failed: number;
+  total: number;
+  bytesDownloaded: number;
+  cancelled: boolean;
+}
+
+interface TileRecord {
+  key: string;
+  blob: Blob;
+}
+
+interface TileMetaRecord {
+  key: string;
+  layer: OfflineTileLayerKind;
+  z: number;
+  x: number;
+  y: number;
+  sizeBytes: number;
+  updatedAt: number;
+}
+
+const DB_NAME = 'havoc_offline_tiles_db';
+const DB_VERSION = 1;
+const STORE_TILES = 'tiles';
+const STORE_META = 'tile_meta';
+const INDEX_BY_LAYER = 'by_layer';
+
+const MAX_MERCATOR_LAT = 85.05112878;
+const AUTO_CAP_TILE_THRESHOLD = 2500;
+const HARD_MAX_TILES = 12000;
+const EST_SAT_KB_PER_TILE = 28;
+const EST_MAP_KB_PER_TILE = 18;
+
+let dbPromise: Promise<IDBDatabase> | null = null;
+
+function openOfflineTilesDb(): Promise<IDBDatabase> {
+  if (dbPromise) return dbPromise;
+
+  dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB indisponível neste dispositivo.'));
+      return;
+    }
+
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(STORE_TILES)) {
+        db.createObjectStore(STORE_TILES, { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains(STORE_META)) {
+        const metaStore = db.createObjectStore(STORE_META, { keyPath: 'key' });
+        metaStore.createIndex(INDEX_BY_LAYER, 'layer', { unique: false });
+      }
+    };
+
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+
+    request.onerror = () => {
+      dbPromise = null;
+      reject(request.error ?? new Error('Falha ao abrir IndexedDB de mapas offline.'));
+    };
+  });
+
+  return dbPromise;
+}
+
+export function buildTileKey(
+  layer: OfflineTileLayerKind,
+  z: number,
+  x: number,
+  y: number,
+): string {
+  return `${layer}_${z}_${x}_${y}`;
+}
+
+export async function getCachedTileBlob(
+  layer: OfflineTileLayerKind,
+  z: number,
+  x: number,
+  y: number,
+): Promise<Blob | null> {
+  try {
+    const db = await openOfflineTilesDb();
+    const key = buildTileKey(layer, z, x, y);
+    return await new Promise<Blob | null>((resolve) => {
+      const tx = db.transaction(STORE_TILES, 'readonly');
+      const req = tx.objectStore(STORE_TILES).get(key);
+      req.onsuccess = () => {
+        const rec = req.result as TileRecord | undefined;
+        resolve(rec?.blob ?? null);
+      };
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function hasCachedTile(
+  layer: OfflineTileLayerKind,
+  z: number,
+  x: number,
+  y: number,
+): Promise<boolean> {
+  try {
+    const db = await openOfflineTilesDb();
+    const key = buildTileKey(layer, z, x, y);
+    return await new Promise<boolean>((resolve) => {
+      const tx = db.transaction(STORE_META, 'readonly');
+      const req = tx.objectStore(STORE_META).getKey(key);
+      req.onsuccess = () => resolve(req.result !== undefined);
+      req.onerror = () => resolve(false);
+    });
+  } catch {
+    return false;
+  }
+}
+
+export async function putCachedTile(
+  layer: OfflineTileLayerKind,
+  z: number,
+  x: number,
+  y: number,
+  blob: Blob,
+): Promise<void> {
+  if (!blob || blob.size <= 0) return;
+
+  const db = await openOfflineTilesDb();
+  const key = buildTileKey(layer, z, x, y);
+
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction([STORE_TILES, STORE_META], 'readwrite');
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('Erro ao salvar tile offline.'));
+    tx.onabort = () => reject(tx.error ?? new Error('Transação abortada.'));
+
+    const tileRecord: TileRecord = { key, blob };
+    const metaRecord: TileMetaRecord = {
+      key,
+      layer,
+      z,
+      x,
+      y,
+      sizeBytes: blob.size,
+      updatedAt: Date.now(),
+    };
+
+    tx.objectStore(STORE_TILES).put(tileRecord);
+    tx.objectStore(STORE_META).put(metaRecord);
+  });
+}
+
+export async function getOfflineTileCacheStats(): Promise<OfflineTileCacheStats> {
+  try {
+    const db = await openOfflineTilesDb();
+    return await new Promise<OfflineTileCacheStats>((resolve) => {
+      const tx = db.transaction(STORE_META, 'readonly');
+      const req = tx.objectStore(STORE_META).getAll();
+      req.onsuccess = () => {
+        const items = (req.result as TileMetaRecord[] | undefined) ?? [];
+        let satTiles = 0;
+        let satBytes = 0;
+        let mapTiles = 0;
+        let mapBytes = 0;
+        for (const item of items) {
+          if (item.layer === 'sat') {
+            satTiles += 1;
+            satBytes += item.sizeBytes || 0;
+          } else {
+            mapTiles += 1;
+            mapBytes += item.sizeBytes || 0;
+          }
+        }
+        resolve({
+          totalTiles: satTiles + mapTiles,
+          totalBytes: satBytes + mapBytes,
+          satTiles,
+          satBytes,
+          mapTiles,
+          mapBytes,
+        });
+      };
+      req.onerror = () =>
+        resolve({
+          totalTiles: 0,
+          totalBytes: 0,
+          satTiles: 0,
+          satBytes: 0,
+          mapTiles: 0,
+          mapBytes: 0,
+        });
+    });
+  } catch {
+    return {
+      totalTiles: 0,
+      totalBytes: 0,
+      satTiles: 0,
+      satBytes: 0,
+      mapTiles: 0,
+      mapBytes: 0,
+    };
+  }
+}
+
+export async function clearOfflineTileCache(
+  layer?: OfflineTileLayerKind,
+): Promise<void> {
+  const db = await openOfflineTilesDb();
+  if (!layer) {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_TILES, STORE_META], 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('Erro ao limpar cache offline.'));
+      tx.objectStore(STORE_TILES).clear();
+      tx.objectStore(STORE_META).clear();
+    });
+    return;
+  }
+
+  const keysToDelete = await new Promise<string[]>((resolve, reject) => {
+    const tx = db.transaction(STORE_META, 'readonly');
+    const index = tx.objectStore(STORE_META).index(INDEX_BY_LAYER);
+    const req = index.getAllKeys(IDBKeyRange.only(layer));
+    req.onsuccess = () => resolve((req.result as string[] | undefined) ?? []);
+    req.onerror = () => reject(req.error ?? new Error('Erro ao listar tiles do cache.'));
+  });
+
+  if (keysToDelete.length === 0) return;
+
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction([STORE_TILES, STORE_META], 'readwrite');
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('Erro ao remover camada offline.'));
+    const tileStore = tx.objectStore(STORE_TILES);
+    const metaStore = tx.objectStore(STORE_META);
+    for (const key of keysToDelete) {
+      tileStore.delete(key);
+      metaStore.delete(key);
+    }
+  });
+}
+
+export function resolveTileUrl(
+  urlTemplate: string,
+  z: number,
+  x: number,
+  y: number,
+): string {
+  const subdomains = ['a', 'b', 'c'];
+  const sub = subdomains[Math.abs(x + y) % subdomains.length];
+  return urlTemplate
+    .replace('{s}', sub)
+    .replace('{r}', '')
+    .replace('{z}', String(z))
+    .replace('{x}', String(x))
+    .replace('{y}', String(y));
+}
+
+export function latLngToTileXY(
+  lat: number,
+  lng: number,
+  z: number,
+): { x: number; y: number } {
+  const maxIndex = Math.pow(2, z) - 1;
+  const clampedLat = Math.max(-MAX_MERCATOR_LAT, Math.min(MAX_MERCATOR_LAT, lat));
+  const normalizedLng = Math.max(-180, Math.min(180, lng));
+  const n = Math.pow(2, z);
+  const xRaw = Math.floor(((normalizedLng + 180) / 360) * n);
+  const latRad = (clampedLat * Math.PI) / 180;
+  const yRaw = Math.floor(
+    ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n,
+  );
+
+  return {
+    x: Math.max(0, Math.min(maxIndex, xRaw)),
+    y: Math.max(0, Math.min(maxIndex, yRaw)),
+  };
+}
+
+interface ZoomSlice {
+  z: number;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  count: number;
+}
+
+function buildZoomSlices(
+  bounds: OfflineBounds,
+  minZoom: number,
+  maxZoom: number,
+): ZoomSlice[] {
+  const slices: ZoomSlice[] = [];
+  for (let z = minZoom; z <= maxZoom; z += 1) {
+    const nw = latLngToTileXY(bounds.north, bounds.west, z);
+    const se = latLngToTileXY(bounds.south, bounds.east, z);
+    const minX = Math.min(nw.x, se.x);
+    const maxX = Math.max(nw.x, se.x);
+    const minY = Math.min(nw.y, se.y);
+    const maxY = Math.max(nw.y, se.y);
+    const count = (maxX - minX + 1) * (maxY - minY + 1);
+    slices.push({ z, minX, maxX, minY, maxY, count });
+  }
+  return slices;
+}
+
+function sumSliceTiles(slices: ZoomSlice[]): number {
+  let total = 0;
+  for (const s of slices) total += s.count;
+  return total;
+}
+
+export function computeRegionTilePlan(params: {
+  bounds: OfflineBounds;
+  mode: OfflineDownloadMode;
+  satelliteProvider: SatelliteProvider;
+  mapUrlTemplate: string;
+  minZoom?: number;
+  targetMaxZoom?: number;
+}): OfflineRegionPlan {
+  const minZoom = params.minZoom ?? 13;
+  const targetMaxZoom = params.targetMaxZoom ?? 19;
+
+  const satSpec =
+    SATELLITE_PROVIDERS[params.satelliteProvider] ??
+    SATELLITE_PROVIDERS.GOOGLE_HYBRID;
+
+  const includeSat = params.mode === 'sat' || params.mode === 'both';
+  const includeMap = params.mode === 'map' || params.mode === 'both';
+
+  let satMaxZoom = includeSat ? Math.min(targetMaxZoom, satSpec.maxNativeZoom) : minZoom;
+  let mapMaxZoom = includeMap ? Math.min(targetMaxZoom, 19) : minZoom;
+
+  let effectiveMaxZoom = Math.max(
+    minZoom,
+    Math.max(includeSat ? satMaxZoom : minZoom, includeMap ? mapMaxZoom : minZoom),
+  );
+
+  let satSlices = includeSat ? buildZoomSlices(params.bounds, minZoom, satMaxZoom) : [];
+  let mapSlices = includeMap ? buildZoomSlices(params.bounds, minZoom, mapMaxZoom) : [];
+
+  let satTiles = sumSliceTiles(satSlices);
+  let mapTiles = sumSliceTiles(mapSlices);
+  let totalTiles = satTiles + mapTiles;
+  let cappedTo18 = false;
+
+  if (totalTiles > AUTO_CAP_TILE_THRESHOLD && effectiveMaxZoom > 18) {
+    cappedTo18 = true;
+    effectiveMaxZoom = 18;
+    if (includeSat) {
+      satMaxZoom = Math.min(satMaxZoom, 18);
+      satSlices = buildZoomSlices(params.bounds, minZoom, satMaxZoom);
+      satTiles = sumSliceTiles(satSlices);
+    }
+    if (includeMap) {
+      mapMaxZoom = Math.min(mapMaxZoom, 18);
+      mapSlices = buildZoomSlices(params.bounds, minZoom, mapMaxZoom);
+      mapTiles = sumSliceTiles(mapSlices);
+    }
+    totalTiles = satTiles + mapTiles;
+  }
+
+  const estimatedMb =
+    (satTiles * EST_SAT_KB_PER_TILE + mapTiles * EST_MAP_KB_PER_TILE) / 1024;
+  const tooLarge = totalTiles > HARD_MAX_TILES;
+
+  const buildTasks = (): OfflineTileTask[] => {
+    const tasks: OfflineTileTask[] = [];
+    if (includeSat) {
+      for (const s of satSlices) {
+        for (let x = s.minX; x <= s.maxX; x += 1) {
+          for (let y = s.minY; y <= s.maxY; y += 1) {
+            tasks.push({
+              layer: 'sat',
+              z: s.z,
+              x,
+              y,
+              url: resolveTileUrl(satSpec.urlTemplate, s.z, x, y),
+            });
+          }
+        }
+      }
+    }
+    if (includeMap) {
+      for (const s of mapSlices) {
+        for (let x = s.minX; x <= s.maxX; x += 1) {
+          for (let y = s.minY; y <= s.maxY; y += 1) {
+            tasks.push({
+              layer: 'map',
+              z: s.z,
+              x,
+              y,
+              url: resolveTileUrl(params.mapUrlTemplate, s.z, x, y),
+            });
+          }
+        }
+      }
+    }
+    return tasks;
+  };
+
+  return {
+    minZoom,
+    maxZoom: effectiveMaxZoom,
+    cappedTo18,
+    tooLarge,
+    totalTiles,
+    satTiles,
+    mapTiles,
+    estimatedMb,
+    buildTasks,
+  };
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function isValidTileBlob(blob: Blob): boolean {
+  if (!blob || blob.size <= 0) return false;
+  if (!blob.type) return true;
+  if (blob.type.startsWith('image/')) return true;
+  if (blob.type === 'application/octet-stream') return true;
+  return false;
+}
+
+export async function downloadTilesBatch(
+  tasks: OfflineTileTask[],
+  options: {
+    concurrency?: number;
+    delayMs?: number;
+    signal?: AbortSignal;
+    onProgress?: (progress: OfflineDownloadProgress) => void;
+  } = {},
+): Promise<OfflineDownloadProgress> {
+  const concurrency = Math.max(1, Math.min(8, options.concurrency ?? 4));
+  const delayMs = options.delayMs ?? 50;
+  const signal = options.signal;
+
+  const progress: OfflineDownloadProgress = {
+    completed: 0,
+    downloaded: 0,
+    skipped: 0,
+    failed: 0,
+    total: tasks.length,
+    bytesDownloaded: 0,
+    cancelled: false,
+  };
+
+  if (tasks.length === 0) {
+    options.onProgress?.({ ...progress });
+    return progress;
+  }
+
+  let cursor = 0;
+  let lastEmitAt = 0;
+
+  const emitProgress = (force = false) => {
+    if (!options.onProgress) return;
+    const now = performance.now();
+    if (force || now - lastEmitAt >= 90) {
+      lastEmitAt = now;
+      options.onProgress({ ...progress });
+    }
+  };
+
+  emitProgress(true);
+
+  const worker = async () => {
+    while (true) {
+      if (signal?.aborted) {
+        progress.cancelled = true;
+        return;
+      }
+      const index = cursor;
+      cursor += 1;
+      if (index >= tasks.length) return;
+
+      const task = tasks[index];
+      try {
+        const alreadyCached = await hasCachedTile(task.layer, task.z, task.x, task.y);
+        if (alreadyCached) {
+          progress.skipped += 1;
+          progress.completed += 1;
+          emitProgress();
+          continue;
+        }
+
+        const res = await fetch(task.url, { mode: 'cors', signal });
+        if (!res.ok) {
+          progress.failed += 1;
+          progress.completed += 1;
+          emitProgress();
+          await sleepWithAbort(delayMs, signal);
+          continue;
+        }
+
+        const blob = await res.blob();
+        if (!isValidTileBlob(blob)) {
+          progress.failed += 1;
+          progress.completed += 1;
+          emitProgress();
+          await sleepWithAbort(delayMs, signal);
+          continue;
+        }
+
+        await putCachedTile(task.layer, task.z, task.x, task.y, blob);
+        progress.downloaded += 1;
+        progress.bytesDownloaded += blob.size;
+        progress.completed += 1;
+        emitProgress();
+        await sleepWithAbort(delayMs, signal);
+      } catch {
+        if (signal?.aborted) {
+          progress.cancelled = true;
+          return;
+        }
+        progress.failed += 1;
+        progress.completed += 1;
+        emitProgress();
+        await sleepWithAbort(delayMs, signal);
+      }
+    }
+  };
+
+  const workerCount = Math.min(concurrency, tasks.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+  if (signal?.aborted) {
+    progress.cancelled = true;
+  }
+  emitProgress(true);
+  return progress;
+}
+
+export function createOfflineAwareTileLayer(
+  LModule: typeof L,
+  opts: {
+    layer: OfflineTileLayerKind;
+    urlTemplate: string;
+    attribution: string;
+    maxNativeZoom: number;
+    maxZoom?: number;
+  },
+): L.TileLayer {
+  class OfflineAwareTileLayer extends LModule.TileLayer {
+    createTile(coords: L.Coords, done: L.DoneCallback): HTMLElement {
+      const tile = document.createElement('img');
+      tile.alt = '';
+      tile.setAttribute('role', 'presentation');
+      tile.decoding = 'async';
+
+      const loadBlobIntoImg = (blob: Blob) => {
+        const objUrl = URL.createObjectURL(blob);
+        let settled = false;
+        const cleanup = () => {
+          if (settled) return;
+          settled = true;
+          URL.revokeObjectURL(objUrl);
+        };
+        tile.onload = () => {
+          cleanup();
+          done(undefined, tile);
+        };
+        tile.onerror = () => {
+          cleanup();
+          done(new Error('Erro ao decodificar tile em cache'), tile);
+        };
+        tile.src = objUrl;
+      };
+
+      const loadDirectFallback = (tileUrl: string) => {
+        tile.onload = () => done(undefined, tile);
+        tile.onerror = () => done(new Error('Erro ao carregar tile online'), tile);
+        tile.src = tileUrl;
+      };
+
+      void (async () => {
+        const cachedBlob = await getCachedTileBlob(
+          opts.layer,
+          coords.z,
+          coords.x,
+          coords.y,
+        );
+        if (cachedBlob) {
+          loadBlobIntoImg(cachedBlob);
+          return;
+        }
+
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          tile.style.opacity = '0';
+          done(new Error('offline'), tile);
+          return;
+        }
+
+        const tileUrl = this.getTileUrl(coords);
+        try {
+          const res = await fetch(tileUrl, { mode: 'cors' });
+          if (!res.ok) {
+            loadDirectFallback(tileUrl);
+            return;
+          }
+          const blob = await res.blob();
+          if (!isValidTileBlob(blob)) {
+            loadDirectFallback(tileUrl);
+            return;
+          }
+          loadBlobIntoImg(blob);
+          void putCachedTile(opts.layer, coords.z, coords.x, coords.y, blob).catch(
+            () => {},
+          );
+        } catch {
+          loadDirectFallback(tileUrl);
+        }
+      })();
+
+      return tile;
+    }
+  }
+
+  return new OfflineAwareTileLayer(opts.urlTemplate, {
+    attribution: opts.attribution,
+    maxZoom: opts.maxZoom ?? 23,
+    maxNativeZoom: opts.maxNativeZoom,
+    subdomains: ['a', 'b', 'c'],
+    updateWhenIdle: true,
+    updateWhenZooming: false,
+    keepBuffer: 2,
+    detectRetina: false,
+  });
+}

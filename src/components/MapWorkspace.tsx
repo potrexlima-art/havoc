@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import L from 'leaflet';
 import { beginAppInteraction, endAppInteraction } from '../lib/interactionGuard';
@@ -14,6 +14,7 @@ import {
 } from '../lib/kmlImporter';
 import {
   Building2,
+  CloudDownload,
   Compass,
   Crosshair,
   Eye,
@@ -57,6 +58,11 @@ import {
   type SurveyPoint,
 } from '../types/models';
 import { SATELLITE_PROVIDERS } from '../lib/satelliteProviders';
+import {
+  createOfflineAwareTileLayer,
+  type OfflineBounds,
+} from '../lib/offlineTileCache';
+import { OfflineMapsPanel } from './OfflineMapsPanel';
 import {
   generateContours,
   renderHypsometryDataUrl,
@@ -228,6 +234,31 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
   const [mapReady, setMapReady] = useState(false);
   const [boundsVersion, setBoundsVersion] = useState(0);
   const [showLayerMenu, setShowLayerMenu] = useState(false);
+  const [showOfflinePanel, setShowOfflinePanel] = useState(false);
+  const [offlineStatusLabel, setOfflineStatusLabel] = useState<string | null>(null);
+
+  const getCurrentMapBounds = useCallback((): OfflineBounds | null => {
+    const map = mapRef.current;
+    if (!map) return null;
+    const b = map.getBounds();
+    return {
+      north: b.getNorth(),
+      south: b.getSouth(),
+      east: b.getEast(),
+      west: b.getWest(),
+    };
+  }, []);
+
+  const handleOfflineBusyChange = useCallback(
+    (busy: boolean, progressLabel?: string) => {
+      setOfflineStatusLabel(busy ? (progressLabel ?? '...') : null);
+    },
+    [],
+  );
+
+  const handleCloseOfflinePanel = useCallback(() => {
+    setShowOfflinePanel(false);
+  }, []);
   const [captureMode, setCaptureMode] = useState<CaptureMode>('GPS_RTK');
   const [manualTarget, setManualTarget] = useState<ManualTargetKind>('POLE');
   const [textToolActive, setTextToolActive] = useState(false);
@@ -800,15 +831,12 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
       attribution = '© Carto / OSM';
     }
 
-    const tileLayer = L.tileLayer(url, {
+    const tileLayer = createOfflineAwareTileLayer(L, {
+      layer: settings.baseLayer === 'SATELLITE' ? 'sat' : 'map',
+      urlTemplate: url,
       attribution,
-      maxZoom: 23,
       maxNativeZoom,
-      updateWhenIdle: true,
-      updateWhenZooming: false,
-      keepBuffer: 2,
-      detectRetina: false,
-      crossOrigin: true,
+      maxZoom: 23,
     });
     tileLayer.addTo(map);
     baseLayerRef.current = tileLayer;
@@ -1493,7 +1521,40 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
 
             <button
               type="button"
-              onClick={() => setShowLayerMenu((v) => !v)}
+              onClick={() => {
+                setShowOfflinePanel((v) => {
+                  const next = !v;
+                  if (next) setShowLayerMenu(false);
+                  return next;
+                });
+              }}
+              className={`min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-950/95 border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap flex-shrink-0 ${
+                showOfflinePanel || offlineStatusLabel !== null
+                  ? 'border-sky-400 text-sky-300'
+                  : 'border-slate-700 text-slate-100 hover:border-sky-400'
+              }`}
+              title="Mapas Offline"
+            >
+              <CloudDownload className="w-3.5 h-3.5 text-sky-400" />
+              {offlineStatusLabel ? (
+                <span>{offlineStatusLabel}</span>
+              ) : (
+                <>
+                  <span className="sm:hidden">Offline</span>
+                  <span className="hidden sm:inline">Mapas Offline</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowLayerMenu((v) => {
+                  const next = !v;
+                  if (next) setShowOfflinePanel(false);
+                  return next;
+                });
+              }}
               className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-950/95 border border-slate-700 text-slate-100 text-[11px] font-bold flex items-center gap-1 hover:border-amber-500 whitespace-nowrap flex-shrink-0"
               title="Camadas & MDE"
             >
@@ -1501,6 +1562,18 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
               <span className="hidden sm:inline">Camadas</span>
             </button>
           </div>
+
+          {(showOfflinePanel || offlineStatusLabel !== null) && (
+            <OfflineMapsPanel
+              open={showOfflinePanel}
+              onClose={handleCloseOfflinePanel}
+              getMapBounds={getCurrentMapBounds}
+              boundsVersion={boundsVersion}
+              satelliteProvider={settings.satelliteProvider ?? 'GOOGLE_HYBRID'}
+              baseLayer={settings.baseLayer}
+              onBusyChange={handleOfflineBusyChange}
+            />
+          )}
 
           {showLayerMenu && (
             <div className="w-[min(19rem,calc(100vw-1rem))] max-h-[60vh] overflow-y-auto havoc-scroll bg-slate-950/98 border border-slate-700 text-slate-100 rounded-2xl p-3 space-y-3 text-xs">
