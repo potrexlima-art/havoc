@@ -3,9 +3,8 @@ import { sanitizeFilename } from './downloadHelper';
 import { readPhotoDataUrlFromDisk } from '../nativeCameraService';
 import {
   blobToCleanBase64,
-  exportNativeFile,
+  exportarArquivoUniversal,
   stripBase64Prefix,
-  utf8ToBase64,
 } from '../../utils/nativeExport';
 import {
   isElectronDesktop,
@@ -59,9 +58,9 @@ export async function exportFileNativeOrWeb(opts: {
   dialogTitle?: string;
 }): Promise<NativeExportResult> {
   const { filename, blob, mimeType, dialogTitle } = opts;
-  const base64Data = await blobToCleanBase64(blob);
 
   if (isElectronDesktop()) {
+    const base64Data = await blobToCleanBase64(blob);
     const res = await saveFileNativeDesktop({
       filename,
       content: base64Data,
@@ -80,13 +79,12 @@ export async function exportFileNativeOrWeb(opts: {
     };
   }
 
-  const resolvedMime =
-    mimeType || blob.type || 'application/octet-stream';
-  const res = await exportNativeFile(
+  const resolvedMime = mimeType || blob.type || 'application/octet-stream';
+  const res = await exportarArquivoUniversal(
     filename,
-    base64Data,
+    blob,
     resolvedMime,
-    dialogTitle ?? 'Salvar ou Compartilhar Arquivo',
+    dialogTitle ?? 'Exportar / Salvar Arquivo',
   );
   return {
     mode: res.mode,
@@ -121,12 +119,11 @@ export async function exportTextFileNativeOrWeb(
     };
   }
 
-  const base64Data = utf8ToBase64(content);
-  const res = await exportNativeFile(
+  const res = await exportarArquivoUniversal(
     filename,
-    base64Data,
+    content,
     mimeType,
-    dialogTitle ?? 'Salvar ou Compartilhar Arquivo',
+    dialogTitle ?? 'Exportar / Salvar Arquivo',
   );
   return {
     mode: res.mode,
@@ -138,7 +135,7 @@ export async function exportTextFileNativeOrWeb(
 
 /**
  * Exporta uma foto `.jpg` individual diretamente do arquivo salvo (sem recomprimir)
- * utilizando o fluxo padronizado `exportNativeFile` (`Directory.Cache` + `Share.share` no Android).
+ * utilizando `exportarArquivoUniversal` (`Directory.Cache` + `Share.share` no Android).
  */
 export async function exportRawPhotoNativeOrWeb(opts: {
   filename: string;
@@ -192,11 +189,12 @@ export async function exportRawPhotoNativeOrWeb(opts: {
     };
   }
 
-  const res = await exportNativeFile(
+  const dataUrlPayload = `data:image/jpeg;base64,${cleanBase64}`;
+  const res = await exportarArquivoUniversal(
     safeFileName,
-    cleanBase64,
+    dataUrlPayload,
     'image/jpeg',
-    opts.dialogTitle ?? 'Salvar ou Compartilhar Arquivo',
+    opts.dialogTitle ?? 'Exportar / Salvar Arquivo',
   );
   return {
     mode: res.mode,

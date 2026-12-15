@@ -1098,7 +1098,10 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
         );
       } else if (kind === 'KMZ') {
         filename = buildServiceExportFilename(project.name, 'fotos', 'kmz');
-        const blob = await generateKmzBlob(bundle);
+        const blob = await generateKmzBlob(bundle, {
+          onProgress: (cur, tot, fname) =>
+            setExportMsg(`Montando KMZ — foto ${cur} de ${tot}: ${fname}`),
+        });
         await exportFileNativeOrWeb({
           filename,
           blob,
@@ -1172,6 +1175,8 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
           includeKmlInPdf,
           scaleDenom: 1000,
           satelliteProvider: settings.satelliteProvider ?? 'GOOGLE_HYBRID',
+          onProgress: (cur, tot, fname) =>
+            setExportMsg(`Empacotando ZIP — foto ${cur} de ${tot}: ${fname}`),
         });
         await exportFileNativeOrWeb({
           filename,
@@ -1183,6 +1188,8 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
         filename = buildServiceExportFilename(project.name, 'APENAS_FOTOS', 'zip');
         const photosZip = await generatePhotosOnlyZipBlob(bundle, {
           includeWatermark: includePhotoWatermark,
+          onProgress: (cur, tot, fname) =>
+            setExportMsg(`Empacotando foto ${cur} de ${tot}: ${fname}`),
         });
         await exportFileNativeOrWeb({
           filename,
@@ -1233,6 +1240,8 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
         filename = `Havoc_Dossie_Podas_${safeName}_${today}.zip`;
         const podasZip = await generatePruningsDossierZipBlob(bundle, {
           includeWatermark: includePhotoWatermark,
+          onProgress: (cur, tot, fname) =>
+            setExportMsg(`Empacotando Dossiê Podas — foto ${cur} de ${tot}: ${fname}`),
         });
         await exportFileNativeOrWeb({
           filename,

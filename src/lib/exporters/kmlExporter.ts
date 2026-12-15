@@ -521,12 +521,26 @@ export function generateKmlString(
 </kml>`;
 }
 
-export async function generateKmzBlob(bundle: ExportBundle): Promise<Blob> {
+export async function generateKmzBlob(
+  bundle: ExportBundle,
+  options?: {
+    onProgress?: (current: number, total: number, fileName: string) => void;
+  },
+): Promise<Blob> {
   const zip = new JSZip();
   const filesFolder = zip.folder('files');
   const usedFileNames = new Set<string>();
   const pointPhotoPaths = new Map<string, KmzPhotoRefEntry[]>();
   const pruningPhotoPaths = new Map<string, KmzPhotoRefEntry[]>();
+
+  let totalPhotos = 0;
+  for (const pt of bundle.points) {
+    totalPhotos += collectPointPhotosForKmz(pt, bundle.photos).length;
+  }
+  for (const pd of bundle.prunings) {
+    totalPhotos += getPruningPhotos(pd).length;
+  }
+  let processedPhotos = 0;
 
   for (const pt of bundle.points) {
     const safeCode = sanitizeKmzPhotoSegment(pt.code || pt.id, 'PT');
@@ -534,6 +548,12 @@ export async function generateKmzBlob(bundle: ExportBundle): Promise<Blob> {
     const embeddedForPoint: KmzPhotoRefEntry[] = [];
 
     for (const ph of candidates) {
+      processedPhotos += 1;
+      options?.onProgress?.(
+        processedPhotos,
+        totalPhotos,
+        ph.fileName || `${safeCode}_${processedPhotos}.jpg`,
+      );
       const bytes = await resolvePhotoBytes(ph);
       if (!bytes || bytes.byteLength === 0) continue;
 
@@ -542,11 +562,12 @@ export async function generateKmzBlob(bundle: ExportBundle): Promise<Blob> {
         `${safeCode}_${seq}`,
         usedFileNames,
       );
-      filesFolder?.file(fileName, bytes);
+      filesFolder?.file(fileName, bytes, { compression: 'STORE' });
       embeddedForPoint.push({
         relativePath: `files/${fileName}`,
         caption: ph.caption,
       });
+      await new Promise<void>((r) => setTimeout(r, 0));
     }
 
     if (embeddedForPoint.length > 0) {
@@ -560,6 +581,12 @@ export async function generateKmzBlob(bundle: ExportBundle): Promise<Blob> {
     const embeddedForPruning: KmzPhotoRefEntry[] = [];
 
     for (const ph of candidates) {
+      processedPhotos += 1;
+      options?.onProgress?.(
+        processedPhotos,
+        totalPhotos,
+        ph.fileName || `${safePdCode}_poda.jpg`,
+      );
       const bytes = await resolvePhotoBytes({
         ...ph,
         projectId: ph.projectId || pd.projectId || bundle.project.id,
@@ -571,11 +598,12 @@ export async function generateKmzBlob(bundle: ExportBundle): Promise<Blob> {
           ? `${safePdCode}_poda`
           : `${safePdCode}_poda_${embeddedForPruning.length + 1}`;
       const fileName = allocateUniqueKmzFileName(base, usedFileNames);
-      filesFolder?.file(fileName, bytes);
+      filesFolder?.file(fileName, bytes, { compression: 'STORE' });
       embeddedForPruning.push({
         relativePath: `files/${fileName}`,
         caption: ph.caption,
       });
+      await new Promise<void>((r) => setTimeout(r, 0));
     }
 
     if (embeddedForPruning.length > 0) {
@@ -587,7 +615,7 @@ export async function generateKmzBlob(bundle: ExportBundle): Promise<Blob> {
     pointPhotoPaths,
     pruningPhotoPaths,
   });
-  zip.file('doc.kml', kml);
+  zip.file('doc.kml', kml, { compression: 'DEFLATE' });
 
-  return zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+  return zip.generateAsync({ type: 'blob', compression: 'STORE' });
 }

@@ -184,6 +184,8 @@ export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = memo(({
       const blob = await generatePhotosZipBlob(
         bundle.project.name,
         activeSelection,
+        (cur, tot, fname) =>
+          setBusyMsg(`Empacotando foto ${cur} de ${tot}: ${fname}`),
       );
       const filename = buildServiceExportFilename(
         bundle.project.name,
@@ -216,6 +218,8 @@ export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = memo(({
       const res = await savePhotosToDeviceGallery(
         bundle.project.name,
         activeSelection,
+        (cur, tot, fname) =>
+          setBusyMsg(`Preparando foto ${cur} de ${tot}: ${fname}`),
       );
       setStatusMsg(
         `${res.savedCount} foto(s) salva(s) em ${res.locationLabel}.`,

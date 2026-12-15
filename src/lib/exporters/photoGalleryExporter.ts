@@ -224,6 +224,7 @@ export function collectAllProjectPhotos(
 export async function generatePhotosZipBlob(
   projectName: string,
   items: UnifiedGalleryPhotoItem[],
+  onProgress?: (current: number, total: number, fileName: string) => void,
 ): Promise<Blob> {
   const zip = new JSZip();
 
@@ -232,14 +233,19 @@ export async function generatePhotosZipBlob(
   ];
   const jsonMeta: Array<Record<string, unknown>> = [];
 
-  for (const item of items) {
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    onProgress?.(i + 1, items.length, item.filename);
     const resolvedSrc = await resolveUnifiedPhotoDataUrl(item);
     if (resolvedSrc && resolvedSrc.startsWith('data:image/')) {
       const bytes = dataUrlToUint8Array(resolvedSrc);
-      zip.file(`${item.folderName}/${item.filename}`, bytes);
+      zip.file(`${item.folderName}/${item.filename}`, bytes, {
+        compression: 'STORE',
+      });
       if (item.category === 'POSTE') {
-        zip.file(`Fotos/${item.filename}`, bytes);
+        zip.file(`Fotos/${item.filename}`, bytes, { compression: 'STORE' });
       }
+      await new Promise<void>((r) => setTimeout(r, 0));
     }
 
     const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
@@ -291,7 +297,7 @@ export async function generatePhotosZipBlob(
     ),
   );
 
-  return zip.generateAsync({ type: 'blob' });
+  return zip.generateAsync({ type: 'blob', compression: 'STORE' });
 }
 
 /**
@@ -319,6 +325,7 @@ export async function exportSinglePhotoNativeOrWeb(
 export async function savePhotosToDeviceGallery(
   projectName: string,
   items: UnifiedGalleryPhotoItem[],
+  onProgress?: (current: number, total: number, fileName: string) => void,
 ): Promise<{ savedCount: number; locationLabel: string }> {
   if (items.length === 0) {
     return { savedCount: 0, locationLabel: 'Nenhuma foto selecionada' };
@@ -332,7 +339,7 @@ export async function savePhotosToDeviceGallery(
     };
   }
 
-  const zipBlob = await generatePhotosZipBlob(projectName, items);
+  const zipBlob = await generatePhotosZipBlob(projectName, items, onProgress);
   const zipFilename = buildServiceExportFilename(
     projectName,
     'fotos_selecionadas',

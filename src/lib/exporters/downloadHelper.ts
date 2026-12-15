@@ -1,8 +1,21 @@
+import { Capacitor } from '@capacitor/core';
+import { exportarArquivoUniversal } from '../../utils/nativeExport';
+
 export function triggerBlobDownload(blob: Blob, filename: string): void {
+  if (Capacitor.isNativePlatform()) {
+    void exportarArquivoUniversal(
+      filename,
+      blob,
+      blob.type || 'application/octet-stream',
+    );
+    return;
+  }
+
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = filename;
+  anchor.dataset.havocNativeBypass = '1';
   anchor.style.display = 'none';
   document.body.appendChild(anchor);
   anchor.click();
@@ -19,6 +32,11 @@ export function triggerTextDownload(
   filename: string,
   mimeType = 'text/plain;charset=utf-8',
 ): void {
+  if (Capacitor.isNativePlatform()) {
+    void exportarArquivoUniversal(filename, content, mimeType);
+    return;
+  }
+
   const blob = new Blob([content], { type: mimeType });
   triggerBlobDownload(blob, filename);
 }

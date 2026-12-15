@@ -1085,30 +1085,15 @@ export function generatePruningsOnlyKmlString(bundle: ExportBundle): string {
 </kml>`;
 }
 
-function appendPruningPhotosToFolder(
-  folder: JSZip | null,
-  bundle: ExportBundle,
-): void {
-  if (!folder) return;
-  const entries = collectConsolidatedPrunings(bundle);
-  for (const en of entries) {
-    en.photos.forEach((src, idx) => {
-      if (src.startsWith('data:image/')) {
-        folder.file(
-          `PODA_${en.refId}_Foto_${idx + 1}.jpg`,
-          dataUrlToUint8Array(src),
-        );
-      }
-    });
-  }
-}
-
 /**
  * Gera Dossiê exclusivo de Podas (.ZIP)
  */
 export async function generatePruningsDossierZipBlob(
   bundle: ExportBundle,
-  opts?: { includeWatermark?: boolean },
+  opts?: {
+    includeWatermark?: boolean;
+    onProgress?: (current: number, total: number, fileName: string) => void;
+  },
 ): Promise<Blob> {
   const hydratedBundle = await hydrateBundlePhotosFromDisk(bundle);
   const zip = new JSZip();
@@ -1121,8 +1106,24 @@ export async function generatePruningsDossierZipBlob(
     `06_Podas_${safeName}.kml`,
     generatePruningsOnlyKmlString(hydratedBundle),
   );
-  appendPruningPhotosToFolder(zip.folder('fotos/Podas'), hydratedBundle);
-  return zip.generateAsync({ type: 'blob' });
+  const pruningsFolder = zip.folder('fotos/Podas');
+  const entries = collectConsolidatedPrunings(hydratedBundle);
+  const totalPhotos = entries.reduce((sum, en) => sum + en.photos.length, 0);
+  let processed = 0;
+  for (const en of entries) {
+    for (let idx = 0; idx < en.photos.length; idx++) {
+      const src = en.photos[idx];
+      processed += 1;
+      const fname = `PODA_${en.refId}_Foto_${idx + 1}.jpg`;
+      opts?.onProgress?.(processed, totalPhotos, fname);
+      if (src.startsWith('data:image/')) {
+        pruningsFolder?.file(fname, dataUrlToUint8Array(src), {
+          compression: 'STORE',
+        });
+      }
+    }
+  }
+  return zip.generateAsync({ type: 'blob', compression: 'STORE' });
 }
 
 async function hydrateBundlePhotosFromDisk(
@@ -1235,7 +1236,10 @@ async function hydrateBundlePhotosFromDisk(
  */
 export async function generatePhotosOnlyZipBlob(
   bundle: ExportBundle,
-  _opts?: { includeWatermark?: boolean },
+  opts?: {
+    includeWatermark?: boolean;
+    onProgress?: (current: number, total: number, fileName: string) => void;
+  },
 ): Promise<Blob> {
   const zip = new JSZip();
   const rootFotosFolder = zip.folder('Fotos');
@@ -1246,7 +1250,25 @@ export async function generatePhotosOnlyZipBlob(
   const poleItems = collectAllProjectPhotos(bundle).filter(
     (ph) => ph.category === 'POSTE',
   );
+  let totalPhotos = poleItems.length;
+  for (const pd of bundle.prunings ?? []) {
+    const listLen = pd.photos?.length ?? 0;
+    if (listLen > 0) totalPhotos += listLen;
+    else if (
+      pd.photoDataUrl ||
+      pd.photoLocalFileUri ||
+      pd.photoRelativePath ||
+      pd.photoFileName ||
+      pd.photoThumbnailDataUrl
+    ) {
+      totalPhotos += 1;
+    }
+  }
+  let processed = 0;
+
   for (const ph of poleItems) {
+    processed += 1;
+    opts?.onProgress?.(processed, totalPhotos, ph.filename);
     const src =
       (ph.dataUrl && ph.dataUrl.startsWith('data:image/') ? ph.dataUrl : null) ??
       (await readPhotoDataUrlFromDisk({
@@ -1261,13 +1283,14 @@ export async function generatePhotosOnlyZipBlob(
 
     if (src && src.startsWith('data:image/')) {
       const bytes = dataUrlToUint8Array(src);
-      polesFolder?.file(ph.filename, bytes);
+      polesFolder?.file(ph.filename, bytes, { compression: 'STORE' });
       let uniqueName = ph.filename;
       if (usedRootNames.has(uniqueName.toLowerCase())) {
         uniqueName = `${ph.folderName}_${ph.filename}`;
       }
       usedRootNames.add(uniqueName.toLowerCase());
-      rootFotosFolder?.file(uniqueName, bytes);
+      rootFotosFolder?.file(uniqueName, bytes, { compression: 'STORE' });
+      await new Promise<void>((r) => setTimeout(r, 0));
     }
   }
 
@@ -1278,6 +1301,9 @@ export async function generatePhotosOnlyZipBlob(
     if (list.length > 0) {
       for (let idx = 0; idx < list.length; idx++) {
         const ph = list[idx];
+        const fname = `PODA_${refId}_Foto_${idx + 1}.jpg`;
+        processed += 1;
+        opts?.onProgress?.(processed, totalPhotos, fname);
         const src =
           (ph.dataUrl && ph.dataUrl.startsWith('data:image/') ? ph.dataUrl : null) ??
           (await readPhotoDataUrlFromDisk({
@@ -1290,13 +1316,22 @@ export async function generatePhotosOnlyZipBlob(
           })) ??
           ph.thumbnailDataUrl;
         if (src && src.startsWith('data:image/')) {
-          pruningsFolder?.file(
-            `PODA_${refId}_Foto_${idx + 1}.jpg`,
-            dataUrlToUint8Array(src),
-          );
+          pruningsFolder?.file(fname, dataUrlToUint8Array(src), {
+            compression: 'STORE',
+          });
+          await new Promise<void>((r) => setTimeout(r, 0));
         }
       }
-    } else {
+    } else if (
+      pd.photoDataUrl ||
+      pd.photoLocalFileUri ||
+      pd.photoRelativePath ||
+      pd.photoFileName ||
+      pd.photoThumbnailDataUrl
+    ) {
+      const fname = `PODA_${refId}_Foto_1.jpg`;
+      processed += 1;
+      opts?.onProgress?.(processed, totalPhotos, fname);
       const src =
         (pd.photoDataUrl && pd.photoDataUrl.startsWith('data:image/')
           ? pd.photoDataUrl
@@ -1312,15 +1347,15 @@ export async function generatePhotosOnlyZipBlob(
           : null) ??
         pd.photoThumbnailDataUrl;
       if (src && src.startsWith('data:image/')) {
-        pruningsFolder?.file(
-          `PODA_${refId}_Foto_1.jpg`,
-          dataUrlToUint8Array(src),
-        );
+        pruningsFolder?.file(fname, dataUrlToUint8Array(src), {
+          compression: 'STORE',
+        });
+        await new Promise<void>((r) => setTimeout(r, 0));
       }
     }
   }
 
-  return zip.generateAsync({ type: 'blob' });
+  return zip.generateAsync({ type: 'blob', compression: 'STORE' });
 }
 
 /**
@@ -1347,6 +1382,7 @@ export async function generateCompleteProjectZipBlob(
     satelliteProvider?: SatelliteProvider;
     satCroquiPdfBlob?: Blob;
     whiteCroquiPdfBlob?: Blob;
+    onProgress?: (current: number, total: number, fileName: string) => void;
   },
 ): Promise<Blob> {
   const hydratedBundle = await hydrateBundlePhotosFromDisk(bundle);
@@ -1461,21 +1497,45 @@ export async function generateCompleteProjectZipBlob(
   const polesFolder = zip.folder('fotos/Postes');
   const pruningsFolder = zip.folder('fotos/Podas');
   const usedRootNames = new Set<string>();
-  for (const ph of collectAllProjectPhotos(hydratedBundle)) {
-    if (ph.category !== 'POSTE') continue;
+  const polePhotos = collectAllProjectPhotos(hydratedBundle).filter(
+    (ph) => ph.category === 'POSTE',
+  );
+  const pruningEntries = collectConsolidatedPrunings(hydratedBundle);
+  const totalZipPhotos =
+    polePhotos.length +
+    pruningEntries.reduce((sum, en) => sum + en.photos.length, 0);
+  let processedZipPhotos = 0;
+
+  for (const ph of polePhotos) {
+    processedZipPhotos += 1;
+    opts?.onProgress?.(processedZipPhotos, totalZipPhotos, ph.filename);
     const src = ph.dataUrl || ph.thumbnailDataUrl;
     if (src && src.startsWith('data:image/')) {
       const bytes = dataUrlToUint8Array(src);
-      polesFolder?.file(ph.filename, bytes);
+      polesFolder?.file(ph.filename, bytes, { compression: 'STORE' });
       let uniqueName = ph.filename;
       if (usedRootNames.has(uniqueName.toLowerCase())) {
         uniqueName = `${ph.folderName}_${ph.filename}`;
       }
       usedRootNames.add(uniqueName.toLowerCase());
-      rootFotosFolder?.file(uniqueName, bytes);
+      rootFotosFolder?.file(uniqueName, bytes, { compression: 'STORE' });
+      await new Promise<void>((r) => setTimeout(r, 0));
     }
   }
-  appendPruningPhotosToFolder(pruningsFolder, hydratedBundle);
+  for (const en of pruningEntries) {
+    for (let idx = 0; idx < en.photos.length; idx++) {
+      const src = en.photos[idx];
+      const fname = `PODA_${en.refId}_Foto_${idx + 1}.jpg`;
+      processedZipPhotos += 1;
+      opts?.onProgress?.(processedZipPhotos, totalZipPhotos, fname);
+      if (src.startsWith('data:image/')) {
+        pruningsFolder?.file(fname, dataUrlToUint8Array(src), {
+          compression: 'STORE',
+        });
+        await new Promise<void>((r) => setTimeout(r, 0));
+      }
+    }
+  }
 
-  return zip.generateAsync({ type: 'blob' });
+  return zip.generateAsync({ type: 'blob', compression: 'STORE' });
 }
