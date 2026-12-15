@@ -1230,22 +1230,35 @@ async function hydrateBundlePhotosFromDisk(
 }
 
 /**
- * Gera .ZIP exclusivo com pastas Fotos/, fotos/Postes/ e fotos/Podas/.
+ * Gera .ZIP exclusivo com pastas Fotos/, fotos/Postes/ e fotos/Podas/,
+ * lendo e empacotando cada foto sequencialmente (uma por vez) para evitar picos de RAM.
  */
 export async function generatePhotosOnlyZipBlob(
   bundle: ExportBundle,
   _opts?: { includeWatermark?: boolean },
 ): Promise<Blob> {
-  const hydrated = await hydrateBundlePhotosFromDisk(bundle);
   const zip = new JSZip();
   const rootFotosFolder = zip.folder('Fotos');
   const polesFolder = zip.folder('fotos/Postes');
   const pruningsFolder = zip.folder('fotos/Podas');
   const usedRootNames = new Set<string>();
 
-  for (const ph of collectAllProjectPhotos(hydrated)) {
-    if (ph.category !== 'POSTE') continue;
-    const src = ph.dataUrl || ph.thumbnailDataUrl;
+  const poleItems = collectAllProjectPhotos(bundle).filter(
+    (ph) => ph.category === 'POSTE',
+  );
+  for (const ph of poleItems) {
+    const src =
+      (ph.dataUrl && ph.dataUrl.startsWith('data:image/') ? ph.dataUrl : null) ??
+      (await readPhotoDataUrlFromDisk({
+        id: ph.photoId || ph.id,
+        dataUrl: ph.dataUrl,
+        relativePath: ph.relativePath,
+        localFileUri: ph.localFileUri,
+        fileName: ph.filename,
+        projectId: ph.projectId || bundle.project.id,
+      })) ??
+      ph.thumbnailDataUrl;
+
     if (src && src.startsWith('data:image/')) {
       const bytes = dataUrlToUint8Array(src);
       polesFolder?.file(ph.filename, bytes);
@@ -1257,7 +1270,55 @@ export async function generatePhotosOnlyZipBlob(
       rootFotosFolder?.file(uniqueName, bytes);
     }
   }
-  appendPruningPhotosToFolder(pruningsFolder, hydrated);
+
+  for (const pd of bundle.prunings ?? []) {
+    const refId =
+      pd.code || pd.species.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 14) || pd.id;
+    const list = pd.photos ?? [];
+    if (list.length > 0) {
+      for (let idx = 0; idx < list.length; idx++) {
+        const ph = list[idx];
+        const src =
+          (ph.dataUrl && ph.dataUrl.startsWith('data:image/') ? ph.dataUrl : null) ??
+          (await readPhotoDataUrlFromDisk({
+            id: ph.id,
+            dataUrl: ph.dataUrl,
+            relativePath: ph.relativePath,
+            localFileUri: ph.localFileUri,
+            fileName: ph.fileName,
+            projectId: ph.projectId || pd.projectId || bundle.project.id,
+          })) ??
+          ph.thumbnailDataUrl;
+        if (src && src.startsWith('data:image/')) {
+          pruningsFolder?.file(
+            `PODA_${refId}_Foto_${idx + 1}.jpg`,
+            dataUrlToUint8Array(src),
+          );
+        }
+      }
+    } else {
+      const src =
+        (pd.photoDataUrl && pd.photoDataUrl.startsWith('data:image/')
+          ? pd.photoDataUrl
+          : null) ??
+        (pd.photoLocalFileUri || pd.photoRelativePath || pd.photoFileName
+          ? await readPhotoDataUrlFromDisk({
+              id: `${pd.id}-legacy`,
+              relativePath: pd.photoRelativePath,
+              localFileUri: pd.photoLocalFileUri,
+              fileName: pd.photoFileName,
+              projectId: pd.projectId || bundle.project.id,
+            })
+          : null) ??
+        pd.photoThumbnailDataUrl;
+      if (src && src.startsWith('data:image/')) {
+        pruningsFolder?.file(
+          `PODA_${refId}_Foto_1.jpg`,
+          dataUrlToUint8Array(src),
+        );
+      }
+    }
+  }
 
   return zip.generateAsync({ type: 'blob' });
 }

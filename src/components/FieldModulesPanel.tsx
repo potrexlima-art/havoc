@@ -285,55 +285,61 @@ const PruningCardItem = memo<PruningCardItemProps>(({
               'Vista geral',
             ]}
             stampPhoto={async (raw, ctx) => {
-              const stamped = await renderPruningWatermarkedPhoto(
-                raw,
-                {
-                  projectName: project.name,
-                  code: ctx.label,
-                  species: pd.species,
-                  scientificName: pd.scientificName,
-                  treeSize: pd.treeSize,
-                  estimatedHeightM: pd.estimatedHeightM,
-                  pruningType: pd.pruningType,
-                  distanceMtM: pd.distanceMtM,
-                  distanceBtM: pd.distanceBtM,
-                  easting: pd.easting,
-                  northing: pd.northing,
-                  utmZone: project.utmZone,
-                  utmHemisphere: project.utmHemisphere,
-                  elevation: pd.elevation,
-                  capturedAt: new Date().toISOString(),
-                  notes: pd.notes,
-                },
-                {
-                  maxDimension: PRUNING_MAX_PHOTO_DIMENSION,
-                  jpegQuality: PRUNING_JPEG_QUALITY,
-                },
-              );
-              const photoId = `aph-${Date.now()}-${ctx.index}`;
-              const stored = await persistPruningPhotoToDataDir(
-                project.id,
-                project.name,
-                pd.code,
-                stamped.dataUrl,
-                pdPhotos
-                  .map((p) => p.fileName)
-                  .filter((f): f is string => Boolean(f)),
-                photoId,
-              );
-              const isNativeDisk =
-                Boolean(stored.localFileUri) && Capacitor.isNativePlatform();
-              return {
-                dataUrl: isNativeDisk ? '' : stamped.dataUrl,
-                thumbnailDataUrl: isNativeDisk
-                  ? undefined
-                  : stamped.thumbnailDataUrl,
-                localFileUri: stored.localFileUri,
-                fileName: stored.fileName,
-                relativePath: stored.relativePath,
-                displayUrl: stored.displayUrl,
-                projectId: project.id,
-              };
+              try {
+                const stamped = await renderPruningWatermarkedPhoto(
+                  raw,
+                  {
+                    projectName: project.name,
+                    code: ctx.label,
+                    species: pd.species,
+                    scientificName: pd.scientificName,
+                    treeSize: pd.treeSize,
+                    estimatedHeightM: pd.estimatedHeightM,
+                    pruningType: pd.pruningType,
+                    distanceMtM: pd.distanceMtM,
+                    distanceBtM: pd.distanceBtM,
+                    easting: pd.easting,
+                    northing: pd.northing,
+                    utmZone: project.utmZone,
+                    utmHemisphere: project.utmHemisphere,
+                    elevation: pd.elevation,
+                    capturedAt: new Date().toISOString(),
+                    notes: pd.notes,
+                  },
+                  {
+                    maxDimension: PRUNING_MAX_PHOTO_DIMENSION,
+                    jpegQuality: PRUNING_JPEG_QUALITY,
+                  },
+                );
+                const photoId = `aph-${Date.now()}-${ctx.index}`;
+                const stored = await persistPruningPhotoToDataDir(
+                  project.id,
+                  project.name,
+                  pd.code,
+                  stamped.dataUrl,
+                  pdPhotos
+                    .map((p) => p.fileName)
+                    .filter((f): f is string => Boolean(f)),
+                  photoId,
+                );
+                const isNativeDisk =
+                  Boolean(stored.localFileUri) && Capacitor.isNativePlatform();
+                return {
+                  dataUrl: isNativeDisk ? '' : stamped.dataUrl,
+                  thumbnailDataUrl: isNativeDisk
+                    ? undefined
+                    : stamped.thumbnailDataUrl,
+                  localFileUri: stored.localFileUri,
+                  fileName: stored.fileName,
+                  relativePath: stored.relativePath,
+                  displayUrl: stored.displayUrl,
+                  projectId: project.id,
+                };
+              } catch (err) {
+                throw new Error(
+                  `Falha ao processar foto 2K da poda: ${err instanceof Error ? err.message : 'erro inesperado'}`,
+                );
+              }
             }}
             onChange={(nextPhotos) =>
               onUpdatePruning(

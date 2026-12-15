@@ -1,9 +1,12 @@
 import { Capacitor } from '@capacitor/core';
-import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
-import { Share } from '@capacitor/share';
-import { sanitizeFilename, triggerBlobDownload } from './downloadHelper';
+import { sanitizeFilename } from './downloadHelper';
 import { readPhotoDataUrlFromDisk } from '../nativeCameraService';
-import { dataUrlToUint8Array } from './types';
+import {
+  blobToCleanBase64,
+  exportNativeFile,
+  stripBase64Prefix,
+  utf8ToBase64,
+} from '../../utils/nativeExport';
 import {
   isElectronDesktop,
   saveFileNativeDesktop,
@@ -21,6 +24,7 @@ function buildExtensionFilters(filename: string) {
     docx: 'Documento Word (.docx)',
     xlsx: 'Planilha Excel (.xlsx)',
     csv: 'Planilha CSV (.csv)',
+    txt: 'Arquivo Texto (.txt)',
     png: 'Imagem PNG (.png)',
     jpg: 'Imagem JPEG (.jpg)',
     jpeg: 'Imagem JPEG (.jpeg)',
@@ -41,22 +45,6 @@ export function buildServiceExportFilename(
   return `Havoc_${cleanProj}${cleanSuffix}.${ext.replace(/^\./, '')}`;
 }
 
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      if (typeof reader.result !== 'string') {
-        reject(new Error('Falha ao converter arquivo para Base64.'));
-        return;
-      }
-      const comma = reader.result.indexOf(',');
-      resolve(comma >= 0 ? reader.result.slice(comma + 1) : reader.result);
-    };
-    reader.onerror = () => reject(new Error('Erro ao ler conteúdo do arquivo.'));
-    reader.readAsDataURL(blob);
-  });
-}
-
 export interface NativeExportResult {
   mode: 'NATIVE_SHARE' | 'ELECTRON_DIALOG' | 'WEB_DOWNLOAD';
   filename: string;
@@ -70,10 +58,10 @@ export async function exportFileNativeOrWeb(opts: {
   mimeType?: string;
   dialogTitle?: string;
 }): Promise<NativeExportResult> {
-  const { filename, blob, dialogTitle } = opts;
+  const { filename, blob, mimeType, dialogTitle } = opts;
+  const base64Data = await blobToCleanBase64(blob);
 
   if (isElectronDesktop()) {
-    const base64Data = await blobToBase64(blob);
     const res = await saveFileNativeDesktop({
       filename,
       content: base64Data,
@@ -92,43 +80,19 @@ export async function exportFileNativeOrWeb(opts: {
     };
   }
 
-  if (Capacitor.isNativePlatform()) {
-    const safeFileName = filename.replace(/[\\/]+/g, '_');
-    const base64Data = await blobToBase64(blob);
-
-    const writeRes = await Filesystem.writeFile({
-      path: safeFileName,
-      data: base64Data,
-      directory: Directory.Cache,
-    });
-    const uriResult = await Filesystem.getUri({
-      path: safeFileName,
-      directory: Directory.Cache,
-    }).catch(() => ({ uri: writeRes.uri }));
-
-    try {
-      await Share.share({
-        title: safeFileName,
-        url: uriResult.uri,
-        dialogTitle: dialogTitle ?? 'Exportar / Salvar arquivo',
-      });
-    } catch {
-      // Usuário cancelou a folha de compartilhamento; arquivo permanece salvo no Cache
-    }
-
-    return {
-      mode: 'NATIVE_SHARE',
-      filename: safeFileName,
-      uri: uriResult.uri,
-      savedPath: `Cache/${safeFileName}`,
-    };
-  }
-
-  triggerBlobDownload(blob, filename);
-  return {
-    mode: 'WEB_DOWNLOAD',
+  const resolvedMime =
+    mimeType || blob.type || 'application/octet-stream';
+  const res = await exportNativeFile(
     filename,
-    savedPath: filename,
+    base64Data,
+    resolvedMime,
+    dialogTitle ?? 'Salvar ou Compartilhar Arquivo',
+  );
+  return {
+    mode: res.mode,
+    filename: res.fileName,
+    uri: res.uri,
+    savedPath: res.savedPath,
   };
 }
 
@@ -157,49 +121,24 @@ export async function exportTextFileNativeOrWeb(
     };
   }
 
-  if (Capacitor.isNativePlatform()) {
-    const safeFileName = filename.replace(/[\\/]+/g, '_');
-    const cacheRes = await Filesystem.writeFile({
-      path: safeFileName,
-      data: content,
-      directory: Directory.Cache,
-      encoding: Encoding.UTF8,
-    });
-    const uriResult = await Filesystem.getUri({
-      path: safeFileName,
-      directory: Directory.Cache,
-    }).catch(() => ({ uri: cacheRes.uri }));
-
-    try {
-      await Share.share({
-        title: safeFileName,
-        url: uriResult.uri,
-        dialogTitle: dialogTitle ?? 'Exportar / Salvar arquivo',
-      });
-    } catch {
-      // Usuário cancelou a folha de compartilhamento; arquivo permanece salvo no Cache
-    }
-
-    return {
-      mode: 'NATIVE_SHARE',
-      filename: safeFileName,
-      uri: uriResult.uri,
-      savedPath: `Cache/${safeFileName}`,
-    };
-  }
-
-  const blob = new Blob([content], { type: mimeType });
-  triggerBlobDownload(blob, filename);
-  return {
-    mode: 'WEB_DOWNLOAD',
+  const base64Data = utf8ToBase64(content);
+  const res = await exportNativeFile(
     filename,
-    savedPath: filename,
+    base64Data,
+    mimeType,
+    dialogTitle ?? 'Salvar ou Compartilhar Arquivo',
+  );
+  return {
+    mode: res.mode,
+    filename: res.fileName,
+    uri: res.uri,
+    savedPath: res.savedPath,
   };
 }
 
 /**
- * Exporta uma foto `.jpg` individual diretamente do armazenamento físico sem recomprimir,
- * gravando em `Directory.Cache`, obtendo `Filesystem.getUri` e abrindo `Share.share` no Android.
+ * Exporta uma foto `.jpg` individual diretamente do arquivo salvo (sem recomprimir)
+ * utilizando o fluxo padronizado `exportNativeFile` (`Directory.Cache` + `Share.share` no Android).
  */
 export async function exportRawPhotoNativeOrWeb(opts: {
   filename: string;
@@ -212,86 +151,10 @@ export async function exportRawPhotoNativeOrWeb(opts: {
 }): Promise<NativeExportResult> {
   const safeFileName = (opts.filename || 'foto.jpg').replace(/[\\/]+/g, '_');
 
-  if (Capacitor.isNativePlatform()) {
-    let copied = false;
-    if (opts.relativePath) {
-      try {
-        await Filesystem.copy({
-          from: opts.relativePath,
-          directory: Directory.Data,
-          to: safeFileName,
-          toDirectory: Directory.Cache,
-        });
-        copied = true;
-      } catch {
-        copied = false;
-      }
-    }
-
-    if (!copied && opts.localFileUri) {
-      try {
-        await Filesystem.copy({
-          from: opts.localFileUri,
-          to: safeFileName,
-          toDirectory: Directory.Cache,
-        });
-        copied = true;
-      } catch {
-        copied = false;
-      }
-    }
-
-    if (!copied) {
-      const diskDataUrl =
-        (opts.dataUrl && opts.dataUrl.startsWith('data:image/')
-          ? opts.dataUrl
-          : null) ??
-        (await readPhotoDataUrlFromDisk({
-          id: opts.photoId || safeFileName,
-          dataUrl: opts.dataUrl,
-          relativePath: opts.relativePath,
-          localFileUri: opts.localFileUri,
-          fileName: safeFileName,
-          projectId: opts.projectId,
-        }));
-      if (!diskDataUrl) {
-        throw new Error('Arquivo físico da foto não encontrado no armazenamento.');
-      }
-      const base64 = diskDataUrl.includes(',')
-        ? diskDataUrl.split(',')[1] ?? ''
-        : diskDataUrl;
-      await Filesystem.writeFile({
-        path: safeFileName,
-        data: base64,
-        directory: Directory.Cache,
-      });
-    }
-
-    const uriResult = await Filesystem.getUri({
-      path: safeFileName,
-      directory: Directory.Cache,
-    });
-
-    try {
-      await Share.share({
-        title: safeFileName,
-        url: uriResult.uri,
-        dialogTitle: opts.dialogTitle ?? 'Exportar / Salvar arquivo',
-      });
-    } catch {
-      // Usuário cancelou a folha de compartilhamento
-    }
-
-    return {
-      mode: 'NATIVE_SHARE',
-      filename: safeFileName,
-      uri: uriResult.uri,
-      savedPath: `Cache/${safeFileName}`,
-    };
-  }
-
   const rawDataUrl =
-    (opts.dataUrl && opts.dataUrl.startsWith('data:image/') ? opts.dataUrl : null) ??
+    (opts.dataUrl && opts.dataUrl.startsWith('data:image/')
+      ? opts.dataUrl
+      : null) ??
     (await readPhotoDataUrlFromDisk({
       id: opts.photoId || safeFileName,
       dataUrl: opts.dataUrl,
@@ -300,17 +163,47 @@ export async function exportRawPhotoNativeOrWeb(opts: {
       fileName: safeFileName,
       projectId: opts.projectId,
     }));
-  if (!rawDataUrl || !rawDataUrl.startsWith('data:image/')) {
-    throw new Error('Foto indisponível para exportação.');
+
+  if (!rawDataUrl) {
+    throw new Error('Arquivo físico da foto não encontrado no armazenamento.');
   }
-  const bytes = dataUrlToUint8Array(rawDataUrl);
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const blob = new Blob([copy], { type: 'image/jpeg' });
-  return exportFileNativeOrWeb({
-    filename: safeFileName,
-    blob,
-    mimeType: 'image/jpeg',
-    dialogTitle: opts.dialogTitle ?? `Exportar Foto (${safeFileName})`,
-  });
+
+  const cleanBase64 = stripBase64Prefix(rawDataUrl);
+  if (!cleanBase64) {
+    throw new Error('Conteúdo JPEG inválido para exportação.');
+  }
+
+  if (isElectronDesktop()) {
+    const res = await saveFileNativeDesktop({
+      filename: safeFileName,
+      content: cleanBase64,
+      isBase64: true,
+      dialogTitle: opts.dialogTitle ?? `Salvar Foto (${safeFileName})`,
+      filters: buildExtensionFilters(safeFileName),
+      revealInFolder: true,
+    });
+    if (res.canceled) {
+      throw new Error('Salvamento cancelado pelo usuário.');
+    }
+    return {
+      mode: 'ELECTRON_DIALOG',
+      filename: safeFileName,
+      savedPath: res.filePath ?? safeFileName,
+    };
+  }
+
+  const res = await exportNativeFile(
+    safeFileName,
+    cleanBase64,
+    'image/jpeg',
+    opts.dialogTitle ?? 'Salvar ou Compartilhar Arquivo',
+  );
+  return {
+    mode: res.mode,
+    filename: res.fileName,
+    uri: res.uri,
+    savedPath: res.savedPath,
+  };
 }
+
+export { Capacitor };
