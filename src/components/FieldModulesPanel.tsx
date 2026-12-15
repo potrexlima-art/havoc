@@ -1871,7 +1871,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                                 hasCaixaRamal: true,
                                 caixaRamalObs: val,
                               });
-                            }, 400);
+                            }, 1000);
                           }}
                           placeholder="Obs. Caixa de Ramal (ex.: Derivação para 4 medidores ND-5.2)"
                           className="w-full rounded border border-slate-700 bg-slate-950/70 px-2 py-1 text-[11px]"

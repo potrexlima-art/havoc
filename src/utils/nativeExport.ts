@@ -9,8 +9,6 @@ export interface NativeFileExportResult {
   savedPath: string;
 }
 
-let globalDownloadInterceptorInstalled = false;
-
 /**
  * Remove qualquer prefixo DataURL (`data:...;base64,`) e espaços em branco de uma string Base64.
  */
@@ -119,7 +117,6 @@ async function writeAndShareCleanBase64(
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = safeFileName;
-  anchor.dataset.havocNativeBypass = '1';
   anchor.style.display = 'none';
   document.body.appendChild(anchor);
   anchor.click();
@@ -199,48 +196,4 @@ export async function exportNativeFile(
 ): Promise<NativeFileExportResult> {
   const cleanBase64 = stripBase64Prefix(base64Data);
   return writeAndShareCleanBase64(fileName, cleanBase64, mimeType, dialogTitle);
-}
-
-/**
- * Interceptador global de fallback no WebView Android:
- * captura qualquer clique programático em `a[download]` com `blob:` ou `data:`
- * e redireciona automaticamente para `exportarArquivoUniversal(...)`.
- */
-export function installGlobalNativeDownloadInterceptor(): void {
-  if (globalDownloadInterceptorInstalled) return;
-  if (!Capacitor.isNativePlatform() || typeof document === 'undefined') return;
-
-  globalDownloadInterceptorInstalled = true;
-  document.addEventListener(
-    'click',
-    (ev) => {
-      const target = ev.target as HTMLElement | null;
-      const anchor = target?.closest?.('a[download]') as HTMLAnchorElement | null;
-      if (!anchor) return;
-      if (anchor.dataset.havocNativeBypass === '1') return;
-
-      const href = anchor.getAttribute('href') || anchor.href || '';
-      if (!href.startsWith('blob:') && !href.startsWith('data:')) return;
-
-      ev.preventDefault();
-      ev.stopPropagation();
-
-      const rawName =
-        anchor.getAttribute('download') || anchor.download || 'arquivo_havoc';
-      void (async () => {
-        try {
-          const blob = await fetch(href).then((r) => r.blob());
-          await exportarArquivoUniversal(
-            rawName,
-            blob,
-            blob.type || 'application/octet-stream',
-            'Exportar / Salvar Arquivo',
-          );
-        } catch (err) {
-          console.error('[Havoc] Falha no interceptador nativo de download:', err);
-        }
-      })();
-    },
-    true,
-  );
 }

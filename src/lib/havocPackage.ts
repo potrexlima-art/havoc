@@ -123,6 +123,17 @@ export function stripPhotosFromSyncPackage(
     }),
   );
 
+  const lightClearances: ClearanceRecord[] = (pkg.data.clearances ?? []).map(
+    (cl) => ({
+      ...cl,
+      photos: (cl.photos ?? []).map((cp) => ({
+        ...cp,
+        dataUrl: '',
+        thumbnailDataUrl: '',
+      })),
+    }),
+  );
+
   return {
     ...pkg,
     data: {
@@ -130,6 +141,7 @@ export function stripPhotosFromSyncPackage(
       photos: lightPhotos,
       prunings: lightPrunings,
       fences: lightFences,
+      clearances: lightClearances,
       manualSketches: lightSketches,
     },
     syncState: {

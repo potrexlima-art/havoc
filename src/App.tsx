@@ -771,8 +771,12 @@ export function App() {
       clearTimeout(diskBackupTimerRef.current);
     }
     diskBackupTimerRef.current = setTimeout(() => {
+      if (isAppInteracting()) {
+        scheduleDiskBackup(projectId);
+        return;
+      }
       void saveFullServiceSnapshotToDisk(projectId);
-    }, 200);
+    }, 1200);
   }, []);
 
   const scheduleHostPackageRefresh = useCallback((projectId: string) => {

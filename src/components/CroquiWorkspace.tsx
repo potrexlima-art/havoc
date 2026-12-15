@@ -10748,6 +10748,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                       <div className="flex items-center gap-2.5">
                         <img
                           src={sk.thumbnailDataUrl || sk.dataUrl}
+                          loading="lazy"
+                          decoding="async"
                           alt={sk.title}
                           className="w-16 h-12 rounded object-cover border border-slate-700"
                         />

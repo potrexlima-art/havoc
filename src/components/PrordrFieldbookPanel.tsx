@@ -255,7 +255,7 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
   const onSaveRowsRef = useRef(onSaveRows);
   onSaveRowsRef.current = onSaveRows;
 
-  // Debounce de 600ms para salvar alterações da caderneta sem travar a digitação no Android
+  // Debounce de 1000ms para salvar alterações da caderneta sem travar a digitação no Android
   useEffect(() => {
     if (isFirstMountRef.current) {
       isFirstMountRef.current = false;
@@ -268,7 +268,7 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
     autoSaveTimerRef.current = setTimeout(() => {
       const normalized = rows.map(normalizePrordrRowAnglesToDm);
       void onSaveRowsRef.current?.(normalized);
-    }, 600);
+    }, 1000);
     return () => {
       if (autoSaveTimerRef.current) {
         clearTimeout(autoSaveTimerRef.current);

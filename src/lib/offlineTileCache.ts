@@ -1,5 +1,6 @@
 import type L from 'leaflet';
 import type { SatelliteProvider } from '../types/models';
+import { isAppInteracting } from './interactionGuard';
 import { SATELLITE_PROVIDERS } from './satelliteProviders';
 
 export type OfflineTileLayerKind = 'map' | 'sat';
@@ -79,6 +80,129 @@ const EST_SAT_KB_PER_TILE = 28;
 const EST_MAP_KB_PER_TILE = 18;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+let knownCachedTileKeys: Set<string> | null = null;
+let knownKeysPromise: Promise<Set<string>> | null = null;
+
+const PASSIVE_SAVE_QUEUE_MAX = 120;
+const PASSIVE_SAVE_INTERVAL_MS = 300;
+
+interface PassiveTileSaveItem {
+  layer: OfflineTileLayerKind;
+  z: number;
+  x: number;
+  y: number;
+  blob: Blob;
+}
+
+const passiveSaveQueue = new Map<string, PassiveTileSaveItem>();
+let passiveFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let passiveFlushIdleId: number | null = null;
+let passiveFlushRunning = false;
+
+async function getKnownTileKeySet(): Promise<Set<string>> {
+  if (knownCachedTileKeys) return knownCachedTileKeys;
+  if (knownKeysPromise) return knownKeysPromise;
+
+  knownKeysPromise = (async () => {
+    try {
+      const db = await openOfflineTilesDb();
+      const keys = await new Promise<string[]>((resolve) => {
+        const tx = db.transaction(STORE_META, 'readonly');
+        const req = tx.objectStore(STORE_META).getAllKeys();
+        req.onsuccess = () =>
+          resolve((req.result as string[] | undefined) ?? []);
+        req.onerror = () => resolve([]);
+      });
+      knownCachedTileKeys = new Set(keys);
+    } catch {
+      knownCachedTileKeys = new Set<string>();
+    } finally {
+      knownKeysPromise = null;
+    }
+    return knownCachedTileKeys;
+  })();
+
+  return knownKeysPromise;
+}
+
+async function isTileKnownInCache(
+  layer: OfflineTileLayerKind,
+  z: number,
+  x: number,
+  y: number,
+): Promise<boolean> {
+  const key = buildTileKey(layer, z, x, y);
+  if (knownCachedTileKeys) {
+    return knownCachedTileKeys.has(key);
+  }
+  const keySet = await getKnownTileKeySet();
+  return keySet.has(key);
+}
+
+function schedulePassiveTileFlush(delayMs = PASSIVE_SAVE_INTERVAL_MS): void {
+  if (passiveFlushRunning || passiveSaveQueue.size === 0) return;
+  if (passiveFlushTimer !== null || passiveFlushIdleId !== null) return;
+
+  const runTick = () => {
+    passiveFlushTimer = null;
+    passiveFlushIdleId = null;
+
+    if (passiveSaveQueue.size === 0) return;
+    if (isAppInteracting()) {
+      schedulePassiveTileFlush(PASSIVE_SAVE_INTERVAL_MS);
+      return;
+    }
+
+    const first = passiveSaveQueue.entries().next();
+    if (first.done) return;
+    const [key, item] = first.value;
+    passiveSaveQueue.delete(key);
+
+    passiveFlushRunning = true;
+    void putCachedTile(item.layer, item.z, item.x, item.y, item.blob)
+      .catch(() => {})
+      .finally(() => {
+        passiveFlushRunning = false;
+        if (passiveSaveQueue.size > 0) {
+          schedulePassiveTileFlush(PASSIVE_SAVE_INTERVAL_MS);
+        }
+      });
+  };
+
+  const win = typeof window !== 'undefined'
+    ? (window as unknown as {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      })
+    : undefined;
+
+  if (win && typeof win.requestIdleCallback === 'function' && delayMs <= 0 && !isAppInteracting()) {
+    passiveFlushIdleId = win.requestIdleCallback(runTick, { timeout: 600 });
+  } else {
+    passiveFlushTimer = setTimeout(() => {
+      passiveFlushTimer = null;
+      if (win && typeof win.requestIdleCallback === 'function' && !isAppInteracting()) {
+        passiveFlushIdleId = win.requestIdleCallback(runTick, { timeout: 600 });
+      } else {
+        runTick();
+      }
+    }, Math.max(0, delayMs));
+  }
+}
+
+function enqueuePassiveTileSave(
+  layer: OfflineTileLayerKind,
+  z: number,
+  x: number,
+  y: number,
+  blob: Blob,
+): void {
+  if (!blob || blob.size <= 0) return;
+  const key = buildTileKey(layer, z, x, y);
+  if (knownCachedTileKeys?.has(key) || passiveSaveQueue.has(key)) return;
+  if (passiveSaveQueue.size >= PASSIVE_SAVE_QUEUE_MAX) return;
+  passiveSaveQueue.set(key, { layer, z, x, y, blob });
+  schedulePassiveTileFlush(PASSIVE_SAVE_INTERVAL_MS);
+}
 
 function openOfflineTilesDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
@@ -204,6 +328,7 @@ export async function putCachedTile(
     tx.objectStore(STORE_TILES).put(tileRecord);
     tx.objectStore(STORE_META).put(metaRecord);
   });
+  knownCachedTileKeys?.add(key);
 }
 
 export async function getOfflineTileCacheStats(): Promise<OfflineTileCacheStats> {
@@ -270,6 +395,8 @@ export async function clearOfflineTileCache(
       tx.objectStore(STORE_TILES).clear();
       tx.objectStore(STORE_META).clear();
     });
+    knownCachedTileKeys?.clear();
+    passiveSaveQueue.clear();
     return;
   }
 
@@ -292,6 +419,8 @@ export async function clearOfflineTileCache(
     for (const key of keysToDelete) {
       tileStore.delete(key);
       metaStore.delete(key);
+      knownCachedTileKeys?.delete(key);
+      passiveSaveQueue.delete(key);
     }
   });
 }
@@ -644,15 +773,23 @@ export function createOfflineAwareTileLayer(
       };
 
       void (async () => {
-        const cachedBlob = await getCachedTileBlob(
+        const existsInCache = await isTileKnownInCache(
           opts.layer,
           coords.z,
           coords.x,
           coords.y,
         );
-        if (cachedBlob) {
-          loadBlobIntoImg(cachedBlob);
-          return;
+        if (existsInCache) {
+          const cachedBlob = await getCachedTileBlob(
+            opts.layer,
+            coords.z,
+            coords.x,
+            coords.y,
+          );
+          if (cachedBlob) {
+            loadBlobIntoImg(cachedBlob);
+            return;
+          }
         }
 
         if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -674,9 +811,7 @@ export function createOfflineAwareTileLayer(
             return;
           }
           loadBlobIntoImg(blob);
-          void putCachedTile(opts.layer, coords.z, coords.x, coords.y, blob).catch(
-            () => {},
-          );
+          enqueuePassiveTileSave(opts.layer, coords.z, coords.x, coords.y, blob);
         } catch {
           loadDirectFallback(tileUrl);
         }

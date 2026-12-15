@@ -156,7 +156,11 @@ export async function writeServiceBackupToDisk(
   });
 
   try {
-    if (typeof localStorage !== 'undefined') {
+    if (
+      typeof localStorage !== 'undefined' &&
+      servicePayloadJson.length <= 512_000 &&
+      !servicePayloadJson.includes('data:image/')
+    ) {
       localStorage.setItem(
         `${BACKUP_STORAGE_PREFIX}${project.id}`,
         servicePayloadJson,
