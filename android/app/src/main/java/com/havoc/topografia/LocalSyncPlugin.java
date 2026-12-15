@@ -383,22 +383,6 @@ public class LocalSyncPlugin extends Plugin {
                 return;
             }
 
-            byte[] bodyBytes = new byte[0];
-            if (contentLength > 0) {
-                bodyBytes = new byte[contentLength];
-                int readTotal = 0;
-                while (readTotal < contentLength) {
-                    int r = in.read(bodyBytes, readTotal, contentLength - readTotal);
-                    if (r == -1) break;
-                    readTotal += r;
-                }
-                if (readTotal != contentLength) {
-                    byte[] trimmed = new byte[readTotal];
-                    System.arraycopy(bodyBytes, 0, trimmed, 0, readTotal);
-                    bodyBytes = trimmed;
-                }
-            }
-
             if ("OPTIONS".equalsIgnoreCase(method)) {
                 sendResponse(sock.getOutputStream(), 204, "No Content", "");
                 return;
@@ -421,8 +405,61 @@ public class LocalSyncPlugin extends Plugin {
                 return;
             }
 
+            if (path.startsWith("/photo") && !path.startsWith("/photo-signal")) {
+                String photoId = extractPhotoIdFromPath(path);
+                if (photoId.isEmpty()) {
+                    sendResponse(sock.getOutputStream(), 400, "Bad Request", "{\"error\":\"photoId ausente\"}");
+                    return;
+                }
+                File photoFile = getPhotoCacheFile(photoId);
+                if ("POST".equalsIgnoreCase(method)) {
+                    streamInputToFile(in, contentLength, photoFile);
+                    JSObject ev = new JSObject();
+                    ev.put("photoId", photoId);
+                    notifyListeners("photoSignalReceived", ev);
+                    sendResponse(sock.getOutputStream(), 200, "OK", "{\"ok\":true}");
+                    return;
+                }
+                if ("GET".equalsIgnoreCase(method)) {
+                    String relParam = extractQueryParam(path, "relativePath");
+                    File relFile = resolveSafeFilesDirChild(relParam);
+                    if (relFile != null && relFile.exists() && relFile.isFile()) {
+                        sendFileResponse(sock.getOutputStream(), 200, "OK", "image/jpeg", relFile);
+                        return;
+                    }
+                    String safeId = photoId.replaceAll("[^a-zA-Z0-9._-]", "_");
+                    File legacyPhoto = resolveSafeFilesDirChild("havoc_photos/" + safeId + ".jpg");
+                    if (legacyPhoto != null && legacyPhoto.exists() && legacyPhoto.isFile()) {
+                        sendFileResponse(sock.getOutputStream(), 200, "OK", "image/jpeg", legacyPhoto);
+                        return;
+                    }
+                    if (photoFile.exists() && photoFile.isFile()) {
+                        sendFileResponse(sock.getOutputStream(), 200, "OK", "application/json; charset=utf-8", photoFile);
+                        return;
+                    }
+                    sendResponse(sock.getOutputStream(), 404, "Not Found", "{\"error\":\"Foto não encontrada\"}");
+                    return;
+                }
+            }
+
+            byte[] bodyBytes = new byte[0];
+            if (contentLength > 0) {
+                bodyBytes = new byte[contentLength];
+                int readTotal = 0;
+                while (readTotal < contentLength) {
+                    int r = in.read(bodyBytes, readTotal, contentLength - readTotal);
+                    if (r == -1) break;
+                    readTotal += r;
+                }
+                if (readTotal != contentLength) {
+                    byte[] trimmed = new byte[readTotal];
+                    System.arraycopy(bodyBytes, 0, trimmed, 0, readTotal);
+                    bodyBytes = trimmed;
+                }
+            }
+
             String body = "";
-            if (bodyBytes.length > 0 && !path.startsWith("/media/upload") && !path.startsWith("/photo?")) {
+            if (bodyBytes.length > 0 && !path.startsWith("/media/upload")) {
                 body = new String(bodyBytes, StandardCharsets.UTF_8);
             }
 
@@ -489,43 +526,6 @@ public class LocalSyncPlugin extends Plugin {
                 notifyListeners("photoSignalReceived", ev);
                 sendResponse(sock.getOutputStream(), 200, "OK", "{\"ok\":true}");
                 return;
-            }
-
-            if (path.startsWith("/photo")) {
-                String photoId = extractQueryParam(path, "photoId");
-                if (photoId.isEmpty()) {
-                    sendResponse(sock.getOutputStream(), 400, "Bad Request", "{\"error\":\"photoId ausente\"}");
-                    return;
-                }
-                File photoFile = getPhotoCacheFile(photoId);
-                if ("POST".equalsIgnoreCase(method)) {
-                    writeCacheBytes(photoFile, bodyBytes);
-                    JSObject ev = new JSObject();
-                    ev.put("photoId", photoId);
-                    notifyListeners("photoSignalReceived", ev);
-                    sendResponse(sock.getOutputStream(), 200, "OK", "{\"ok\":true}");
-                    return;
-                }
-                if ("GET".equalsIgnoreCase(method)) {
-                    if (photoFile.exists() && photoFile.isFile()) {
-                        sendFileResponse(sock.getOutputStream(), 200, "OK", "application/json; charset=utf-8", photoFile);
-                        return;
-                    }
-                    String relParam = extractQueryParam(path, "relativePath");
-                    File relFile = resolveSafeFilesDirChild(relParam);
-                    if (relFile != null && relFile.exists() && relFile.isFile()) {
-                        sendFileResponse(sock.getOutputStream(), 200, "OK", "image/jpeg", relFile);
-                        return;
-                    }
-                    String safeId = photoId.replaceAll("[^a-zA-Z0-9._-]", "_");
-                    File legacyPhoto = resolveSafeFilesDirChild("havoc_photos/" + safeId + ".jpg");
-                    if (legacyPhoto != null && legacyPhoto.exists() && legacyPhoto.isFile()) {
-                        sendFileResponse(sock.getOutputStream(), 200, "OK", "image/jpeg", legacyPhoto);
-                        return;
-                    }
-                    sendResponse(sock.getOutputStream(), 404, "Not Found", "{\"error\":\"Foto não encontrada\"}");
-                    return;
-                }
             }
 
             if (path.startsWith("/media/upload") && "POST".equalsIgnoreCase(method)) {
@@ -599,6 +599,36 @@ public class LocalSyncPlugin extends Plugin {
 
             sendResponse(sock.getOutputStream(), 404, "Not Found", "{\"error\":\"Not found\"}");
         } catch (Throwable ignored) {
+        }
+    }
+
+    private String extractPhotoIdFromPath(String path) {
+        String cleanPath = path.split("\\?")[0];
+        if (cleanPath.startsWith("/photo/")) {
+            String seg = cleanPath.substring("/photo/".length());
+            if (!seg.isEmpty()) {
+                try {
+                    return URLDecoder.decode(seg, StandardCharsets.UTF_8.name());
+                } catch (Exception ignored) {
+                    return seg;
+                }
+            }
+        }
+        return extractQueryParam(path, "photoId");
+    }
+
+    private void streamInputToFile(InputStream in, int contentLength, File targetFile) throws IOException {
+        byte[] chunk = new byte[STREAM_CHUNK_SIZE];
+        int remaining = Math.max(0, contentLength);
+        try (FileOutputStream fos = new FileOutputStream(targetFile)) {
+            while (remaining > 0) {
+                int toRead = Math.min(chunk.length, remaining);
+                int r = in.read(chunk, 0, toRead);
+                if (r == -1) break;
+                fos.write(chunk, 0, r);
+                remaining -= r;
+            }
+            fos.flush();
         }
     }
 

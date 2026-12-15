@@ -117,28 +117,39 @@ export async function savePhotoToGallery(
         message: 'Foto salva na Galeria (Pictures/Havoc)',
       };
     } catch {
-      // Fallback via Directory.Cache + Share.share
-      const cacheName = `gallery_${Date.now()}_${safeName}`;
-      await Filesystem.writeFile({
-        path: cacheName,
-        data: pureBase64,
-        directory: Directory.Cache,
-        recursive: true,
-      });
-      const uriRes = await Filesystem.getUri({
-        path: cacheName,
-        directory: Directory.Cache,
-      });
-      await Share.share({
-        title: safeName,
-        url: uriRes.uri,
-        dialogTitle: 'Salvar na Galeria',
-      });
-      return {
-        ok: true,
-        via: 'SHARE',
-        message: 'Menu de salvamento aberto para a foto.',
-      };
+      // Fallback via Directory.Cache + Share.share (Android 15 scoped storage)
+      try {
+        const cacheName = `gallery_${Date.now()}_${safeName}`;
+        await Filesystem.writeFile({
+          path: cacheName,
+          data: pureBase64,
+          directory: Directory.Cache,
+          recursive: true,
+        });
+        const uriRes = await Filesystem.getUri({
+          path: cacheName,
+          directory: Directory.Cache,
+        });
+        await Share.share({
+          title: safeName,
+          url: uriRes.uri,
+          dialogTitle: 'Salvar na Galeria',
+        });
+        return {
+          ok: true,
+          via: 'SHARE',
+          message: 'Menu de salvamento aberto para a foto.',
+        };
+      } catch (shareErr) {
+        return {
+          ok: false,
+          via: 'SHARE',
+          message:
+            shareErr instanceof Error
+              ? `Não foi possível salvar a foto: ${shareErr.message}`
+              : 'Salvamento cancelado ou bloqueado pelo sistema.',
+        };
+      }
     }
   }
 

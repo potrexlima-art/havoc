@@ -266,6 +266,22 @@ async function stageLocalPhotosOnHost(
   photos: FieldPhoto[],
   pruningPhotos: PruningSyncPhotoDescriptor[] = [],
 ): Promise<void> {
+  // No Android nativo, o LocalSyncPlugin serve fotos já gravadas em filesDir
+  // diretamente via streaming de 16 KB em GET /photo/:id, evitando alocação de Base64 na RAM.
+  if (Capacitor.isNativePlatform()) {
+    const memOnlyPoints = photos.filter(
+      (ph) => Boolean(ph.dataUrl) && !ph.localFileUri && !ph.relativePath,
+    );
+    const memOnlyPrunings = pruningPhotos.filter(
+      (pdPh) => Boolean(pdPh.dataUrl) && !pdPh.localFileUri && !pdPh.relativePath,
+    );
+    if (memOnlyPoints.length === 0 && memOnlyPrunings.length === 0) {
+      return;
+    }
+    photos = memOnlyPoints;
+    pruningPhotos = memOnlyPrunings;
+  }
+
   pendingHostStagingRequest = { baseUrl, roomCode, photos, pruningPhotos };
   if (hostStagingInFlight) return;
   hostStagingInFlight = true;
@@ -298,6 +314,8 @@ async function stageLocalPhotosOnHost(
         await new Promise<void>((r) => setTimeout(r, 40));
       }
     }
+  } catch {
+    // non-fatal background staging guard
   } finally {
     hostStagingInFlight = false;
   }

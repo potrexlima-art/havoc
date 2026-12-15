@@ -331,10 +331,14 @@ export class PhotoSyncQueue {
     const relQuery = item.relativePath
       ? `&relativePath=${encodeURIComponent(item.relativePath)}`
       : '';
-    const primaryUrl = `${item.baseUrl}/photo?code=${encodeURIComponent(item.roomCode)}&photoId=${encodeURIComponent(item.photoId)}${relQuery}`;
-    try {
-      const res = await fetchWithTimeout(primaryUrl);
-      if (res.ok) {
+    const candidateUrls = [
+      `${item.baseUrl}/photo/${encodeURIComponent(item.photoId)}?code=${encodeURIComponent(item.roomCode)}${relQuery}`,
+      `${item.baseUrl}/photo?code=${encodeURIComponent(item.roomCode)}&photoId=${encodeURIComponent(item.photoId)}${relQuery}`,
+    ];
+    for (const candidateUrl of candidateUrls) {
+      try {
+        const res = await fetchWithTimeout(candidateUrl);
+        if (!res.ok) continue;
         const ct = (res.headers.get('content-type') || '').toLowerCase();
         if (ct.startsWith('image/')) {
           const blob = await res.blob();
@@ -347,20 +351,24 @@ export class PhotoSyncQueue {
         if (payload?.dataUrl) {
           return toJpegDataUrl(payload.dataUrl);
         }
+      } catch {
+        // Try next candidate
       }
-    } catch {
-      // Fallback below
     }
 
     if (item.projectId && item.fileName) {
-      const safeService = item.projectId.replace(/[^a-zA-Z0-9_-]/g, '_');
-      const safeFile = item.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const subParam = item.kind === 'PRUNING' ? '&sub=podas' : '';
-      const mediaUrl = `${item.baseUrl}/media/download/${encodeURIComponent(safeService)}/${encodeURIComponent(safeFile)}?code=${encodeURIComponent(item.roomCode)}${subParam}`;
-      const mRes = await fetchWithTimeout(mediaUrl);
-      if (mRes.ok) {
-        const blob = await mRes.blob();
-        return await blobToDataUrl(blob);
+      try {
+        const safeService = item.projectId.replace(/[^a-zA-Z0-9_-]/g, '_');
+        const safeFile = item.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const subParam = item.kind === 'PRUNING' ? '&sub=podas' : '';
+        const mediaUrl = `${item.baseUrl}/media/download/${encodeURIComponent(safeService)}/${encodeURIComponent(safeFile)}?code=${encodeURIComponent(item.roomCode)}${subParam}`;
+        const mRes = await fetchWithTimeout(mediaUrl);
+        if (mRes.ok) {
+          const blob = await mRes.blob();
+          return await blobToDataUrl(blob);
+        }
+      } catch {
+        // Ignore individual download error
       }
     }
     return null;

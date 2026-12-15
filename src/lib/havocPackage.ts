@@ -101,6 +101,28 @@ export function buildHavocPackageObject(
   };
 }
 
+function stripDataImageStringsDeep<T>(value: T): T {
+  if (typeof value === 'string') {
+    if (value.startsWith('data:image/')) {
+      return '' as unknown as T;
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => stripDataImageStringsDeep(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripDataImageStringsDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
 /**
  * Removes all Base64/DataUrl image strings from a HavocProjectPackage so network
  * sync payloads (`syncState`) remain 100% lightweight, keeping only metadata
@@ -179,7 +201,7 @@ export function stripPhotosFromSyncPackage(
     }),
   );
 
-  return {
+  return stripDataImageStringsDeep({
     ...pkg,
     data: {
       ...pkg.data,
@@ -215,7 +237,7 @@ export function stripPhotosFromSyncPackage(
         })),
       })),
     },
-  };
+  });
 }
 
 export function collectPruningSyncPhotoDescriptors(
