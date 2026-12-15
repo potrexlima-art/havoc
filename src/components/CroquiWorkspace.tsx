@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
@@ -334,7 +334,370 @@ interface ResolvedTile extends SatelliteTileSpec {
   dataUrl: string;
 }
 
-export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
+interface CroquiCountsSummary {
+  IMPLANTAR: number;
+  EXISTENTE: number;
+  RETIRAR: number;
+  DESLOCAR: number;
+  TOTAL_SPAN_M: number;
+}
+
+interface CroquiTitleblockPanelProps {
+  drawW: number;
+  legendW: number;
+  boardH: number;
+  isLightPaper: boolean;
+  textMain: string;
+  project: Project;
+  basemapMode: CroquiBasemapMode;
+  counts: CroquiCountsSummary;
+  points: SurveyPoint[];
+  spansCount: number;
+  fencesCount: number;
+  pruningsCount: number;
+  annotationsCount: number;
+}
+
+const CroquiTitleblockPanel = memo<CroquiTitleblockPanelProps>(({
+  drawW,
+  legendW,
+  boardH,
+  isLightPaper,
+  textMain,
+  project,
+  basemapMode,
+  counts,
+  points,
+  spansCount,
+  fencesCount,
+  pruningsCount,
+  annotationsCount,
+}) => {
+  const ipLegend = useMemo(() => collectProjectLuminaireLegend(points), [points]);
+
+  return (
+    <g transform={`translate(${drawW}, 0)`} data-havoc-screen-legend="true">
+      <rect
+        x={0}
+        y={0}
+        width={legendW}
+        height={boardH}
+        fill={isLightPaper ? '#F1F5F9' : '#0F172A'}
+        stroke="#334155"
+        strokeWidth={1.5}
+      />
+      <text
+        x={12}
+        y={26}
+        fontSize={11}
+        fontWeight="900"
+        fill="#F59E0B"
+      >
+        CROQUI CEMIG — ND 3.2
+      </text>
+      <text x={12} y={42} fontSize={9} fill={textMain} opacity={0.8}>
+        {project.name.slice(0, 26)}
+      </text>
+      <text x={12} y={54} fontSize={8.5} fill={textMain} opacity={0.65}>
+        SIRGAS 2000 UTM {project.utmZone}
+        {project.utmHemisphere}
+      </text>
+      <text x={12} y={66} fontSize={8} fill="#0284C7">
+        Fundo:{' '}
+        {basemapMode === 'SATELLITE'
+          ? 'Satélite Decalque'
+          : basemapMode === 'DUAL_SPLIT'
+            ? 'Prancha Dupla (Sat+CAD)'
+            : basemapMode === 'CAD_CLEAN'
+              ? 'CAD Branco Limpo'
+              : basemapMode === 'STREETS_CAD'
+                ? 'Ruas / Quadras OSM'
+                : 'Grade Técnica'}
+      </text>
+
+      <line x1={10} y1={76} x2={180} y2={76} stroke="#334155" />
+
+      <text x={12} y={94} fontSize={9.5} fontWeight="bold" fill={textMain}>
+        CONVENÇÃO DE CORES
+      </text>
+
+      <circle cx={20} cy={110} r={5.5} fill="#EF4444" />
+      <text x={34} y={114} fontSize={9.2} fontWeight="bold" fill="#EF4444">
+        VERMELHO: Implantar ({counts.IMPLANTAR})
+      </text>
+
+      <circle cx={20} cy={127} r={5.5} fill="#2563EB" />
+      <text x={34} y={131} fontSize={9.2} fontWeight="bold" fill="#3B82F6">
+        AZUL: Existente ({counts.EXISTENTE})
+      </text>
+
+      <circle cx={20} cy={144} r={5.5} fill="#16A34A" />
+      <text x={34} y={148} fontSize={9.2} fontWeight="bold" fill="#22C55E">
+        VERDE: Retirar ({counts.RETIRAR})
+      </text>
+
+      <circle cx={20} cy={161} r={5.5} fill="#F59E0B" />
+      <text x={34} y={165} fontSize={9.2} fontWeight="bold" fill="#F59E0B">
+        LARANJA: Deslocar ({counts.DESLOCAR})
+      </text>
+
+      <line x1={10} y1={178} x2={180} y2={178} stroke="#334155" />
+
+      <text x={12} y={176} fontSize={9} fontWeight="bold" fill={textMain}>
+        SIMBOLOGIA CEMIG
+      </text>
+
+      {(
+        [
+          ['MADEIRA', 'Madeira', 194],
+          ['DT_EXISTENTE', 'DT Existente', 214],
+          ['CIRCULAR_EXISTENTE', 'Circular Existente', 234],
+          ['REMOVER_EXISTENTE', 'Remover Existente', 254],
+          ['POSTE_NOVO', 'Postes Novos', 274],
+          ['ARVORE', 'Árvores (Podas)', 294],
+        ] as const
+      ).map(([symKind, label, cy]) => (
+        <g key={symKind}>
+          <g transform={`translate(24, ${cy})`}>
+            <CroquiSymbol kind={symKind} scale={0.62} />
+          </g>
+          <text x={44} y={cy + 3} fontSize={8.6} fontWeight="600" fill={textMain}>
+            {label}
+          </text>
+        </g>
+      ))}
+
+      {/* Cercas FAF / FAL in Legend */}
+      <g transform="translate(24, 315)">
+        <FenceLegendPreview fenceType="FAF" color={CAD_COLORS.BLUE} />
+      </g>
+      <text x={44} y={318} fontSize={8.5} fontWeight="600" fill={textMain}>
+        Cerca Arame Farpado (FAF)
+      </text>
+
+      <g transform="translate(24, 334)">
+        <FenceLegendPreview fenceType="FAL" color={CAD_COLORS.BLUE} />
+      </g>
+      <text x={44} y={337} fontSize={8.5} fontWeight="600" fill={textMain}>
+        Cerca Arame Liso (FAL)
+      </text>
+
+      <line x1={10} y1={348} x2={195} y2={348} stroke="#334155" />
+
+      <text x={12} y={362} fontSize={8.8} fontWeight="bold" fill={textMain}>
+        ESTAIS, TRAFO &amp; CHAVES
+      </text>
+
+      <g transform="translate(14, 378)">
+        <GuyWireSymbol type="ANCORA_SOLO" color={CAD_COLORS.BLUE} scale={0.68} />
+      </g>
+      <text x={44} y={381} fontSize={8.4} fontWeight="600" fill={textMain}>
+        Estai de Âncora / Solo
+      </text>
+
+      <g transform="translate(14, 398)">
+        <GuyWireSymbol type="SUBSOLO_PASSEIO" color={CAD_COLORS.BLUE} scale={0.68} />
+      </g>
+      <text x={44} y={401} fontSize={8.4} fontWeight="600" fill={textMain}>
+        Estai Subsolo / Passeio
+      </text>
+
+      <g transform="translate(24, 421)">
+        <TransformerSymbol color={CAD_COLORS.BLUE} hasSurgeArrester scale={0.68} />
+      </g>
+      <text x={44} y={423} fontSize={8.4} fontWeight="600" fill={textMain}>
+        Trafo (kVA) + Para-raios
+      </text>
+
+      <g transform="translate(14, 444)">
+        <SwitchSymbol type="CHAVE_FACA" color={CAD_COLORS.BLUE} scale={0.68} />
+      </g>
+      <text x={44} y={447} fontSize={8.4} fontWeight="600" fill={textMain}>
+        Chave Faca / Seccion. (+)
+      </text>
+
+      <g transform="translate(14, 466)">
+        <SwitchSymbol type="CHAVE_FUSIVEL" color={CAD_COLORS.BLUE} scale={0.68} />
+      </g>
+      <text x={44} y={469} fontSize={8.4} fontWeight="600" fill={textMain}>
+        Chave Fusível (+)
+      </text>
+
+      <g transform="translate(14, 488)">
+        <SwitchSymbol type="CHAVE_CAMARA_EXTINCAO" color={CAD_COLORS.BLUE} scale={0.68} />
+      </g>
+      <text x={44} y={491} fontSize={8.4} fontWeight="600" fill={textMain}>
+        Chave Câmara Extinção (+)
+      </text>
+
+      <line x1={10} y1={504} x2={195} y2={504} stroke="#334155" />
+
+      <text x={12} y={520} fontSize={9.2} fontWeight="bold" fill={textMain}>
+        RESUMO DA REDE
+      </text>
+      <text x={12} y={537} fontSize={8.8} fill={textMain}>
+        Postes: {points.length} un
+      </text>
+      <text x={12} y={553} fontSize={8.8} fill={textMain}>
+        Vãos: {spansCount} ({counts.TOTAL_SPAN_M.toFixed(1)} m)
+      </text>
+      <text x={12} y={569} fontSize={8.8} fill={textMain}>
+        Cercas (FAF/FAL): {fencesCount} un
+      </text>
+      <text x={12} y={585} fontSize={8.8} fill={CAD_COLORS.GREEN} fontWeight="bold">
+        Podas: {pruningsCount} un
+      </text>
+      <text x={12} y={596} fontSize={8.8} fill={textMain}>
+        Notas/Cotas: {annotationsCount}
+      </text>
+      {ipLegend.length > 0 && (
+        <text x={12} y={602} fontSize={7.2} fill="#FACC15" fontWeight="bold">
+          IP:{' '}
+          {ipLegend
+            .slice(0, 2)
+            .map((l) => `${l.code}(${l.count})`)
+            .join(' ')}
+        </text>
+      )}
+
+      <line x1={10} y1={604} x2={195} y2={604} stroke="#334155" />
+      <text x={12} y={616} fontSize={7.5} fontWeight="bold" fill="#94A3B8">
+        RESP.:{' '}
+        {(
+          project.surveyor?.fullName ||
+          project.responsibleEngineer ||
+          'Topógrafo'
+        ).slice(0, 22)}
+      </text>
+      <text x={12} y={627} fontSize={7.3} fill={textMain}>
+        {(
+          project.surveyor?.registryNumber ||
+          project.crea ||
+          'SIRGAS 2000'
+        ).slice(0, 22)}
+      </text>
+      <text x={12} y={639} fontSize={6.5} fill="#94A3B8">
+        Havoc • Brayan Silva &amp; Neudson Miranda
+      </text>
+      {project.surveyor?.signatureDataUrl && (
+        <image
+          href={project.surveyor.signatureDataUrl}
+          x={128}
+          y={609}
+          width={66}
+          height={33}
+          preserveAspectRatio="xMidYMid meet"
+        />
+      )}
+    </g>
+  );
+});
+
+interface CroquiBottomSpansBarProps {
+  spans: NetworkSpan[];
+  fences: FenceRecord[];
+  annotations: CroquiAnnotation[];
+  pointMap: Map<string, SurveyPoint>;
+  onEditSpan: (sp: NetworkSpan) => void;
+  onDeleteSpan: (id: string) => void | Promise<void>;
+  onEditFence: (fn: FenceRecord) => void;
+  onDeleteFence?: (id: string) => void | Promise<void>;
+  onDeleteAnnotation: (id: string) => void | Promise<void>;
+}
+
+const CroquiBottomSpansBar = memo<CroquiBottomSpansBarProps>(({
+  spans,
+  fences,
+  annotations,
+  pointMap,
+  onEditSpan,
+  onDeleteSpan,
+  onEditFence,
+  onDeleteFence,
+  onDeleteAnnotation,
+}) => {
+  if (spans.length === 0 && fences.length === 0 && annotations.length === 0) {
+    return null;
+  }
+
+  return (
+    <div className="px-3 py-1.5 border-t border-slate-800 bg-slate-900/90 flex items-center gap-2 overflow-x-auto text-[11px]">
+      <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+      <span className="font-bold shrink-0">Vãos (clique p/ editar cabos):</span>
+      {spans.map((sp) => (
+        <span
+          key={sp.id}
+          onClick={() => onEditSpan(sp)}
+          className="px-2 py-0.5 rounded-full border border-slate-700 hover:border-amber-500 cursor-pointer flex items-center gap-1 shrink-0"
+          title="Clique para editar cabos BT/MT deste vão"
+        >
+          <span
+            className="w-2 h-2 rounded-full"
+            style={{ backgroundColor: CEMIG_COLORS[sp.status].hex }}
+          />
+          {pointMap.get(sp.fromPointId)?.code}→{pointMap.get(sp.toPointId)?.code} (
+          {formatSpanCroquiLabel(sp)})
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              void onDeleteSpan(sp.id);
+            }}
+            className="text-red-400 ml-0.5"
+            title="Remover vão"
+          >
+            <Trash2 className="w-3 h-3" />
+          </button>
+        </span>
+      ))}
+      {fences.map((fn) => (
+        <span
+          key={fn.id}
+          onClick={() => onEditFence(fn)}
+          className="px-2 py-0.5 rounded-full border border-sky-500/40 text-sky-300 hover:border-amber-500 cursor-pointer flex items-center gap-1 shrink-0"
+          title="Clique para editar esta cerca"
+        >
+          <span
+            className="w-2 h-2 rounded-full"
+            style={{ backgroundColor: CEMIG_COLORS[fn.status].hex }}
+          />
+          {formatFenceLabel(fn.fenceType, fn.wireCount)}:{' '}
+          {pointMap.get(fn.fromPointId)?.code}↔{pointMap.get(fn.toPointId)?.code}
+          {onDeleteFence && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                void onDeleteFence(fn.id);
+              }}
+              className="text-red-400 ml-0.5"
+              title="Remover cerca"
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+          )}
+        </span>
+      ))}
+      {annotations.map((ann) => (
+        <span
+          key={ann.id}
+          className="px-2 py-0.5 rounded-full border border-amber-500/30 text-amber-300 flex items-center gap-1 shrink-0"
+        >
+          {ann.text}
+          <button
+            type="button"
+            onClick={() => void onDeleteAnnotation(ann.id)}
+            className="text-red-400 ml-0.5"
+          >
+            <Trash2 className="w-3 h-3" />
+          </button>
+        </span>
+      ))}
+    </div>
+  );
+});
+
+export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
   project,
   points,
   spans,
@@ -388,7 +751,22 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const cameraLayerRef = useRef<SVGGElement | null>(null);
+  const mirrorCameraLayerRef = useRef<SVGGElement | null>(null);
+  const cameraPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rafIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (cameraPersistTimerRef.current) {
+        clearTimeout(cameraPersistTimerRef.current);
+        cameraPersistTimerRef.current = null;
+      }
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, []);
   const [isInteracting, setIsInteracting] = useState(false);
   const isInteractingRef = useRef(false);
   const setInteractingState = useCallback((active: boolean) => {
@@ -1403,7 +1781,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     if (cfg.bt) setEditSpanBt(cfg.bt);
   };
 
-  const openSpanEditor = (sp: NetworkSpan) => {
+  const openSpanEditor = useCallback((sp: NetworkSpan) => {
     const resolved = resolveSpanCables(sp);
     setEditingSpan(sp);
     setEditSpanStatus(sp.status);
@@ -1434,7 +1812,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
     setEditSpanBuildingClearance(
       sp.buildingClearance ?? createDefaultBuildingClearance(),
     );
-  };
+  }, []);
 
   const handleSaveSpanEdit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2563,6 +2941,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         if (cameraLayerRef.current) {
           cameraLayerRef.current.setAttribute('transform', transformStr);
         }
+        if (mirrorCameraLayerRef.current) {
+          mirrorCameraLayerRef.current.setAttribute('transform', transformStr);
+        }
       });
     },
     [],
@@ -2597,13 +2978,19 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
   );
 
   const persistCameraDebounced = useCallback(() => {
-    runOrDeferAfterInteraction('croqui-camera', () => {
-      onUpdateProjectCroquiSettings?.({
-        zoom: cameraRef.current.zoom,
-        panDE: Number(cameraRef.current.panDE.toFixed(3)),
-        panDN: Number(cameraRef.current.panDN.toFixed(3)),
+    if (cameraPersistTimerRef.current) {
+      clearTimeout(cameraPersistTimerRef.current);
+    }
+    cameraPersistTimerRef.current = setTimeout(() => {
+      cameraPersistTimerRef.current = null;
+      runOrDeferAfterInteraction('croqui-camera', () => {
+        onUpdateProjectCroquiSettings?.({
+          zoom: cameraRef.current.zoom,
+          panDE: Number(cameraRef.current.panDE.toFixed(3)),
+          panDN: Number(cameraRef.current.panDN.toFixed(3)),
+        });
       });
-    });
+    }, 1000);
   }, [onUpdateProjectCroquiSettings]);
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -3141,6 +3528,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       if (cameraLayerRef.current) {
         cameraLayerRef.current.removeAttribute('transform');
       }
+      if (mirrorCameraLayerRef.current) {
+        mirrorCameraLayerRef.current.removeAttribute('transform');
+      }
       if (wasMoved) {
         setPanUtm({
           dE: cameraRef.current.panDE,
@@ -3224,6 +3614,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       if (cameraLayerRef.current) {
         cameraLayerRef.current.removeAttribute('transform');
       }
+      if (mirrorCameraLayerRef.current) {
+        mirrorCameraLayerRef.current.removeAttribute('transform');
+      }
       pinchRef.current = null;
       setZoom(cameraRef.current.zoom);
       setPanUtm({
@@ -3276,6 +3669,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
       wheelTimerRef.current = null;
       if (cameraLayerRef.current) {
         cameraLayerRef.current.removeAttribute('transform');
+      }
+      if (mirrorCameraLayerRef.current) {
+        mirrorCameraLayerRef.current.removeAttribute('transform');
       }
       wheelScaleRef.current = 1;
       setZoom(cameraRef.current.zoom);
@@ -5504,7 +5900,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
             className={`havoc-gpu-layer havoc-croqui-canvas w-full h-full max-w-[1160px] rounded-xl border border-slate-700 select-none touch-none ${
               tool === 'SELECT' ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'
             }`}
-            style={{ background: boardBg }}
+            style={{
+              background: boardBg,
+              transform: 'translate3d(0, 0, 0)',
+              willChange: 'transform',
+            }}
           >
           <defs>
             <clipPath id="croqui-draw-area">
@@ -5529,7 +5929,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
           </defs>
 
           <g clipPath="url(#croqui-draw-area)">
-            <g ref={cameraLayerRef}>
+            <g
+              ref={cameraLayerRef}
+              style={{ willChange: isInteracting ? 'transform' : 'auto' }}
+            >
             {/* MODE 1: SATELLITE IMAGERY (1:1 Web Mercator Aligned) */}
             {isSatView &&
               layerVisibility.satellite &&
@@ -8239,225 +8642,22 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
             )}
           </g>
 
-          {/* Right Panel: Automatic CEMIG Legend & Sheet Block */}
-          <g transform={`translate(${DRAW_W}, 0)`} data-havoc-screen-legend="true">
-            <rect
-              x={0}
-              y={0}
-              width={LEGEND_W}
-              height={H}
-              fill={isLightPaper ? '#F1F5F9' : '#0F172A'}
-              stroke="#334155"
-              strokeWidth={1.5}
-            />
-            <text
-              x={12}
-              y={26}
-              fontSize={11}
-              fontWeight="900"
-              fill="#F59E0B"
-            >
-              CROQUI CEMIG — ND 3.2
-            </text>
-            <text x={12} y={42} fontSize={9} fill={textMain} opacity={0.8}>
-              {project.name.slice(0, 26)}
-            </text>
-            <text x={12} y={54} fontSize={8.5} fill={textMain} opacity={0.65}>
-              SIRGAS 2000 UTM {project.utmZone}
-              {project.utmHemisphere}
-            </text>
-            <text x={12} y={66} fontSize={8} fill="#0284C7">
-              Fundo:{' '}
-              {basemapMode === 'SATELLITE'
-                ? 'Satélite Decalque'
-                : basemapMode === 'DUAL_SPLIT'
-                  ? 'Prancha Dupla (Sat+CAD)'
-                  : basemapMode === 'CAD_CLEAN'
-                    ? 'CAD Branco Limpo'
-                    : basemapMode === 'STREETS_CAD'
-                      ? 'Ruas / Quadras OSM'
-                      : 'Grade Técnica'}
-            </text>
-
-            <line x1={10} y1={76} x2={180} y2={76} stroke="#334155" />
-
-            <text x={12} y={94} fontSize={9.5} fontWeight="bold" fill={textMain}>
-              CONVENÇÃO DE CORES
-            </text>
-
-            <circle cx={20} cy={110} r={5.5} fill="#EF4444" />
-            <text x={34} y={114} fontSize={9.2} fontWeight="bold" fill="#EF4444">
-              VERMELHO: Implantar ({counts.IMPLANTAR})
-            </text>
-
-            <circle cx={20} cy={127} r={5.5} fill="#2563EB" />
-            <text x={34} y={131} fontSize={9.2} fontWeight="bold" fill="#3B82F6">
-              AZUL: Existente ({counts.EXISTENTE})
-            </text>
-
-            <circle cx={20} cy={144} r={5.5} fill="#16A34A" />
-            <text x={34} y={148} fontSize={9.2} fontWeight="bold" fill="#22C55E">
-              VERDE: Retirar ({counts.RETIRAR})
-            </text>
-
-            <circle cx={20} cy={161} r={5.5} fill="#F59E0B" />
-            <text x={34} y={165} fontSize={9.2} fontWeight="bold" fill="#F59E0B">
-              LARANJA: Deslocar ({counts.DESLOCAR})
-            </text>
-
-            <line x1={10} y1={178} x2={180} y2={178} stroke="#334155" />
-
-            <text x={12} y={176} fontSize={9} fontWeight="bold" fill={textMain}>
-              SIMBOLOGIA CEMIG
-            </text>
-
-            {(
-              [
-                ['MADEIRA', 'Madeira', 194],
-                ['DT_EXISTENTE', 'DT Existente', 214],
-                ['CIRCULAR_EXISTENTE', 'Circular Existente', 234],
-                ['REMOVER_EXISTENTE', 'Remover Existente', 254],
-                ['POSTE_NOVO', 'Postes Novos', 274],
-                ['ARVORE', 'Árvores (Podas)', 294],
-              ] as const
-            ).map(([symKind, label, cy]) => (
-              <g key={symKind}>
-                <g transform={`translate(24, ${cy})`}>
-                  <CroquiSymbol kind={symKind} scale={0.62} />
-                </g>
-                <text x={44} y={cy + 3} fontSize={8.6} fontWeight="600" fill={textMain}>
-                  {label}
-                </text>
-              </g>
-            ))}
-
-            {/* Cercas FAF / FAL in Legend */}
-            <g transform="translate(24, 315)">
-              <FenceLegendPreview fenceType="FAF" color={CAD_COLORS.BLUE} />
-            </g>
-            <text x={44} y={318} fontSize={8.5} fontWeight="600" fill={textMain}>
-              Cerca Arame Farpado (FAF)
-            </text>
-
-            <g transform="translate(24, 334)">
-              <FenceLegendPreview fenceType="FAL" color={CAD_COLORS.BLUE} />
-            </g>
-            <text x={44} y={337} fontSize={8.5} fontWeight="600" fill={textMain}>
-              Cerca Arame Liso (FAL)
-            </text>
-
-            <line x1={10} y1={348} x2={195} y2={348} stroke="#334155" />
-
-            <text x={12} y={362} fontSize={8.8} fontWeight="bold" fill={textMain}>
-              ESTAIS, TRAFO &amp; CHAVES
-            </text>
-
-            <g transform="translate(14, 378)">
-              <GuyWireSymbol type="ANCORA_SOLO" color={CAD_COLORS.BLUE} scale={0.68} />
-            </g>
-            <text x={44} y={381} fontSize={8.4} fontWeight="600" fill={textMain}>
-              Estai de Âncora / Solo
-            </text>
-
-            <g transform="translate(14, 398)">
-              <GuyWireSymbol type="SUBSOLO_PASSEIO" color={CAD_COLORS.BLUE} scale={0.68} />
-            </g>
-            <text x={44} y={401} fontSize={8.4} fontWeight="600" fill={textMain}>
-              Estai Subsolo / Passeio
-            </text>
-
-            <g transform="translate(24, 421)">
-              <TransformerSymbol color={CAD_COLORS.BLUE} hasSurgeArrester scale={0.68} />
-            </g>
-            <text x={44} y={423} fontSize={8.4} fontWeight="600" fill={textMain}>
-              Trafo (kVA) + Para-raios
-            </text>
-
-            <g transform="translate(14, 444)">
-              <SwitchSymbol type="CHAVE_FACA" color={CAD_COLORS.BLUE} scale={0.68} />
-            </g>
-            <text x={44} y={447} fontSize={8.4} fontWeight="600" fill={textMain}>
-              Chave Faca / Seccion. (+)
-            </text>
-
-            <g transform="translate(14, 466)">
-              <SwitchSymbol type="CHAVE_FUSIVEL" color={CAD_COLORS.BLUE} scale={0.68} />
-            </g>
-            <text x={44} y={469} fontSize={8.4} fontWeight="600" fill={textMain}>
-              Chave Fusível (+)
-            </text>
-
-            <g transform="translate(14, 488)">
-              <SwitchSymbol type="CHAVE_CAMARA_EXTINCAO" color={CAD_COLORS.BLUE} scale={0.68} />
-            </g>
-            <text x={44} y={491} fontSize={8.4} fontWeight="600" fill={textMain}>
-              Chave Câmara Extinção (+)
-            </text>
-
-            <line x1={10} y1={504} x2={195} y2={504} stroke="#334155" />
-
-            <text x={12} y={520} fontSize={9.2} fontWeight="bold" fill={textMain}>
-              RESUMO DA REDE
-            </text>
-            <text x={12} y={537} fontSize={8.8} fill={textMain}>
-              Postes: {points.length} un
-            </text>
-            <text x={12} y={553} fontSize={8.8} fill={textMain}>
-              Vãos: {spans.length} ({counts.TOTAL_SPAN_M.toFixed(1)} m)
-            </text>
-            <text x={12} y={569} fontSize={8.8} fill={textMain}>
-              Cercas (FAF/FAL): {fences.length} un
-            </text>
-            <text x={12} y={585} fontSize={8.8} fill={CAD_COLORS.GREEN} fontWeight="bold">
-              Podas: {prunings.length} un
-            </text>
-            <text x={12} y={596} fontSize={8.8} fill={textMain}>
-              Notas/Cotas: {annotations.length}
-            </text>
-            {(() => {
-              const ipLegend = collectProjectLuminaireLegend(points);
-              if (ipLegend.length === 0) return null;
-              return (
-                <text x={12} y={602} fontSize={7.2} fill="#FACC15" fontWeight="bold">
-                  IP:{' '}
-                  {ipLegend
-                    .slice(0, 2)
-                    .map((l) => `${l.code}(${l.count})`)
-                    .join(' ')}
-                </text>
-              );
-            })()}
-
-            <line x1={10} y1={604} x2={195} y2={604} stroke="#334155" />
-            <text x={12} y={616} fontSize={7.5} fontWeight="bold" fill="#94A3B8">
-              RESP.:{' '}
-              {(
-                project.surveyor?.fullName ||
-                project.responsibleEngineer ||
-                'Topógrafo'
-              ).slice(0, 22)}
-            </text>
-            <text x={12} y={627} fontSize={7.3} fill={textMain}>
-              {(
-                project.surveyor?.registryNumber ||
-                project.crea ||
-                'SIRGAS 2000'
-              ).slice(0, 22)}
-            </text>
-            <text x={12} y={639} fontSize={6.5} fill="#94A3B8">
-              Havoc • Brayan Silva &amp; Neudson Miranda
-            </text>
-            {project.surveyor?.signatureDataUrl && (
-              <image
-                href={project.surveyor.signatureDataUrl}
-                x={128}
-                y={609}
-                width={66}
-                height={33}
-                preserveAspectRatio="xMidYMid meet"
-              />
-            )}
-          </g>
+          {/* Right Panel: Automatic CEMIG Legend & Sheet Block (Memoized) */}
+          <CroquiTitleblockPanel
+            drawW={DRAW_W}
+            legendW={LEGEND_W}
+            boardH={H}
+            isLightPaper={isLightPaper}
+            textMain={textMain}
+            project={project}
+            basemapMode={basemapMode}
+            counts={counts}
+            points={points}
+            spansCount={spans.length}
+            fencesCount={fences.length}
+            pruningsCount={prunings.length}
+            annotationsCount={annotations.length}
+          />
         </svg>
         </div>
 
@@ -8479,6 +8679,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
             </div>
             <svg
               viewBox={`0 0 ${W} ${H}`}
+              shapeRendering={isInteracting ? 'optimizeSpeed' : 'geometricPrecision'}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
@@ -8493,7 +8694,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
               onTouchEnd={handleTouchEnd}
               onWheel={handleWheel}
               className="havoc-gpu-layer havoc-croqui-canvas w-full h-full max-w-[1160px] rounded-xl border border-slate-500 select-none touch-none"
-              style={{ background: '#FFFFFF' }}
+              style={{
+                background: '#FFFFFF',
+                transform: 'translate3d(0, 0, 0)',
+                willChange: 'transform',
+              }}
             >
               <defs>
                 <clipPath id="croqui-draw-area-mirror">
@@ -8510,6 +8715,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                 </pattern>
               </defs>
               <g clipPath="url(#croqui-draw-area-mirror)">
+                <g
+                  ref={mirrorCameraLayerRef}
+                  style={{ willChange: isInteracting ? 'transform' : 'auto' }}
+                >
                 {gridStyle !== 'OFF' && (
                   <g pointerEvents="none">
                     {gridStyle === 'SUBTLE' && (
@@ -9253,6 +9462,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
                       </g>
                     );
                   })}
+                </g>
               </g>
               <g transform={`translate(${DRAW_W}, 0)`}>
                 <rect x={0} y={0} width={LEGEND_W} height={H} fill="#F1F5F9" stroke="#334155" strokeWidth={1.5} />
@@ -10912,82 +11122,18 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Quick span/fence/annotation list strip */}
-      {(spans.length > 0 || fences.length > 0 || annotations.length > 0) && (
-        <div className="px-3 py-1.5 border-t border-slate-800 bg-slate-900/90 flex items-center gap-2 overflow-x-auto text-[11px]">
-          <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-          <span className="font-bold shrink-0">Vãos (clique p/ editar cabos):</span>
-          {spans.map((sp) => (
-            <span
-              key={sp.id}
-              onClick={() => openSpanEditor(sp)}
-              className="px-2 py-0.5 rounded-full border border-slate-700 hover:border-amber-500 cursor-pointer flex items-center gap-1 shrink-0"
-              title="Clique para editar cabos BT/MT deste vão"
-            >
-              <span
-                className="w-2 h-2 rounded-full"
-                style={{ backgroundColor: CEMIG_COLORS[sp.status].hex }}
-              />
-              {pointMap.get(sp.fromPointId)?.code}→{pointMap.get(sp.toPointId)?.code} (
-              {formatSpanCroquiLabel(sp)})
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDeleteSpan(sp.id);
-                }}
-                className="text-red-400 ml-0.5"
-                title="Remover vão"
-              >
-                <Trash2 className="w-3 h-3" />
-              </button>
-            </span>
-          ))}
-          {fences.map((fn) => (
-            <span
-              key={fn.id}
-              onClick={() => setEditingFence(fn)}
-              className="px-2 py-0.5 rounded-full border border-sky-500/40 text-sky-300 hover:border-amber-500 cursor-pointer flex items-center gap-1 shrink-0"
-              title="Clique para editar esta cerca"
-            >
-              <span
-                className="w-2 h-2 rounded-full"
-                style={{ backgroundColor: CEMIG_COLORS[fn.status].hex }}
-              />
-              {formatFenceLabel(fn.fenceType, fn.wireCount)}:{' '}
-              {pointMap.get(fn.fromPointId)?.code}↔{pointMap.get(fn.toPointId)?.code}
-              {onDeleteFence && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDeleteFence(fn.id);
-                  }}
-                  className="text-red-400 ml-0.5"
-                  title="Remover cerca"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              )}
-            </span>
-          ))}
-          {annotations.map((ann) => (
-            <span
-              key={ann.id}
-              className="px-2 py-0.5 rounded-full border border-amber-500/30 text-amber-300 flex items-center gap-1 shrink-0"
-            >
-              {ann.text}
-              <button
-                type="button"
-                onClick={() => onDeleteAnnotation(ann.id)}
-                className="text-red-400 ml-0.5"
-              >
-                <Trash2 className="w-3 h-3" />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
+      {/* Quick span/fence/annotation list strip (Memoized) */}
+      <CroquiBottomSpansBar
+        spans={spans}
+        fences={fences}
+        annotations={annotations}
+        pointMap={pointMap}
+        onEditSpan={openSpanEditor}
+        onDeleteSpan={onDeleteSpan}
+        onEditFence={setEditingFence}
+        onDeleteFence={onDeleteFence}
+        onDeleteAnnotation={onDeleteAnnotation}
+      />
     </div>
   );
-};
+});

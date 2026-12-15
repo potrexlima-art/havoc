@@ -53,9 +53,14 @@
   will-change: transform;
 }
 
-.havoc-gpu-layer,
+.havoc-gpu-layer {
+  transform: translate3d(0, 0, 0);
+}
+
 .havoc-croqui-canvas {
   transform: translate3d(0, 0, 0);
+  will-change: transform;
+  backface-visibility: hidden;
 }
 
 .havoc-list-item {
