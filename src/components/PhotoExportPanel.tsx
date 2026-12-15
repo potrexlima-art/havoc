@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useMemo, useState } from 'react';
+import React, { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import {
   Camera,
@@ -140,6 +140,8 @@ export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = memo(({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [busyMsg, setBusyMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
+  const [exportingFormat, setExportingFormat] = useState<string | null>(null);
+  const exportingRef = useRef(false);
   const [fullscreen, setFullscreen] = useState<UnifiedGalleryPhotoItem | null>(
     null,
   );
@@ -177,10 +179,16 @@ export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = memo(({
   };
 
   const handleExportZip = async () => {
-    if (activeSelection.length === 0) return;
-    setBusyMsg(`Compactando ${activeSelection.length} foto(s) em resolução original...`);
+    if (activeSelection.length === 0 || exportingRef.current) return;
+    exportingRef.current = true;
+    setExportingFormat('PHOTOS_ZIP');
+    setBusyMsg('Gerando...');
     setStatusMsg('');
+    await new Promise<void>((r) => setTimeout(r, 50));
     try {
+      setBusyMsg(
+        `Compactando ${activeSelection.length} foto(s) em resolução original...`,
+      );
       const blob = await generatePhotosZipBlob(
         bundle.project.name,
         activeSelection,
@@ -202,19 +210,27 @@ export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = memo(({
         `Pacote ZIP "${filename}" gerado com ${activeSelection.length} foto(s) + manifesto UTM!`,
       );
     } catch (err) {
-      setStatusMsg(
-        `Erro ao gerar ZIP: ${err instanceof Error ? err.message : 'desconhecido'}`,
-      );
+      const msg = err instanceof Error ? err.message : String(err);
+      setStatusMsg(`Erro ao gerar ZIP: ${msg}`);
+      if (typeof alert === 'function') {
+        alert(`Erro ao exportar: ${msg}`);
+      }
     } finally {
+      exportingRef.current = false;
+      setExportingFormat(null);
       setBusyMsg('');
     }
   };
 
   const handleSaveToDevice = async () => {
-    if (activeSelection.length === 0) return;
-    setBusyMsg(`Salvando ${activeSelection.length} foto(s) no dispositivo...`);
+    if (activeSelection.length === 0 || exportingRef.current) return;
+    exportingRef.current = true;
+    setExportingFormat('SAVE_DEVICE');
+    setBusyMsg('Gerando...');
     setStatusMsg('');
+    await new Promise<void>((r) => setTimeout(r, 50));
     try {
+      setBusyMsg(`Salvando ${activeSelection.length} foto(s) no dispositivo...`);
       const res = await savePhotosToDeviceGallery(
         bundle.project.name,
         activeSelection,
@@ -225,27 +241,39 @@ export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = memo(({
         `${res.savedCount} foto(s) salva(s) em ${res.locationLabel}.`,
       );
     } catch (err) {
-      setStatusMsg(
-        `Erro ao salvar fotos: ${err instanceof Error ? err.message : 'desconhecido'}`,
-      );
+      const msg = err instanceof Error ? err.message : String(err);
+      setStatusMsg(`Erro ao salvar fotos: ${msg}`);
+      if (typeof alert === 'function') {
+        alert(`Erro ao exportar: ${msg}`);
+      }
     } finally {
+      exportingRef.current = false;
+      setExportingFormat(null);
       setBusyMsg('');
     }
   };
 
   const handleSaveSinglePhoto = useCallback(async (item: UnifiedGalleryPhotoItem) => {
-    setBusyMsg(`Preparando ${item.filename}...`);
+    if (exportingRef.current) return;
+    exportingRef.current = true;
+    setExportingFormat('SINGLE_PHOTO');
+    setBusyMsg(`Gerando ${item.filename}...`);
     setStatusMsg('');
+    await new Promise<void>((r) => setTimeout(r, 50));
     try {
       const res = await exportSinglePhotoNativeOrWeb(item);
       setStatusMsg(
         `Foto "${item.filename}" pronta para salvar/compartilhar (${res.savedPath || res.filename}).`,
       );
     } catch (err) {
-      setStatusMsg(
-        `Erro ao exportar foto: ${err instanceof Error ? err.message : 'desconhecido'}`,
-      );
+      const msg = err instanceof Error ? err.message : String(err);
+      setStatusMsg(`Erro ao exportar foto: ${msg}`);
+      if (typeof alert === 'function') {
+        alert(`Erro ao exportar: ${msg}`);
+      }
     } finally {
+      exportingRef.current = false;
+      setExportingFormat(null);
       setBusyMsg('');
     }
   }, []);
@@ -270,21 +298,25 @@ export const PhotoExportPanel: React.FC<PhotoExportPanelProps> = memo(({
           <div className="flex flex-wrap gap-1.5">
             <button
               type="button"
-              disabled={Boolean(busyMsg) || activeSelection.length === 0}
+              disabled={exportingFormat !== null || activeSelection.length === 0}
               onClick={() => void handleExportZip()}
               className="px-3.5 py-2 rounded-xl bg-amber-500 text-slate-950 font-black flex items-center gap-1.5 shadow disabled:opacity-40"
             >
               <FolderArchive className="w-4 h-4" />
-              Exportar Pacote .ZIP ({activeSelection.length})
+              {exportingFormat === 'PHOTOS_ZIP'
+                ? 'Gerando...'
+                : `Exportar Pacote .ZIP (${activeSelection.length})`}
             </button>
             <button
               type="button"
-              disabled={Boolean(busyMsg) || activeSelection.length === 0}
+              disabled={exportingFormat !== null || activeSelection.length === 0}
               onClick={() => void handleSaveToDevice()}
               className="px-3 py-2 rounded-xl border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 font-bold flex items-center gap-1.5 disabled:opacity-40"
             >
               <Smartphone className="w-4 h-4" />
-              Salvar na Galeria / Dispositivo
+              {exportingFormat === 'SAVE_DEVICE'
+                ? 'Gerando...'
+                : 'Salvar na Galeria / Dispositivo'}
             </button>
           </div>
         </div>

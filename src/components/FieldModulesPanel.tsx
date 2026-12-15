@@ -494,7 +494,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
   const [exportMsg, setExportMsg] = useState('');
   const [includePhotoWatermark, setIncludePhotoWatermark] = useState(true);
   const [includeKmlInPdf, setIncludeKmlInPdf] = useState(true);
-  const [zipBusy, setZipBusy] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<string | null>(null);
 
   const refreshWeather = async () => {
     setWeatherLoading(true);
@@ -1068,14 +1068,10 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
       | 'PRORDR_A3_PDF'
       | 'PRUNINGS_DOSSIER_ZIP',
   ) => {
+    if (exportingFormat !== null) return;
+    setExportingFormat(kind);
     setExportMsg(`Gerando ${kind} do serviço "${project.name}"...`);
-    if (
-      kind === 'FULL_ZIP' ||
-      kind === 'PHOTOS_ZIP' ||
-      kind === 'PRUNINGS_DOSSIER_ZIP'
-    ) {
-      setZipBusy(true);
-    }
+    await new Promise<void>((r) => setTimeout(r, 50));
     try {
       let filename = '';
       let savedPathHint = '';
@@ -1252,11 +1248,13 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
       }
       setExportMsg(`${kind} (${filename}) exportado com sucesso!${savedPathHint}`);
     } catch (err) {
-      setExportMsg(
-        `Erro ao exportar ${kind}: ${err instanceof Error ? err.message : 'desconhecido'}`,
-      );
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setExportMsg(`Erro ao exportar ${kind}: ${errMsg}`);
+      if (typeof alert === 'function') {
+        alert(`Erro ao exportar: ${errMsg}`);
+      }
     } finally {
-      setZipBusy(false);
+      setExportingFormat(null);
     }
   };
 
@@ -2420,66 +2418,80 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  disabled={zipBusy}
+                  disabled={exportingFormat !== null}
                   onClick={() => void runExport('FULL_ZIP')}
                   className="px-4 py-2.5 rounded-xl bg-amber-500 text-slate-950 font-black flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <FileArchive className="w-4 h-4" />
-                  {zipBusy ? 'Compactando Pacote .ZIP...' : 'Exportar Pacote Completo (.ZIP)'}
+                  {exportingFormat === 'FULL_ZIP'
+                    ? 'Gerando...'
+                    : 'Exportar Pacote Completo (.ZIP)'}
                 </button>
                 <button
                   type="button"
-                  disabled={zipBusy}
+                  disabled={exportingFormat !== null}
                   onClick={() => void runExport('BUILDING_CLEARANCE_PDF')}
                   className="px-3.5 py-2.5 rounded-xl bg-orange-500 text-slate-950 font-black flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <FileText className="w-4 h-4" />
-                  Exportar PDF Afastamento Predial
+                  {exportingFormat === 'BUILDING_CLEARANCE_PDF'
+                    ? 'Gerando...'
+                    : 'Exportar PDF Afastamento Predial'}
                 </button>
                 <button
                   type="button"
-                  disabled={zipBusy}
+                  disabled={exportingFormat !== null}
                   onClick={() => void runExport('RAMAIS_REPORT_PDF')}
                   className="px-3.5 py-2.5 rounded-xl bg-sky-500 text-slate-950 font-black flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <FileText className="w-4 h-4" />
-                  Exportar PDF Relatório e Croquis de Ramais
+                  {exportingFormat === 'RAMAIS_REPORT_PDF'
+                    ? 'Gerando...'
+                    : 'Exportar PDF Relatório e Croquis de Ramais'}
                 </button>
                 <button
                   type="button"
-                  disabled={zipBusy}
+                  disabled={exportingFormat !== null}
                   onClick={() => void runExport('CROSSING_DOSSIER_PDF')}
                   className="px-3.5 py-2.5 rounded-xl bg-cyan-500 text-slate-950 font-black flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <Route className="w-4 h-4" />
-                  Exportar 11_Relatorio_Travessia_Ocupacao_Faixa.pdf
+                  {exportingFormat === 'CROSSING_DOSSIER_PDF'
+                    ? 'Gerando...'
+                    : 'Exportar 11_Relatorio_Travessia_Ocupacao_Faixa.pdf'}
                 </button>
                 <button
                   type="button"
-                  disabled={zipBusy}
+                  disabled={exportingFormat !== null}
                   onClick={() => void runExport('PRORDR_A3_PDF')}
                   className="px-3.5 py-2.5 rounded-xl bg-violet-500 text-slate-950 font-black flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <ClipboardList className="w-4 h-4" />
-                  Exportar Caderneta PRORDR A3 (REMO)
+                  {exportingFormat === 'PRORDR_A3_PDF'
+                    ? 'Gerando...'
+                    : 'Exportar Caderneta PRORDR A3 (REMO)'}
                 </button>
                 <button
                   type="button"
-                  disabled={zipBusy}
+                  disabled={exportingFormat !== null}
                   onClick={() => void runExport('PRUNINGS_DOSSIER_ZIP')}
                   className="px-3.5 py-2.5 rounded-xl border border-emerald-400/60 bg-emerald-500/15 text-emerald-200 font-bold flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <Trees className="w-4 h-4" />
-                  Exportar Apenas Dossiê de Podas (.ZIP)
+                  {exportingFormat === 'PRUNINGS_DOSSIER_ZIP'
+                    ? 'Gerando...'
+                    : 'Exportar Apenas Dossiê de Podas (.ZIP)'}
                 </button>
                 <button
                   type="button"
-                  disabled={zipBusy}
+                  disabled={exportingFormat !== null}
                   onClick={() => void runExport('PHOTOS_ZIP')}
                   className="px-3.5 py-2.5 rounded-xl border border-amber-400/60 bg-slate-950 text-amber-200 font-bold flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <Camera className="w-4 h-4" />
-                  Exportar Apenas Fotos (.ZIP)
+                  {exportingFormat === 'PHOTOS_ZIP'
+                    ? 'Gerando...'
+                    : 'Exportar Apenas Fotos (.ZIP)'}
                 </button>
               </div>
             </div>
@@ -2683,13 +2695,14 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                 <button
                   key={kind}
                   type="button"
-                  onClick={() => runExport(kind)}
-                  className={`text-left rounded-2xl border p-3.5 hover:border-amber-500 transition flex flex-col justify-between gap-2 ${cardBg}`}
+                  disabled={exportingFormat !== null}
+                  onClick={() => void runExport(kind)}
+                  className={`text-left rounded-2xl border p-3.5 hover:border-amber-500 transition flex flex-col justify-between gap-2 disabled:opacity-50 ${cardBg}`}
                 >
                   <div className="flex items-center justify-between">
                     <span className="font-black text-sm flex items-center gap-1.5 text-amber-400">
                       <Icon className="w-4 h-4" />
-                      {title}
+                      {exportingFormat === kind ? 'Gerando...' : title}
                     </span>
                     <Download className="w-4 h-4 opacity-60" />
                   </div>

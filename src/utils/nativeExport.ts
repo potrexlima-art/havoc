@@ -10,6 +10,13 @@ export interface NativeFileExportResult {
 }
 
 /**
+ * Tamanho de cada fatia em bytes brutos: múltiplo exato de 3 bytes (786.432 bytes),
+ * evitando padding `=` intermediário ao concatenar blocos Base64 via `appendFile`.
+ */
+const RAW_CHUNK_BYTES = 262144 * 3;
+const BASE64_CHUNK_CHARS = 262144 * 4;
+
+/**
  * Remove qualquer prefixo DataURL (`data:...;base64,`) e espaços em branco de uma string Base64.
  */
 export function stripBase64Prefix(raw: string): string {
@@ -72,47 +79,151 @@ function base64ToUint8Array(cleanBase64: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-async function writeAndShareCleanBase64(
-  nomeArquivo: string,
-  cleanBase64: string,
-  mimeType = 'application/octet-stream',
-  dialogTitle = 'Exportar / Salvar Arquivo',
-): Promise<NativeFileExportResult> {
-  const safeFileName = (nomeArquivo || 'arquivo').replace(/[\\/]+/g, '_');
-
-  if (Capacitor.isNativePlatform()) {
-    const writeRes = await Filesystem.writeFile({
+async function writeUint8ArrayInChunksToCache(
+  safeFileName: string,
+  bytes: Uint8Array,
+): Promise<string> {
+  if (bytes.byteLength === 0) {
+    const res = await Filesystem.writeFile({
       path: safeFileName,
-      data: cleanBase64,
+      data: '',
       directory: Directory.Cache,
     });
-    const { uri } = await Filesystem.getUri({
-      path: safeFileName,
-      directory: Directory.Cache,
-    }).catch(() => ({ uri: writeRes.uri }));
-
-    try {
-      await Share.share({
-        title: safeFileName,
-        url: uri,
-        dialogTitle,
-      });
-    } catch {
-      // Usuário fechou a folha de compartilhamento; arquivo permanece salvo no Cache
-    }
-
-    return {
-      mode: 'NATIVE_SHARE',
-      fileName: safeFileName,
-      uri,
-      savedPath: `Cache/${safeFileName}`,
-    };
+    return res.uri;
   }
 
-  const bytes = base64ToUint8Array(cleanBase64);
-  const blob = new Blob([bytes], {
-    type: mimeType || 'application/octet-stream',
-  });
+  let firstUri = '';
+  for (let offset = 0; offset < bytes.byteLength; offset += RAW_CHUNK_BYTES) {
+    const end = Math.min(offset + RAW_CHUNK_BYTES, bytes.byteLength);
+    const chunkBase64 = uint8ArrayToBase64(bytes.subarray(offset, end));
+    if (offset === 0) {
+      const res = await Filesystem.writeFile({
+        path: safeFileName,
+        data: chunkBase64,
+        directory: Directory.Cache,
+      });
+      firstUri = res.uri;
+    } else {
+      await Filesystem.appendFile({
+        path: safeFileName,
+        data: chunkBase64,
+        directory: Directory.Cache,
+      });
+    }
+  }
+  return firstUri;
+}
+
+async function writeBlobInChunksToCache(
+  safeFileName: string,
+  blob: Blob,
+): Promise<string> {
+  if (blob.size === 0) {
+    const res = await Filesystem.writeFile({
+      path: safeFileName,
+      data: '',
+      directory: Directory.Cache,
+    });
+    return res.uri;
+  }
+
+  let firstUri = '';
+  for (let offset = 0; offset < blob.size; offset += RAW_CHUNK_BYTES) {
+    const end = Math.min(offset + RAW_CHUNK_BYTES, blob.size);
+    const slice = blob.slice(offset, end);
+    const buf = await slice.arrayBuffer();
+    const chunkBase64 = uint8ArrayToBase64(new Uint8Array(buf));
+    if (offset === 0) {
+      const res = await Filesystem.writeFile({
+        path: safeFileName,
+        data: chunkBase64,
+        directory: Directory.Cache,
+      });
+      firstUri = res.uri;
+    } else {
+      await Filesystem.appendFile({
+        path: safeFileName,
+        data: chunkBase64,
+        directory: Directory.Cache,
+      });
+    }
+  }
+  return firstUri;
+}
+
+async function writeBase64StringInChunksToCache(
+  safeFileName: string,
+  cleanBase64: string,
+): Promise<string> {
+  if (!cleanBase64) {
+    const res = await Filesystem.writeFile({
+      path: safeFileName,
+      data: '',
+      directory: Directory.Cache,
+    });
+    return res.uri;
+  }
+
+  let firstUri = '';
+  for (
+    let offset = 0;
+    offset < cleanBase64.length;
+    offset += BASE64_CHUNK_CHARS
+  ) {
+    const chunkBase64 = cleanBase64.slice(
+      offset,
+      Math.min(offset + BASE64_CHUNK_CHARS, cleanBase64.length),
+    );
+    if (offset === 0) {
+      const res = await Filesystem.writeFile({
+        path: safeFileName,
+        data: chunkBase64,
+        directory: Directory.Cache,
+      });
+      firstUri = res.uri;
+    } else {
+      await Filesystem.appendFile({
+        path: safeFileName,
+        data: chunkBase64,
+        directory: Directory.Cache,
+      });
+    }
+  }
+  return firstUri;
+}
+
+async function shareWrittenCacheFile(
+  safeFileName: string,
+  fallbackUri: string,
+  dialogTitle: string,
+): Promise<NativeFileExportResult> {
+  const { uri } = await Filesystem.getUri({
+    path: safeFileName,
+    directory: Directory.Cache,
+  }).catch(() => ({ uri: fallbackUri }));
+
+  try {
+    await Share.share({
+      title: safeFileName,
+      url: uri,
+      dialogTitle,
+    });
+  } catch {
+    // Usuário cancelou ou fechou a folha de compartilhamento; o arquivo permanece no Cache
+  }
+
+  return {
+    mode: 'NATIVE_SHARE',
+    fileName: safeFileName,
+    uri,
+    savedPath: `Cache/${safeFileName}`,
+  };
+}
+
+function triggerWebBlobDownload(
+  safeFileName: string,
+  blob: Blob,
+): NativeFileExportResult {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
@@ -137,52 +248,92 @@ async function writeAndShareCleanBase64(
 /**
  * Helper universal centralizado de exportação do Havoc:
  * aceita `Blob`, `Uint8Array`, `ArrayBuffer`, texto puro ou DataURL Base64.
- * - Android nativo: grava em `Directory.Cache`, obtém URI nativa via `Filesystem.getUri` e abre `Share.share`.
+ * - Android nativo: grava em chunks (`writeFile` + `appendFile`) em `Directory.Cache`,
+ *   obtém URI nativa via `Filesystem.getUri` e abre `Share.share`.
  * - Web/PWA: fallback com `<a download>`.
  */
 export async function exportarArquivoUniversal(
   nomeArquivo: string,
-  conteudo: Blob | Uint8Array | ArrayBuffer | string,
-  mimeType?: string,
+  dados: Blob | Uint8Array | ArrayBuffer | string,
+  mimeType = 'application/octet-stream',
   dialogTitle = 'Exportar / Salvar Arquivo',
 ): Promise<NativeFileExportResult> {
-  let cleanBase64 = '';
-  let resolvedMime = mimeType;
+  const safeFileName = (nomeArquivo || 'arquivo').replace(/[\\/]+/g, '_');
 
-  if (conteudo instanceof Blob) {
-    cleanBase64 = await blobToCleanBase64(conteudo);
-    resolvedMime = resolvedMime || conteudo.type || 'application/octet-stream';
-  } else if (conteudo instanceof Uint8Array) {
-    cleanBase64 = uint8ArrayToBase64(conteudo);
-  } else if (conteudo instanceof ArrayBuffer) {
-    cleanBase64 = uint8ArrayToBase64(new Uint8Array(conteudo));
-  } else if (typeof conteudo === 'string') {
-    const trimmed = conteudo.trim();
+  if (Capacitor.isNativePlatform()) {
+    let fallbackUri = '';
+    if (dados instanceof Blob) {
+      fallbackUri = await writeBlobInChunksToCache(safeFileName, dados);
+    } else if (dados instanceof Uint8Array) {
+      fallbackUri = await writeUint8ArrayInChunksToCache(safeFileName, dados);
+    } else if (dados instanceof ArrayBuffer) {
+      fallbackUri = await writeUint8ArrayInChunksToCache(
+        safeFileName,
+        new Uint8Array(dados),
+      );
+    } else if (typeof dados === 'string') {
+      const trimmed = dados.trim();
+      const commaIdx = trimmed.indexOf(',');
+      if (
+        trimmed.startsWith('data:') &&
+        commaIdx >= 0 &&
+        trimmed.slice(0, commaIdx).includes(';base64')
+      ) {
+        const cleanBase64 = stripBase64Prefix(trimmed);
+        fallbackUri = await writeBase64StringInChunksToCache(
+          safeFileName,
+          cleanBase64,
+        );
+      } else {
+        const utf8Bytes = new TextEncoder().encode(dados);
+        fallbackUri = await writeUint8ArrayInChunksToCache(
+          safeFileName,
+          utf8Bytes,
+        );
+      }
+    } else {
+      throw new Error('Formato de conteúdo não suportado para exportação.');
+    }
+
+    return shareWrittenCacheFile(safeFileName, fallbackUri, dialogTitle);
+  }
+
+  let webBlob: Blob;
+  if (dados instanceof Blob) {
+    webBlob = dados;
+  } else if (dados instanceof Uint8Array) {
+    const copy = new Uint8Array(dados.byteLength);
+    copy.set(dados);
+    webBlob = new Blob([copy], {
+      type: mimeType || 'application/octet-stream',
+    });
+  } else if (dados instanceof ArrayBuffer) {
+    webBlob = new Blob([dados], {
+      type: mimeType || 'application/octet-stream',
+    });
+  } else if (typeof dados === 'string') {
+    const trimmed = dados.trim();
     const commaIdx = trimmed.indexOf(',');
     if (
       trimmed.startsWith('data:') &&
       commaIdx >= 0 &&
       trimmed.slice(0, commaIdx).includes(';base64')
     ) {
-      cleanBase64 = stripBase64Prefix(trimmed);
-      if (!resolvedMime) {
-        const header = trimmed.slice(5, commaIdx).split(';')[0];
-        if (header) resolvedMime = header;
-      }
+      const cleanBase64 = stripBase64Prefix(trimmed);
+      const headerMime = trimmed.slice(5, commaIdx).split(';')[0];
+      webBlob = new Blob([base64ToUint8Array(cleanBase64)], {
+        type: mimeType || headerMime || 'application/octet-stream',
+      });
     } else {
-      cleanBase64 = utf8ToBase64(conteudo);
-      resolvedMime = resolvedMime || 'text/plain;charset=utf-8';
+      webBlob = new Blob([dados], {
+        type: mimeType || 'text/plain;charset=utf-8',
+      });
     }
   } else {
     throw new Error('Formato de conteúdo não suportado para exportação.');
   }
 
-  return writeAndShareCleanBase64(
-    nomeArquivo,
-    cleanBase64,
-    resolvedMime || 'application/octet-stream',
-    dialogTitle,
-  );
+  return triggerWebBlobDownload(safeFileName, webBlob);
 }
 
 /**
@@ -194,6 +345,19 @@ export async function exportNativeFile(
   mimeType: string,
   dialogTitle = 'Exportar / Salvar Arquivo',
 ): Promise<NativeFileExportResult> {
+  const safeFileName = (fileName || 'arquivo').replace(/[\\/]+/g, '_');
   const cleanBase64 = stripBase64Prefix(base64Data);
-  return writeAndShareCleanBase64(fileName, cleanBase64, mimeType, dialogTitle);
+
+  if (Capacitor.isNativePlatform()) {
+    const fallbackUri = await writeBase64StringInChunksToCache(
+      safeFileName,
+      cleanBase64,
+    );
+    return shareWrittenCacheFile(safeFileName, fallbackUri, dialogTitle);
+  }
+
+  const blob = new Blob([base64ToUint8Array(cleanBase64)], {
+    type: mimeType || 'application/octet-stream',
+  });
+  return triggerWebBlobDownload(safeFileName, blob);
 }
