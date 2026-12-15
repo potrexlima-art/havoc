@@ -173,6 +173,10 @@ interface HavocLocalSyncPlugin {
     base64?: string;
     relativePath?: string;
   }) => Promise<{ saved: boolean; path: string; uri?: string }>;
+  downloadPhotoToDisk?: (opts: {
+    url: string;
+    relativePath: string;
+  }) => Promise<{ saved: boolean; uri: string; relativePath: string }>;
   addListener(
     eventName: 'syncPayloadReceived',
     cb: (data: { json: string }) => void,
@@ -202,6 +206,16 @@ export async function savePhotoToGalleryNative(opts: {
     return null;
   }
   return HavocLocalSync.savePhotoToGallery(opts);
+}
+
+export async function downloadPhotoToDiskNative(opts: {
+  url: string;
+  relativePath: string;
+}): Promise<{ saved: boolean; uri: string; relativePath: string } | null> {
+  if (!Capacitor.isNativePlatform() || typeof HavocLocalSync.downloadPhotoToDisk !== 'function') {
+    return null;
+  }
+  return HavocLocalSync.downloadPhotoToDisk(opts);
 }
 
 const SYNC_HTTP_TIMEOUT_MS = 15000;
@@ -299,7 +313,7 @@ async function stageLocalPhotosOnHost(
         } catch {
           // retry on next sync cycle
         }
-        await new Promise<void>((r) => setTimeout(r, 40));
+        await new Promise<void>((r) => setTimeout(r, 50));
       }
 
       for (const pdPh of req.pruningPhotos) {
@@ -311,7 +325,7 @@ async function stageLocalPhotosOnHost(
         } catch {
           // retry on next sync cycle
         }
-        await new Promise<void>((r) => setTimeout(r, 40));
+        await new Promise<void>((r) => setTimeout(r, 50));
       }
     }
   } catch {
@@ -826,7 +840,7 @@ export async function syncClientWithHost(
               } catch {
                 // ignore individual upload failure; will retry on next sync
               }
-              await new Promise<void>((r) => setTimeout(r, 40));
+              await new Promise<void>((r) => setTimeout(r, 50));
             }
             for (const pdPh of toUploadPrunings) {
               try {
@@ -834,7 +848,7 @@ export async function syncClientWithHost(
               } catch {
                 // ignore individual pruning upload failure
               }
-              await new Promise<void>((r) => setTimeout(r, 40));
+              await new Promise<void>((r) => setTimeout(r, 50));
             }
           } finally {
             clientUploadInFlight = false;

@@ -95,6 +95,38 @@ import {
 } from '../lib/manualCapture';
 import type { MbTilesArchive } from '../lib/mbtiles';
 
+// Blindagem global contra TypeError no L.Canvas (_ctx indefinido durante troca de aba/modal/serviço)
+if (typeof window !== 'undefined' && L?.Canvas?.prototype) {
+  const canvasProto = L.Canvas.prototype as unknown as {
+    __havocCanvasPatched?: boolean;
+    _clear?: () => void;
+    _redraw?: () => void;
+    _ctx?: CanvasRenderingContext2D | null;
+    _container?: HTMLElement | null;
+  };
+  if (!canvasProto.__havocCanvasPatched) {
+    canvasProto.__havocCanvasPatched = true;
+    const origClear = canvasProto._clear;
+    const origRedraw = canvasProto._redraw;
+    if (typeof origClear === 'function') {
+      canvasProto._clear = function patchedClear(this: typeof canvasProto) {
+        if (!this._ctx || !this._container || !this._container.parentNode) {
+          return;
+        }
+        return origClear.call(this);
+      };
+    }
+    if (typeof origRedraw === 'function') {
+      canvasProto._redraw = function patchedRedraw(this: typeof canvasProto) {
+        if (!this._ctx || !this._container || !this._container.parentNode) {
+          return;
+        }
+        return origRedraw.call(this);
+      };
+    }
+  }
+}
+
 interface MapWorkspaceProps {
   projectId?: string;
   points: SurveyPoint[];
@@ -558,17 +590,42 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
     document.addEventListener('focusin', onFocusIn);
     document.addEventListener('focusout', onFocusOut);
 
+    let invalidateRafId: number | null = null;
+    const safeInvalidateSize = () => {
+      if (invalidateRafId !== null) {
+        cancelAnimationFrame(invalidateRafId);
+      }
+      invalidateRafId = requestAnimationFrame(() => {
+        invalidateRafId = null;
+        if (
+          mapRef.current !== map ||
+          !container.isConnected ||
+          container.offsetWidth <= 0 ||
+          container.offsetHeight <= 0
+        ) {
+          return;
+        }
+        try {
+          map.invalidateSize({ animate: false });
+        } catch {
+          // Ignora invalidate durante desmontagem/transição do DOM
+        }
+      });
+    };
+
     const resizeTimer = setTimeout(() => {
-      map.invalidateSize();
+      safeInvalidateSize();
     }, 150);
 
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(() => {
-        map.invalidateSize();
+        safeInvalidateSize();
       });
       observer.observe(container);
     }
+
+    window.addEventListener('havoc:map-invalidate', safeInvalidateSize);
 
     return () => {
       if (hasResolvedInitialViewRef.current || userMovedMapRef.current) {
@@ -579,6 +636,10 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
           zoom: map.getZoom(),
         });
       }
+      if (invalidateRafId !== null) {
+        cancelAnimationFrame(invalidateRafId);
+      }
+      window.removeEventListener('havoc:map-invalidate', safeInvalidateSize);
       document.removeEventListener('focusin', onFocusIn);
       document.removeEventListener('focusout', onFocusOut);
       clearTimeout(resizeTimer);

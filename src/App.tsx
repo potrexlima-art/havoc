@@ -184,6 +184,12 @@ import type {
 
 type MainTab = 'MAP' | 'POINTS' | 'CROQUI' | 'AI' | 'ANGLES' | 'FIELD';
 
+function triggerSafeMapInvalidate(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('havoc:map-invalidate'));
+  }
+}
+
 export function App() {
   const [ready, setReady] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
@@ -921,6 +927,7 @@ export function App() {
           lng: incomingPkg.project.centerLng,
         });
         await loadProjectData(switchedId);
+        triggerSafeMapInvalidate();
         void saveFullServiceSnapshotToDisk(switchedId);
         setSyncStatusMessage(
           `Host abriu o serviço "${incomingPkg.project.name}" (rev ${delta.header.revision}).`,
@@ -1117,21 +1124,33 @@ export function App() {
     let sigHandle: { remove: () => Promise<void> } | null = null;
     let mediaHandle: { remove: () => Promise<void> } | null = null;
 
+    let photoRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let pruningRefreshTimer: ReturnType<typeof setTimeout> | null = null;
     globalPhotoSyncQueue.setOnPhotoSynced((_photoId, _pointId, kind) => {
       const pid = activeProjectIdRef.current;
       if (!pid) return;
       if (kind === 'PRUNING') {
-        void db.prunings
-          .where('projectId')
-          .equals(pid)
-          .toArray()
-          .then((pds) => setPrunings(pds.filter((x) => x.projectId === pid)));
+        if (pruningRefreshTimer) clearTimeout(pruningRefreshTimer);
+        pruningRefreshTimer = setTimeout(() => {
+          pruningRefreshTimer = null;
+          void db.prunings
+            .where('projectId')
+            .equals(pid)
+            .toArray()
+            .then((pds) => setPrunings(pds.filter((x) => x.projectId === pid)))
+            .catch(() => {});
+        }, 300);
       } else {
-        void db.photos
-          .where('projectId')
-          .equals(pid)
-          .toArray()
-          .then((phs) => setPhotos(phs.filter((x) => x.projectId === pid)));
+        if (photoRefreshTimer) clearTimeout(photoRefreshTimer);
+        photoRefreshTimer = setTimeout(() => {
+          photoRefreshTimer = null;
+          void db.photos
+            .where('projectId')
+            .equals(pid)
+            .toArray()
+            .then((phs) => setPhotos(phs.filter((x) => x.projectId === pid)))
+            .catch(() => {});
+        }, 300);
       }
     });
 
@@ -1285,6 +1304,8 @@ export function App() {
     }
 
     return () => {
+      if (photoRefreshTimer) clearTimeout(photoRefreshTimer);
+      if (pruningRefreshTimer) clearTimeout(pruningRefreshTimer);
       void deltaHandle?.remove();
       void pkgHandle?.remove();
       void sigHandle?.remove();
@@ -1293,25 +1314,37 @@ export function App() {
     };
   }, [syncRole, hostSession, applyIncomingDelta, loadProjectData, scheduleDiskBackup, scheduleHostPackageRefresh]);
 
-  // Loop de tempo real (~250ms) quando CLIENTE conectado
+  // Loop de tempo real (1000ms) quando CLIENTE conectado
   useEffect(() => {
     if (syncRole !== 'CLIENT' || !clientConnection) return;
 
+    let photoRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let pruningRefreshTimer: ReturnType<typeof setTimeout> | null = null;
     globalPhotoSyncQueue.setOnPhotoSynced((_photoId, _pointId, kind) => {
       const pid = activeProjectIdRef.current;
       if (!pid) return;
       if (kind === 'PRUNING') {
-        void db.prunings
-          .where('projectId')
-          .equals(pid)
-          .toArray()
-          .then((pds) => setPrunings(pds.filter((x) => x.projectId === pid)));
+        if (pruningRefreshTimer) clearTimeout(pruningRefreshTimer);
+        pruningRefreshTimer = setTimeout(() => {
+          pruningRefreshTimer = null;
+          void db.prunings
+            .where('projectId')
+            .equals(pid)
+            .toArray()
+            .then((pds) => setPrunings(pds.filter((x) => x.projectId === pid)))
+            .catch(() => {});
+        }, 300);
       } else {
-        void db.photos
-          .where('projectId')
-          .equals(pid)
-          .toArray()
-          .then((phs) => setPhotos(phs.filter((x) => x.projectId === pid)));
+        if (photoRefreshTimer) clearTimeout(photoRefreshTimer);
+        photoRefreshTimer = setTimeout(() => {
+          photoRefreshTimer = null;
+          void db.photos
+            .where('projectId')
+            .equals(pid)
+            .toArray()
+            .then((phs) => setPhotos(phs.filter((x) => x.projectId === pid)))
+            .catch(() => {});
+        }, 300);
       }
     });
 
@@ -1329,17 +1362,23 @@ export function App() {
           lastDeltaSeqRef.current = res.latestSeq;
         }
         for (const d of res.deltas) {
-          await applyIncomingDelta(d);
+          try {
+            await applyIncomingDelta(d);
+          } catch {
+            // Isola falha de delta individual sem quebrar o loop
+          }
         }
       } catch {
-        // retry on next 250ms tick
+        // retry on next 1000ms tick
       } finally {
         inFlight = false;
       }
-    }, 250);
+    }, 1000);
 
     return () => {
       clearInterval(timer);
+      if (photoRefreshTimer) clearTimeout(photoRefreshTimer);
+      if (pruningRefreshTimer) clearTimeout(pruningRefreshTimer);
       globalPhotoSyncQueue.setOnPhotoSynced(undefined);
     };
   }, [syncRole, clientConnection, applyIncomingDelta]);
@@ -1450,6 +1489,7 @@ export function App() {
           lng: res.project.centerLng,
         });
         await loadProjectData(res.switchedToServiceId);
+        triggerSafeMapInvalidate();
       } else {
         const all = await db.projects.toArray();
         setProjects(all);
@@ -1463,7 +1503,11 @@ export function App() {
         roomCode.trim(),
         finalServiceId,
       ).catch(() => 0);
-      void flushPendingMediaSync(hostUrl.trim(), roomCode.trim()).catch(() => 0);
+      try {
+        void flushPendingMediaSync(hostUrl.trim(), roomCode.trim()).catch(() => 0);
+      } catch {
+        // non-blocking
+      }
       const loadedPoints = await db.points
         .where('projectId')
         .equals(finalServiceId)
@@ -1745,6 +1789,7 @@ export function App() {
       setDem(createSyntheticMgDem(proj.centerLat, proj.centerLng));
       setFocusLatLng({ lat: proj.centerLat, lng: proj.centerLng });
       await loadProjectData(projectId);
+      triggerSafeMapInvalidate();
       if (syncRoleRef.current === 'HOST') {
         await broadcastHostServiceChanged(proj);
       }
@@ -4105,7 +4150,10 @@ export function App() {
           syncRevision={syncRevision}
           clientConnection={clientConnection}
           statusMessage={syncStatusMessage}
-          onClose={() => setLocalSyncOpen(false)}
+          onClose={() => {
+            setLocalSyncOpen(false);
+            triggerSafeMapInvalidate();
+          }}
           onStartHostSession={handleStartHostSession}
           onStopHostSession={handleStopHostSession}
           onConnectClient={handleConnectClient}

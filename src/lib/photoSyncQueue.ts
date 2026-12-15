@@ -4,6 +4,7 @@ import { db } from '../db/database';
 import type { FieldPhoto, PruningRecord } from '../types/models';
 import type { PruningSyncPhotoDescriptor } from './havocPackage';
 import { readPhotoDataUrlFromDisk } from './nativeCameraService';
+import { downloadPhotoToDiskNative } from './localWifiSync';
 import {
   hasPhotoInDesktopStorage,
   isElectronDesktop,
@@ -327,6 +328,45 @@ export class PhotoSyncQueue {
     return added;
   }
 
+  private buildCandidateDownloadUrls(item: QueuedDownloadItem): string[] {
+    const relQuery = item.relativePath
+      ? `&relativePath=${encodeURIComponent(item.relativePath)}`
+      : '';
+    const urls = [
+      `${item.baseUrl}/photo/${encodeURIComponent(item.photoId)}?code=${encodeURIComponent(item.roomCode)}${relQuery}`,
+      `${item.baseUrl}/photo?code=${encodeURIComponent(item.roomCode)}&photoId=${encodeURIComponent(item.photoId)}${relQuery}`,
+    ];
+    if (item.projectId && item.fileName) {
+      const safeService = item.projectId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const safeFile = item.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const subParam = item.kind === 'PRUNING' ? '&sub=podas' : '';
+      urls.push(
+        `${item.baseUrl}/media/download/${encodeURIComponent(safeService)}/${encodeURIComponent(safeFile)}?code=${encodeURIComponent(item.roomCode)}${subParam}`,
+      );
+    }
+    return urls;
+  }
+
+  private async tryNativeStreamDownload(
+    item: QueuedDownloadItem,
+    relativePath: string,
+  ): Promise<string | undefined> {
+    if (!Capacitor.isNativePlatform()) return undefined;
+    const urls = this.buildCandidateDownloadUrls(item);
+    for (const url of urls) {
+      try {
+        const res = await downloadPhotoToDiskNative({ url, relativePath });
+        if (res?.saved && res.uri) {
+          this.localCacheIds.add(item.photoId);
+          return res.uri;
+        }
+      } catch {
+        // Tenta próxima URL candidata
+      }
+    }
+    return undefined;
+  }
+
   private async fetchSingleItemDataUrl(item: QueuedDownloadItem): Promise<string | null> {
     const relQuery = item.relativePath
       ? `&relativePath=${encodeURIComponent(item.relativePath)}`
@@ -439,6 +479,7 @@ export class PhotoSyncQueue {
     try {
       while (this.queue.length > 0) {
         const item = this.queue.shift()!;
+        let base64Data: string | null = null;
         try {
           if (
             await this.hasLocalPhoto(item.photoId, {
@@ -450,9 +491,6 @@ export class PhotoSyncQueue {
             continue;
           }
 
-          const dataUrl = await this.fetchSingleItemDataUrl(item);
-          if (!dataUrl) continue;
-
           const safeService = (item.projectId || 'srv').replace(/[^a-zA-Z0-9_-]/g, '_');
           const defaultRelPath =
             item.relativePath ||
@@ -462,28 +500,45 @@ export class PhotoSyncQueue {
                 ? `havoc_media/${safeService}/${item.fileName}`
                 : `havoc_photos/${item.photoId}.jpg`);
 
-          const localFileUri = await this.savePhotoToLocalDisk(
-            item.photoId,
-            dataUrl,
+          // No Android nativo, baixa em streaming direto para Directory.Data (zero Base64 na WebView)
+          let localFileUri = await this.tryNativeStreamDownload(
+            item,
             defaultRelPath,
           );
+
+          if (!localFileUri) {
+            base64Data = await this.fetchSingleItemDataUrl(item);
+            if (!base64Data) continue;
+            localFileUri = await this.savePhotoToLocalDisk(
+              item.photoId,
+              base64Data,
+              defaultRelPath,
+            );
+          }
+
+          const persistedDataUrl = base64Data ?? '';
+          // Libera explicitamente referência Base64 da memória JS após gravar em disco
+          base64Data = null;
 
           if (item.kind === 'PRUNING') {
             await this.applyDownloadedPruningPhoto(
               item,
-              dataUrl,
+              persistedDataUrl,
               localFileUri,
               defaultRelPath,
             );
             this.onPhotoSynced?.(item.photoId, '', 'PRUNING', item.pruningId);
           } else {
             const isNativeDisk = Boolean(localFileUri) && Capacitor.isNativePlatform();
-            const thumbnailDataUrl = resolvePreviewThumb(dataUrl, localFileUri);
+            const thumbnailDataUrl = resolvePreviewThumb(
+              persistedDataUrl,
+              localFileUri,
+            );
             const existing = await db.photos.get(item.photoId);
             if (existing) {
               await db.photos.put({
                 ...existing,
-                dataUrl: isNativeDisk ? '' : dataUrl,
+                dataUrl: isNativeDisk ? '' : persistedDataUrl,
                 thumbnailDataUrl,
                 localFileUri: localFileUri ?? existing.localFileUri,
                 relativePath: existing.relativePath || defaultRelPath,
@@ -500,7 +555,7 @@ export class PhotoSyncQueue {
                   id: item.photoId,
                   projectId: linkedPoint.projectId,
                   pointId: item.pointId,
-                  dataUrl: isNativeDisk ? '' : dataUrl,
+                  dataUrl: isNativeDisk ? '' : persistedDataUrl,
                   thumbnailDataUrl,
                   localFileUri,
                   fileName,
@@ -545,9 +600,10 @@ export class PhotoSyncQueue {
         } catch {
           // Keep going with the next photo in queue
         } finally {
+          base64Data = null;
           this.queuedIds.delete(item.photoId);
         }
-        await new Promise<void>((r) => setTimeout(r, 40));
+        await new Promise<void>((r) => setTimeout(r, 50));
       }
     } finally {
       this.processing = false;

@@ -21,11 +21,13 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -46,6 +48,7 @@ public class LocalSyncPlugin extends Plugin {
     private volatile ServerSocket serverSocket;
     private volatile Thread acceptThread;
     private volatile ExecutorService clientPool;
+    private final ExecutorService downloadExecutor = Executors.newSingleThreadExecutor();
     private volatile String hostRoomCode = "";
     private volatile String hostPayloadJson = "{}";
     private final AtomicInteger deltaSeq = new AtomicInteger(0);
@@ -143,6 +146,102 @@ public class LocalSyncPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("ip", resolveLanIpv4());
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void downloadPhotoToDisk(PluginCall call) {
+        String urlStr = call.getString("url", "");
+        String relativePath = call.getString("relativePath", "");
+        if (urlStr == null || urlStr.trim().isEmpty() || relativePath == null || relativePath.trim().isEmpty()) {
+            call.reject("Parâmetros url/relativePath inválidos.");
+            return;
+        }
+        File targetFile = resolveSafeFilesDirChild(relativePath);
+        if (targetFile == null) {
+            call.reject("Caminho relativePath inválido.");
+            return;
+        }
+        downloadExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                File parent = targetFile.getParentFile();
+                if (parent != null && !parent.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    parent.mkdirs();
+                }
+                URL url = new URL(urlStr);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(12000);
+                conn.setReadTimeout(20000);
+                int status = conn.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    call.reject("HTTP " + status);
+                    return;
+                }
+                String ct = conn.getContentType();
+                String lowerCt = ct != null ? ct.toLowerCase() : "";
+                if (lowerCt.contains("application/json")) {
+                    ByteArrayOutputStream jsonBuf = new ByteArrayOutputStream();
+                    byte[] chunk = new byte[STREAM_CHUNK_SIZE];
+                    try (InputStream is = new BufferedInputStream(conn.getInputStream(), STREAM_CHUNK_SIZE)) {
+                        int r;
+                        int total = 0;
+                        while ((r = is.read(chunk)) != -1) {
+                            total += r;
+                            if (total > MAX_BODY_BYTES) {
+                                call.reject("Foto excede limite de tamanho.");
+                                return;
+                            }
+                            jsonBuf.write(chunk, 0, r);
+                        }
+                    }
+                    JSONObject obj = new JSONObject(jsonBuf.toString(StandardCharsets.UTF_8.name()));
+                    String b64 = obj.optString("dataUrl", "");
+                    if (b64.isEmpty()) {
+                        call.reject("JSON sem dataUrl.");
+                        return;
+                    }
+                    int commaIdx = b64.indexOf(',');
+                    if (commaIdx >= 0) b64 = b64.substring(commaIdx + 1);
+                    byte[] jpeg = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+                    writeCacheBytes(targetFile, jpeg);
+                } else {
+                    byte[] chunk = new byte[STREAM_CHUNK_SIZE];
+                    try (
+                        InputStream is = new BufferedInputStream(conn.getInputStream(), STREAM_CHUNK_SIZE);
+                        FileOutputStream fos = new FileOutputStream(targetFile)
+                    ) {
+                        int r;
+                        int total = 0;
+                        while ((r = is.read(chunk)) != -1) {
+                            total += r;
+                            if (total > MAX_BODY_BYTES) {
+                                call.reject("Foto excede limite de tamanho.");
+                                return;
+                            }
+                            fos.write(chunk, 0, r);
+                        }
+                        fos.flush();
+                    }
+                }
+
+                JSObject ret = new JSObject();
+                ret.put("saved", true);
+                ret.put("uri", Uri.fromFile(targetFile).toString());
+                ret.put("relativePath", relativePath);
+                call.resolve(ret);
+            } catch (Throwable err) {
+                call.reject("Erro ao baixar foto em streaming: " + (err.getMessage() != null ? err.getMessage() : "falha de rede"));
+            } finally {
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        });
     }
 
     @PluginMethod
