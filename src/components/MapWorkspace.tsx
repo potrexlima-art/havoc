@@ -127,6 +127,46 @@ if (typeof window !== 'undefined' && L?.Canvas?.prototype) {
   }
 }
 
+// Blindagem global contra TypeError: Cannot read properties of undefined (reading '_leaflet_pos')
+if (typeof window !== 'undefined' && L?.Map?.prototype) {
+  const mapProto = L.Map.prototype as unknown as {
+    __havocMapPanePatched?: boolean;
+    _getMapPanePos?: () => L.Point;
+    _mapPane?: (HTMLElement & { _leaflet_pos?: L.Point }) | null;
+  };
+  if (!mapProto.__havocMapPanePatched) {
+    mapProto.__havocMapPanePatched = true;
+    const origGetMapPanePos = mapProto._getMapPanePos;
+    if (typeof origGetMapPanePos === 'function') {
+      mapProto._getMapPanePos = function patchedGetMapPanePos(this: typeof mapProto) {
+        if (!this._mapPane || !this._mapPane._leaflet_pos) {
+          return L.point(0, 0);
+        }
+        return origGetMapPanePos.call(this);
+      };
+    }
+  }
+}
+
+if (typeof window !== 'undefined' && L?.DomUtil) {
+  const domUtil = L.DomUtil as unknown as {
+    __havocDomUtilPatched?: boolean;
+    getPosition?: (el: HTMLElement | null | undefined) => L.Point;
+  };
+  if (!domUtil.__havocDomUtilPatched) {
+    domUtil.__havocDomUtilPatched = true;
+    const origGetPosition = domUtil.getPosition;
+    if (typeof origGetPosition === 'function') {
+      domUtil.getPosition = function patchedGetPosition(
+        el: HTMLElement | null | undefined,
+      ) {
+        if (!el) return L.point(0, 0);
+        return origGetPosition.call(this, el);
+      };
+    }
+  }
+}
+
 interface MapWorkspaceProps {
   projectId?: string;
   points: SurveyPoint[];
@@ -1128,16 +1168,29 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
     }
   }, [contours, settings.showContours, mapReady]);
 
-  // Points, Spans, Prunings, Tracks, Text Annotations (60FPS rAF + Viewport Culling)
+  // Points, Spans, Prunings, Tracks, Text Annotations (Debounce 150ms + rAF + Viewport Culling)
   useEffect(() => {
     const map = mapRef.current;
     const group = featuresGroupRef.current;
     if (!map || !group || !mapReady) return;
 
-    const rafId = requestAnimationFrame(() => {
-      group.clearLayers();
-      const paddedBounds = map.getBounds().pad(0.25);
-      const ptMap = new Map(points.map((p) => [p.id, p]));
+    let rafId: number | null = null;
+    const debounceTimer = setTimeout(() => {
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (mapRef.current !== map || featuresGroupRef.current !== group) {
+          return;
+        }
+        const mapPane = (
+          map as unknown as { _mapPane?: { _leaflet_pos?: unknown } | null }
+        )._mapPane;
+        if (!mapPane || !mapPane._leaflet_pos) {
+          return;
+        }
+        try {
+          group.clearLayers();
+          const paddedBounds = map.getBounds().pad(0.25);
+          const ptMap = new Map(points.map((p) => [p.id, p]));
 
       // Spans (including Open-Ended Spans)
       for (const sp of spans) {
@@ -1407,9 +1460,18 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
         );
         marker.addTo(group);
       }
-    });
+        } catch {
+          // Ignora redesenho transitório enquanto o _mapPane está sendo reconstruído
+        }
+      });
+    }, 150);
 
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      clearTimeout(debounceTimer);
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+      }
+    };
   }, [
     points,
     spans,
@@ -1443,6 +1505,12 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
     }
 
     const syncGpsMarker = (t: LiveTelemetry) => {
+      const mapPane = (
+        map as unknown as { _mapPane?: { _leaflet_pos?: unknown } | null }
+      )._mapPane;
+      if (mapRef.current !== map || !mapPane || !mapPane._leaflet_pos) {
+        return;
+      }
       if (!gpsMarkerRef.current) {
         gpsMarkerRef.current = L.circleMarker([t.lat, t.lng], {
           radius: 8,
