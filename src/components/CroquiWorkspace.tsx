@@ -342,6 +342,833 @@ interface CroquiCountsSummary {
   TOTAL_SPAN_M: number;
 }
 
+const CROQUI_INTERACTION_PERF_CSS = `
+.croqui-viewport-interacting,
+.croqui-viewport-interacting * {
+  box-shadow: none !important;
+  filter: none !important;
+  transition: none !important;
+}
+`;
+
+interface CroquiToolbarActions {
+  selectTool: (id: ToolMode) => void;
+  selectFenceWallShortcut: () => void;
+  selectTreePruningShortcut: () => void;
+  toggleSnap: () => void;
+  undo: () => void;
+  redo: () => void;
+  autoOrganizeLabels: () => void;
+  resetAllLabelOffsets: () => void;
+  openQuantitativeModal: () => void;
+  toggleBlocksDrawer: () => void;
+  autoConnectSequence: () => void;
+  applyLengthOnlyOnEqualSpans: () => void;
+  quickVoiceCapture: () => void;
+  openClearance: () => void;
+  zoomOut: () => void;
+  zoomIn: () => void;
+  resetViewportFit: () => void;
+  applyLabelScale: (scale: number) => void;
+  applySymbolScale: (scale: number) => void;
+  openSketchModal: () => void;
+  focusSheetFrame: (idx: number) => void;
+  toggleSheetView: () => void;
+  cycleGridStyle: () => void;
+  openA4Modal: () => void;
+  exportDxf: () => void;
+  captureSnapshot: () => void;
+  selectBasemapMode: (mode: CroquiBasemapMode) => void;
+  updateSatelliteProvider: (provider: SatelliteProvider) => void;
+  updateSatOpacity: (opacity: number) => void;
+  loadCadBasemap: () => void;
+  toggleShowPrunings: (checked: boolean) => void;
+  toggleShowClearances: (checked: boolean) => void;
+  toggleShowGrid: (checked: boolean) => void;
+  toggleShowDetail1200: (checked: boolean) => void;
+  toggleLayersMenu: () => void;
+  closeLayersMenu: () => void;
+  toggleLayerVisibility: (key: keyof CroquiLayerVisibility) => void;
+  toggleShowManualSketches: (checked: boolean) => void;
+}
+
+interface CroquiMirrorTitleblockPanelProps {
+  drawW: number;
+  legendW: number;
+  boardH: number;
+  projectName: string;
+  pointsCount: number;
+  spansCount: number;
+  vectorDrawingsCount: number;
+}
+
+const CroquiMirrorTitleblockPanel = memo<CroquiMirrorTitleblockPanelProps>(({
+  drawW,
+  legendW,
+  boardH,
+  projectName,
+  pointsCount,
+  spansCount,
+  vectorDrawingsCount,
+}) => (
+  <g transform={`translate(${drawW}, 0)`}>
+    <rect x={0} y={0} width={legendW} height={boardH} fill="#F1F5F9" stroke="#334155" strokeWidth={1.5} />
+    <text x={12} y={26} fontSize={11} fontWeight="900" fill="#B45309">
+      CROQUI CAD LIMPO
+    </text>
+    <text x={12} y={44} fontSize={9} fill="#0F172A">
+      {projectName.slice(0, 26)}
+    </text>
+    <text x={12} y={62} fontSize={8.5} fill="#0F172A">
+      Postes: {pointsCount} | Vãos: {spansCount}
+    </text>
+    <text x={12} y={78} fontSize={8.5} fill="#0F172A">
+      Traçados CAD: {vectorDrawingsCount}
+    </text>
+  </g>
+));
+
+interface CroquiMainToolbarProps {
+  sunlightMode: boolean;
+  tool: ToolMode;
+  drawLayer: VectorDrawingLayer;
+  manualTarget: ManualTargetKind;
+  snapEnabled: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  pointsCount: number;
+  hasLabelOffsets: boolean;
+  blocksDrawerOpen: boolean;
+  cemigBlocksCount: number;
+  spansCount: number;
+  hasQuickVoiceCapture: boolean;
+  hasOpenClearance: boolean;
+  zoom: number;
+  labelScale: number;
+  symbolScale: number;
+  manualSketchesCount: number;
+  sheetsCount: number;
+  sheetViewEnabled: boolean;
+  safeSheetIdx: number;
+  activeSheetCode: string;
+  paginationFormat: string;
+  gridStyle: CroquiGridStyle;
+  actions: CroquiToolbarActions;
+}
+
+const CroquiMainToolbar = memo<CroquiMainToolbarProps>(({
+  sunlightMode,
+  tool,
+  drawLayer,
+  manualTarget,
+  snapEnabled,
+  canUndo,
+  canRedo,
+  pointsCount,
+  hasLabelOffsets,
+  blocksDrawerOpen,
+  cemigBlocksCount,
+  spansCount,
+  hasQuickVoiceCapture,
+  hasOpenClearance,
+  zoom,
+  labelScale,
+  symbolScale,
+  manualSketchesCount,
+  sheetsCount,
+  sheetViewEnabled,
+  safeSheetIdx,
+  activeSheetCode,
+  paginationFormat,
+  gridStyle,
+  actions,
+}) => (
+  <div
+    className={`shrink-0 border-b px-2 sm:px-3 py-1.5 flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar flex-nowrap ${
+      sunlightMode
+        ? 'bg-white border-slate-300 text-slate-900'
+        : 'bg-slate-900 border-slate-800 text-slate-100'
+    }`}
+  >
+    <div className="flex items-center gap-1.5 flex-nowrap flex-shrink-0">
+      {(
+        [
+          ['SELECT', MousePointer, 'Mover / Selecionar'],
+          ['MANUAL_CROSSHAIR', Crosshair, 'Mira Satélite'],
+          ['ADD_SPAN', Link2, 'Ligar Vão / Rede'],
+          ['PULL_NETWORK', Repeat, 'Puxar Rede'],
+          ['FREE_TRACE', GitBranch, 'Traçado Livre'],
+          ['ADD_FENCE', Minus, 'Cerca FAF/FAL'],
+          ['DRAW_POLYLINE', PenTool, 'Meio-Fio / Rua'],
+          ['DRAW_FREEHAND', Sparkles, 'Caneta Livre'],
+          ['DRAW_LINE', Minus, 'Linha'],
+          ['DRAW_POLYGON', Layers, 'Edificação'],
+          ['ERASE_DRAWING', Eraser, 'Borracha'],
+          ['ADD_SECTION', Scissors, 'Corte Técnico'],
+          ['ADD_DIMENSION', Ruler, 'Cota Linear'],
+          ['ADD_TEXT', Type, 'Texto Livre'],
+        ] as const
+      ).map(([id, Icon, label]) => (
+        <button
+          key={id}
+          type="button"
+          onClick={() => actions.selectTool(id)}
+          className={`px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 border shrink-0 ${
+            tool === id
+              ? 'bg-amber-500 text-slate-950 border-amber-400'
+              : 'border-slate-700 opacity-80'
+          }`}
+        >
+          <Icon className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">{label}</span>
+        </button>
+      ))}
+
+      {/* Quick Surroundings Shortcuts: Muro/Divisa & Árvore/Poda */}
+      <button
+        type="button"
+        onClick={actions.selectFenceWallShortcut}
+        className={`px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 border shrink-0 ${
+          tool === 'DRAW_POLYLINE' && drawLayer === 'CERCA_DIVISA'
+            ? 'bg-amber-500 text-slate-950 border-amber-400'
+            : 'border-slate-700 opacity-80'
+        }`}
+        title="Desenhar Muro / Divisa de Lote (camada DIVISAS_LOTES)"
+      >
+        <Minus className="w-3.5 h-3.5" />
+        <span className="hidden sm:inline">Muro/Divisa</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={actions.selectTreePruningShortcut}
+        className={`px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 border shrink-0 ${
+          tool === 'MANUAL_CROSSHAIR' && manualTarget === 'PRUNING'
+            ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+            : 'border-emerald-500/40 text-emerald-300'
+        }`}
+        title="Inserir Árvore / Poda no Croqui"
+      >
+        <Trees className="w-3.5 h-3.5" />
+        <span className="hidden sm:inline">Árvore/Poda</span>
+      </button>
+
+      {/* Snap Magnético (Ímã ON/OFF) */}
+      <button
+        type="button"
+        onClick={actions.toggleSnap}
+        className={`px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 border shrink-0 ${
+          snapEnabled
+            ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
+            : 'border-slate-700 opacity-60'
+        }`}
+        title="Ímã CAD (Snapping em postes, vértices e interseções)"
+      >
+        <Magnet className="w-3.5 h-3.5" />
+        <span className="hidden sm:inline">Ímã {snapEnabled ? 'ON' : 'OFF'}</span>
+      </button>
+
+      {/* Undo / Redo (Ctrl+Z / Ctrl+Y) */}
+      <button
+        type="button"
+        disabled={!canUndo}
+        onClick={actions.undo}
+        className="px-2 py-1.5 rounded-lg text-[11px] font-bold border border-slate-700 flex items-center gap-1 shrink-0 disabled:opacity-35"
+        title="Desfazer última ação (Ctrl+Z)"
+      >
+        <Undo2 className="w-3.5 h-3.5" />
+        <span className="hidden md:inline">Desfazer</span>
+      </button>
+      <button
+        type="button"
+        disabled={!canRedo}
+        onClick={actions.redo}
+        className="px-2 py-1.5 rounded-lg text-[11px] font-bold border border-slate-700 flex items-center gap-1 shrink-0 disabled:opacity-35"
+        title="Refazer ação (Ctrl+Y)"
+      >
+        <Redo2 className="w-3.5 h-3.5" />
+        <span className="hidden md:inline">Refazer</span>
+      </button>
+
+      {/* Auto-Organizar Rótulos (Anti-encavalamento) */}
+      {pointsCount > 0 && (
+        <button
+          type="button"
+          onClick={actions.autoOrganizeLabels}
+          className="px-2 py-1.5 rounded-lg text-[11px] font-bold border border-emerald-500/40 text-emerald-300 flex items-center gap-1 shrink-0"
+          title="Distribuir radialmente balões e rótulos sem sobreposição com linhas de chamada"
+        >
+          <Sparkles className="w-3 h-3" />
+          Auto-Organizar Rótulos
+        </button>
+      )}
+
+      {hasLabelOffsets && (
+        <button
+          type="button"
+          onClick={actions.resetAllLabelOffsets}
+          className="px-2 py-1.5 rounded-lg text-[11px] font-bold border border-amber-500/40 text-amber-300 flex items-center gap-1 shrink-0"
+          title="Restaurar posição automática de todos os rótulos arrastados"
+        >
+          <RefreshCw className="w-3 h-3" />
+          Resetar Rótulos
+        </button>
+      )}
+
+      <button
+        type="button"
+        onClick={actions.openQuantitativeModal}
+        className="px-2 py-1.5 rounded-lg text-[11px] font-bold border border-cyan-500/40 text-cyan-300 flex items-center gap-1 shrink-0"
+        title="Abrir Resumo Quantitativo Completo do Serviço (Postes, Vãos Aéreos/Subterrâneos, IP)"
+      >
+        <ClipboardList className="w-3.5 h-3.5" />
+        Quantitativo
+      </button>
+
+      <button
+        type="button"
+        onClick={actions.toggleBlocksDrawer}
+        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border flex items-center gap-1 shrink-0 ${
+          blocksDrawerOpen || tool === 'PLACE_BLOCK'
+            ? 'bg-amber-500 text-slate-950 border-amber-400'
+            : 'border-amber-500/40 text-amber-300'
+        }`}
+        title="Abrir biblioteca interativa de Blocos Técnicos CEMIG"
+      >
+        <PackagePlus className="w-3.5 h-3.5" />
+        <span>Blocos CEMIG ({cemigBlocksCount})</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={actions.autoConnectSequence}
+        className="px-2.5 py-1.5 rounded-lg text-xs font-bold border border-sky-500/40 text-sky-400 flex items-center gap-1 shrink-0"
+      >
+        <Sparkles className="w-3.5 h-3.5" />
+        Auto-Ligar Rede
+      </button>
+
+      {spansCount >= 2 && (
+        <button
+          type="button"
+          onClick={actions.applyLengthOnlyOnEqualSpans}
+          className="px-2.5 py-1.5 rounded-lg text-xs font-bold border border-emerald-500/40 text-emerald-300 flex items-center gap-1 shrink-0"
+          title="Oculta textos repetidos de cabo em vãos consecutivos idênticos (ex.: 30m, 25m)"
+        >
+          <Ruler className="w-3.5 h-3.5" />
+          <span className="hidden lg:inline">Aplicar &quot;Somente Metragem&quot; nos Vãos Iguais</span>
+          <span className="lg:hidden">Vãos: Só Metragem</span>
+        </button>
+      )}
+
+      {hasQuickVoiceCapture && (
+        <button
+          type="button"
+          onClick={actions.quickVoiceCapture}
+          className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-purple-600/20 border border-purple-500/50 text-purple-300 flex items-center gap-1"
+          title="Captura Rápida por Voz (Poste / Vão / Cerca)"
+        >
+          <Mic className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Voz</span>
+        </button>
+      )}
+
+      {hasOpenClearance && (
+        <button
+          type="button"
+          onClick={actions.openClearance}
+          className="px-2.5 py-1.5 rounded-lg text-xs font-bold border border-orange-500/40 text-orange-400 flex items-center gap-1"
+          title="Abrir Levantamento de Afastamento Predial (CEMIG Situações 01-10)"
+        >
+          <Building2 className="w-3.5 h-3.5" />
+          Afastamento
+        </button>
+      )}
+    </div>
+
+    {/* Zoom & Snapshot */}
+    <div className="flex items-center gap-1.5 shrink-0">
+      <button
+        type="button"
+        onClick={actions.zoomOut}
+        className="p-1.5 rounded-lg border border-slate-700"
+        title="Diminuir zoom (até 20%)"
+      >
+        <ZoomOut className="w-3.5 h-3.5" />
+      </button>
+      <span className="text-[11px] font-mono w-10 text-center">
+        {Math.round(zoom * 100)}%
+      </span>
+      <button
+        type="button"
+        onClick={actions.zoomIn}
+        className="p-1.5 rounded-lg border border-slate-700"
+        title="Aumentar zoom (Overzoom até 1500%)"
+      >
+        <ZoomIn className="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={actions.resetViewportFit}
+        className="p-1.5 rounded-lg border border-slate-700"
+        title="Ajustar enquadramento"
+      >
+        <Maximize2 className="w-3.5 h-3.5" />
+      </button>
+
+      {/* Controle Manual de Tamanho dos Blocos de Informação / Etiquetas (70% a 200%) */}
+      <div
+        className="flex items-center gap-0.5 border-l border-slate-700 pl-1.5"
+        title="Tamanho dos blocos de informação e etiquetas (70% a 200%)"
+      >
+        <button
+          type="button"
+          onClick={() => actions.applyLabelScale(labelScale - 0.15)}
+          disabled={labelScale <= 0.7}
+          className="px-1.5 py-1 rounded-lg border border-slate-700 text-[11px] font-black disabled:opacity-40 hover:border-amber-400"
+          title="Diminuir blocos de informação (mín. 70%)"
+        >
+          A-
+        </button>
+        <button
+          type="button"
+          onClick={() => actions.applyLabelScale(1)}
+          className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold ${
+            labelScale === 1
+              ? 'border-amber-500/60 text-amber-300 bg-amber-500/10'
+              : 'border-slate-700 hover:border-amber-400'
+          }`}
+          title="Restaurar tamanho padrão 1:1 (100%) das etiquetas"
+        >
+          {labelScale === 1 ? '1:1' : `${Math.round(labelScale * 100)}%`}
+        </button>
+        <button
+          type="button"
+          onClick={() => actions.applyLabelScale(labelScale + 0.15)}
+          disabled={labelScale >= 2.0}
+          className="px-1.5 py-1 rounded-lg border border-slate-700 text-[11px] font-black disabled:opacity-40 hover:border-amber-400"
+          title="Aumentar blocos de informação (máx. 200%)"
+        >
+          A+
+        </button>
+      </div>
+
+      {/* Escala Global dos Símbolos de Postes e Acessórios (0.5x a 2.5x) */}
+      <div
+        className="flex items-center gap-1 border-l border-slate-700 pl-1.5"
+        title="Escala manual dos símbolos de postes e acessórios (0.5x a 2.5x)"
+      >
+        <span className="hidden lg:inline text-[10px] font-bold opacity-70">Símbolos:</span>
+        <button
+          type="button"
+          onClick={() => actions.applySymbolScale(symbolScale - 0.15)}
+          disabled={symbolScale <= 0.5}
+          className="px-1.5 py-1 rounded-lg border border-slate-700 text-[11px] font-black disabled:opacity-40 hover:border-amber-400"
+          title="Reduzir símbolos (mín. 0.5x)"
+        >
+          -
+        </button>
+        <input
+          type="range"
+          min={0.5}
+          max={2.5}
+          step={0.1}
+          value={symbolScale}
+          onChange={(e) => actions.applySymbolScale(Number(e.target.value))}
+          className="w-16 accent-amber-500 hidden sm:inline"
+          title={`Escala de símbolos: ${symbolScale.toFixed(1)}x`}
+        />
+        <button
+          type="button"
+          onClick={() => actions.applySymbolScale(1)}
+          className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold ${
+            symbolScale === 1
+              ? 'border-amber-500/60 text-amber-300 bg-amber-500/10'
+              : 'border-slate-700 hover:border-amber-400'
+          }`}
+          title="Restaurar escala padrão 1.0x dos símbolos"
+        >
+          {symbolScale.toFixed(1)}x
+        </button>
+        <button
+          type="button"
+          onClick={() => actions.applySymbolScale(symbolScale + 0.15)}
+          disabled={symbolScale >= 2.5}
+          className="px-1.5 py-1 rounded-lg border border-slate-700 text-[11px] font-black disabled:opacity-40 hover:border-amber-400"
+          title="Ampliar símbolos (máx. 2.5x)"
+        >
+          +
+        </button>
+      </div>
+
+      <button
+        type="button"
+        onClick={actions.openSketchModal}
+        className="px-2.5 py-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-300 text-xs font-bold flex items-center gap-1"
+        title="Importar, vincular e sobrepor esboço/croqui feito à mão"
+      >
+        <FileImage className="w-3.5 h-3.5" />
+        <span className="hidden sm:inline">
+          Croqui Manual ({manualSketchesCount})
+        </span>
+      </button>
+
+      {/* Seletor de Folhas Articuladas (< Folha 01/04 >) quando a rede é extensa (>250m ou >10 postes) */}
+      {sheetsCount > 1 && (
+        <div
+          className="flex items-center gap-0.5 border-l border-slate-700 pl-1.5 flex-shrink-0"
+          title="Navegar entre as folhas articuladas (1:1.000 — 230m × 140m com 25m de sobreposição)"
+        >
+          <button
+            type="button"
+            onClick={() => actions.focusSheetFrame(safeSheetIdx - 1)}
+            disabled={sheetViewEnabled && safeSheetIdx <= 0}
+            className="px-1.5 py-1 rounded-lg border border-amber-500/50 bg-amber-500/10 text-amber-300 text-[11px] font-black disabled:opacity-35 hover:bg-amber-500/20"
+            title="Folha anterior"
+          >
+            &lt;
+          </button>
+          <button
+            type="button"
+            onClick={actions.toggleSheetView}
+            className={`px-2 py-1 rounded-lg border text-[11px] font-black whitespace-nowrap ${
+              sheetViewEnabled
+                ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                : 'border-slate-700 text-slate-300'
+            }`}
+            title={
+              sheetViewEnabled
+                ? 'Clique para ver a obra inteira (Vista Geral)'
+                : 'Clique para enquadrar na Folha Articulada 1:1.000'
+            }
+          >
+            {sheetViewEnabled
+              ? `Folha ${activeSheetCode}`
+              : `Geral (${sheetsCount} Fls)`}
+          </button>
+          <button
+            type="button"
+            onClick={() => actions.focusSheetFrame(safeSheetIdx + 1)}
+            disabled={sheetViewEnabled && safeSheetIdx >= sheetsCount - 1}
+            className="px-1.5 py-1 rounded-lg border border-amber-500/50 bg-amber-500/10 text-amber-300 text-[11px] font-black disabled:opacity-35 hover:bg-amber-500/20"
+            title="Próxima folha"
+          >
+            &gt;
+          </button>
+        </div>
+      )}
+
+      <button
+        type="button"
+        onClick={actions.cycleGridStyle}
+        className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap flex-shrink-0 ${
+          gridStyle === 'OFF'
+            ? 'border-slate-700 text-slate-400'
+            : gridStyle === 'CROSSES'
+              ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+              : 'border-amber-500/50 bg-amber-500/10 text-amber-200'
+        }`}
+        title="Alternar estilo da grade UTM (Sutil / Cruzetas / Off) — aplicado na tela e no PDF"
+      >
+        <Grid className="w-3.5 h-3.5" />
+        <span>
+          Grade: {gridStyle === 'SUBTLE' ? 'Sutil' : gridStyle === 'CROSSES' ? 'Cruzetas' : 'Off'}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={actions.openA4Modal}
+        className="px-2.5 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-black flex items-center gap-1 shadow whitespace-nowrap flex-shrink-0"
+        title="Exportar Prancha A4–A0 Multipágina em 300 DPI com Carimbo CEMIG"
+      >
+        <Printer className="w-3.5 h-3.5" />
+        <span>
+          {sheetsCount > 1
+            ? `Prancha ${paginationFormat} (${sheetsCount} Fls)`
+            : `Prancha ${paginationFormat}`}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={actions.exportDxf}
+        className="px-2.5 py-1.5 rounded-lg bg-sky-500 text-slate-950 text-xs font-black flex items-center gap-1 shadow"
+        title="Exportar arquivo CAD .DXF (AutoCAD / Civil 3D)"
+      >
+        <span>Exportar .DXF</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={actions.captureSnapshot}
+        className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 text-xs font-bold flex items-center gap-1"
+      >
+        <Camera className="w-3.5 h-3.5" />
+        <span className="hidden md:inline">Capturar p/ Relatório</span>
+      </button>
+    </div>
+  </div>
+));
+
+interface CroquiBasemapBarProps {
+  sunlightMode: boolean;
+  basemapMode: CroquiBasemapMode;
+  isSatView: boolean;
+  hasUpdateSatelliteProvider: boolean;
+  satelliteProvider: SatelliteProvider;
+  satOpacity: number;
+  satLoading: boolean;
+  cadLoading: boolean;
+  cadData: CadBasemapData | null;
+  showPrunings: boolean;
+  pruningsCount: number;
+  showClearances: boolean;
+  clearancesCount: number;
+  gridStyle: CroquiGridStyle;
+  showDetail1200: boolean;
+  layersMenuOpen: boolean;
+  layerVisibility: CroquiLayerVisibility;
+  manualSketchesCount: number;
+  showManualSketches: boolean;
+  actions: CroquiToolbarActions;
+}
+
+const CroquiBasemapBar = memo<CroquiBasemapBarProps>(({
+  sunlightMode,
+  basemapMode,
+  isSatView,
+  hasUpdateSatelliteProvider,
+  satelliteProvider,
+  satOpacity,
+  satLoading,
+  cadLoading,
+  cadData,
+  showPrunings,
+  pruningsCount,
+  showClearances,
+  clearancesCount,
+  gridStyle,
+  showDetail1200,
+  layersMenuOpen,
+  layerVisibility,
+  manualSketchesCount,
+  showManualSketches,
+  actions,
+}) => (
+  <div
+    className={`shrink-0 border-b px-2 sm:px-3 py-1 flex flex-nowrap sm:flex-wrap items-center justify-between gap-2 text-xs overflow-x-auto whitespace-nowrap ${
+      sunlightMode
+        ? 'bg-slate-100 border-slate-300 text-slate-900'
+        : 'bg-slate-950/90 border-slate-800 text-slate-200'
+    }`}
+  >
+    <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 shrink-0">
+      <span className="text-[10px] font-black uppercase tracking-wider opacity-65 mr-1">
+        Fundo Georreferenciado:
+      </span>
+      {(
+        [
+          ['SATELLITE', Satellite, 'Satélite Decalque'],
+          ['DUAL_SPLIT', Columns, 'Prancha Dupla (Sat + CAD)'],
+          ['CAD_CLEAN', FileImage, 'CAD Branco Limpo'],
+          ['STREETS_CAD', MapIcon, 'Ruas e Quadras (OSM)'],
+          ['PURE_GRID', Grid, 'Grade Técnica Pura'],
+        ] as const
+      ).map(([id, Icon, label]) => (
+        <button
+          key={id}
+          type="button"
+          onClick={() => actions.selectBasemapMode(id)}
+          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 border transition ${
+            basemapMode === id
+              ? 'bg-sky-500 text-slate-950 border-sky-400'
+              : 'border-slate-700 opacity-75 hover:opacity-100'
+          }`}
+        >
+          <Icon className="w-3.5 h-3.5" />
+          {label}
+        </button>
+      ))}
+    </div>
+
+    <div className="flex flex-nowrap sm:flex-wrap items-center gap-3 shrink-0">
+      {isSatView && (
+        <div className="flex items-center gap-2 text-[11px]">
+          {hasUpdateSatelliteProvider && (
+            <div className="flex items-center gap-1">
+              {(Object.keys(SATELLITE_PROVIDERS) as SatelliteProvider[]).map(
+                (provId) => (
+                  <button
+                    key={provId}
+                    type="button"
+                    onClick={() => actions.updateSatelliteProvider(provId)}
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${
+                      satelliteProvider === provId
+                        ? 'bg-amber-500 text-slate-950 border-amber-400'
+                        : 'border-slate-700 opacity-75 hover:opacity-100'
+                    }`}
+                    title={SATELLITE_PROVIDERS[provId].label}
+                  >
+                    {SATELLITE_PROVIDERS[provId].shortLabel}
+                  </button>
+                ),
+              )}
+            </div>
+          )}
+          <label className="flex items-center gap-1.5">
+            <span className="opacity-75">
+              Opac: <b>{Math.round(satOpacity * 100)}%</b>
+            </span>
+            <input
+              type="range"
+              min={30}
+              max={100}
+              value={Math.round(satOpacity * 100)}
+              onChange={(e) => actions.updateSatOpacity(Number(e.target.value) / 100)}
+              className="w-20 accent-amber-500"
+            />
+            {satLoading && (
+              <span className="text-amber-400 animate-pulse">Tiles...</span>
+            )}
+          </label>
+        </div>
+      )}
+
+      {basemapMode === 'STREETS_CAD' && (
+        <div className="flex items-center gap-2 text-[11px]">
+          <span className="opacity-75">
+            {cadLoading
+              ? 'Consultando OSM Overpass...'
+              : cadData
+                ? `${cadData.roads.length} vias • ${cadData.buildings.length} quadras (${cadData.source === 'OVERPASS' ? 'OSM Real' : 'Base Offline'})`
+                : 'Aguardando vias'}
+          </span>
+          <button
+            type="button"
+            onClick={actions.loadCadBasemap}
+            disabled={cadLoading}
+            className="p-1 rounded border border-slate-700 hover:border-sky-400"
+            title="Recarregar vias da área"
+          >
+            <RefreshCw
+              className={`w-3 h-3 ${cadLoading ? 'animate-spin' : ''}`}
+            />
+          </button>
+        </div>
+      )}
+
+      <label className="text-[11px] flex items-center gap-1 cursor-pointer">
+        <input
+          type="checkbox"
+          checked={showPrunings}
+          onChange={(e) => actions.toggleShowPrunings(e.target.checked)}
+          className="accent-emerald-500"
+        />
+        Exibir Podas ({pruningsCount})
+      </label>
+
+      <label className="text-[11px] flex items-center gap-1 cursor-pointer">
+        <input
+          type="checkbox"
+          checked={showClearances}
+          onChange={(e) => actions.toggleShowClearances(e.target.checked)}
+          className="accent-orange-500"
+        />
+        Exibir Afastamentos ({clearancesCount})
+      </label>
+
+      <label className="text-[11px] flex items-center gap-1 cursor-pointer">
+        <input
+          type="checkbox"
+          checked={gridStyle !== 'OFF'}
+          onChange={(e) => actions.toggleShowGrid(e.target.checked)}
+          className="accent-amber-500"
+        />
+        Malha UTM
+      </label>
+
+      <label
+        className="text-[11px] flex items-center gap-1 cursor-pointer"
+        title="Exibe quadro ampliado Escala 1:200 (Muro, Calçada, Meio-Fio e Afastamentos)"
+      >
+        <input
+          type="checkbox"
+          checked={showDetail1200}
+          onChange={(e) => actions.toggleShowDetail1200(e.target.checked)}
+          className="accent-red-500"
+        />
+        Detalhe 1/200
+      </label>
+
+      {/* Menu Rápido de Camadas CAD */}
+      <div className="relative">
+        <button
+          type="button"
+          onClick={actions.toggleLayersMenu}
+          className={`px-2 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 ${
+            layersMenuOpen
+              ? 'bg-sky-500 text-slate-950 border-sky-400'
+              : 'border-slate-700 hover:border-sky-400'
+          }`}
+          title="Controlar visibilidade das camadas do Croqui"
+        >
+          <Layers className="w-3.5 h-3.5" />
+          Camadas
+        </button>
+        {layersMenuOpen && (
+          <div className="absolute right-0 mt-1 z-40 w-56 rounded-xl border border-slate-700 bg-slate-900 text-slate-100 shadow-2xl p-2.5 space-y-1.5 text-[11px]">
+            <div className="font-black text-sky-400 uppercase text-[10px] pb-1 border-b border-slate-700/70 flex items-center justify-between">
+              <span>Camadas Visíveis</span>
+              <button
+                type="button"
+                onClick={actions.closeLayersMenu}
+                className="opacity-70 hover:opacity-100"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            {(
+              [
+                ['satellite', 'Imagem Satélite'],
+                ['curbs', 'Meio-Fio / Vias'],
+                ['network', 'Rede e Vãos'],
+                ['dimensions', 'Cotas e Afastamentos'],
+                ['buildingsAndFences', 'Edificações / Cercas'],
+              ] as const
+            ).map(([k, lbl]) => (
+              <label
+                key={k}
+                className="flex items-center gap-2 cursor-pointer py-0.5"
+              >
+                <input
+                  type="checkbox"
+                  checked={layerVisibility[k]}
+                  onChange={() => actions.toggleLayerVisibility(k)}
+                  className="accent-sky-400"
+                />
+                <span>{lbl}</span>
+              </label>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {manualSketchesCount > 0 && (
+        <label className="text-[11px] flex items-center gap-1 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={showManualSketches}
+            onChange={(e) => actions.toggleShowManualSketches(e.target.checked)}
+            className="accent-sky-400"
+          />
+          Croqui Manual ({manualSketchesCount})
+        </label>
+      )}
+    </div>
+  </div>
+));
+
 interface CroquiTitleblockPanelProps {
   drawW: number;
   legendW: number;
@@ -776,6 +1603,50 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     if (active) beginAppInteraction();
     else endAppInteraction();
   }, []);
+  const toolbarActionsRef = useRef<CroquiToolbarActions | null>(null);
+  const toolbarActions = useMemo<CroquiToolbarActions>(
+    () => ({
+      selectTool: (id) => toolbarActionsRef.current?.selectTool(id),
+      selectFenceWallShortcut: () => toolbarActionsRef.current?.selectFenceWallShortcut(),
+      selectTreePruningShortcut: () => toolbarActionsRef.current?.selectTreePruningShortcut(),
+      toggleSnap: () => toolbarActionsRef.current?.toggleSnap(),
+      undo: () => toolbarActionsRef.current?.undo(),
+      redo: () => toolbarActionsRef.current?.redo(),
+      autoOrganizeLabels: () => toolbarActionsRef.current?.autoOrganizeLabels(),
+      resetAllLabelOffsets: () => toolbarActionsRef.current?.resetAllLabelOffsets(),
+      openQuantitativeModal: () => toolbarActionsRef.current?.openQuantitativeModal(),
+      toggleBlocksDrawer: () => toolbarActionsRef.current?.toggleBlocksDrawer(),
+      autoConnectSequence: () => toolbarActionsRef.current?.autoConnectSequence(),
+      applyLengthOnlyOnEqualSpans: () => toolbarActionsRef.current?.applyLengthOnlyOnEqualSpans(),
+      quickVoiceCapture: () => toolbarActionsRef.current?.quickVoiceCapture(),
+      openClearance: () => toolbarActionsRef.current?.openClearance(),
+      zoomOut: () => toolbarActionsRef.current?.zoomOut(),
+      zoomIn: () => toolbarActionsRef.current?.zoomIn(),
+      resetViewportFit: () => toolbarActionsRef.current?.resetViewportFit(),
+      applyLabelScale: (scale) => toolbarActionsRef.current?.applyLabelScale(scale),
+      applySymbolScale: (scale) => toolbarActionsRef.current?.applySymbolScale(scale),
+      openSketchModal: () => toolbarActionsRef.current?.openSketchModal(),
+      focusSheetFrame: (idx) => toolbarActionsRef.current?.focusSheetFrame(idx),
+      toggleSheetView: () => toolbarActionsRef.current?.toggleSheetView(),
+      cycleGridStyle: () => toolbarActionsRef.current?.cycleGridStyle(),
+      openA4Modal: () => toolbarActionsRef.current?.openA4Modal(),
+      exportDxf: () => toolbarActionsRef.current?.exportDxf(),
+      captureSnapshot: () => toolbarActionsRef.current?.captureSnapshot(),
+      selectBasemapMode: (mode) => toolbarActionsRef.current?.selectBasemapMode(mode),
+      updateSatelliteProvider: (provider) => toolbarActionsRef.current?.updateSatelliteProvider(provider),
+      updateSatOpacity: (opacity) => toolbarActionsRef.current?.updateSatOpacity(opacity),
+      loadCadBasemap: () => toolbarActionsRef.current?.loadCadBasemap(),
+      toggleShowPrunings: (checked) => toolbarActionsRef.current?.toggleShowPrunings(checked),
+      toggleShowClearances: (checked) => toolbarActionsRef.current?.toggleShowClearances(checked),
+      toggleShowGrid: (checked) => toolbarActionsRef.current?.toggleShowGrid(checked),
+      toggleShowDetail1200: (checked) => toolbarActionsRef.current?.toggleShowDetail1200(checked),
+      toggleLayersMenu: () => toolbarActionsRef.current?.toggleLayersMenu(),
+      closeLayersMenu: () => toolbarActionsRef.current?.closeLayersMenu(),
+      toggleLayerVisibility: (key) => toolbarActionsRef.current?.toggleLayerVisibility(key),
+      toggleShowManualSketches: (checked) => toolbarActionsRef.current?.toggleShowManualSketches(checked),
+    }),
+    [],
+  );
   const cameraRef = useRef<{ zoom: number; panDE: number; panDN: number }>({
     zoom: project.croquiSettings?.zoom ?? 1,
     panDE: project.croquiSettings?.panDE ?? 0,
@@ -1448,8 +2319,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
 
   // Fetch & cache Satellite tiles (Google Hybrid/Sat or Esri) aligned to visible Mercator/UTM bounds
   useEffect(() => {
+    const needsSatelliteTiles =
+      (basemapMode === 'SATELLITE' || basemapMode === 'DUAL_SPLIT') &&
+      layerVisibility.satellite;
+    if (!needsSatelliteTiles) {
+      setSatTiles((prev) => (prev.length > 0 ? [] : prev));
+      setSatLoading(false);
+      return;
+    }
     if (isInteracting) return;
-    if (basemapMode !== 'SATELLITE' && basemapMode !== 'DUAL_SPLIT') return;
     let cancelled = false;
 
     const timer = setTimeout(async () => {
@@ -1485,6 +2363,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     };
   }, [
     basemapMode,
+    layerVisibility.satellite,
+    isInteracting,
     satelliteProvider,
     points.length,
     project.utmZone,
@@ -3828,755 +4708,221 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     gridNorthings.push(n);
   }
 
+  toolbarActionsRef.current = {
+    selectTool: (id) => {
+      setTool(id);
+      setFirstPoint(null);
+      setDimensionStartPt(null);
+      setActiveDrawPoints([]);
+      setSectionVertices([]);
+      if (id === 'DRAW_POLYLINE') {
+        setDrawLayer('MEIO_FIO_RUA');
+      }
+      if (id === 'DRAW_POLYGON') {
+        setDrawLayer('EDIFICACAO_LOTE');
+      }
+      if (id === 'MANUAL_CROSSHAIR') {
+        if (basemapMode === 'PURE_GRID' || basemapMode === 'CAD_CLEAN') {
+          setBasemapMode('SATELLITE');
+        }
+        setZoom((z) => Math.max(z, 2.5));
+      }
+    },
+    selectFenceWallShortcut: () => {
+      setDrawLayer('CERCA_DIVISA');
+      setDrawDashStyle('DASHED');
+      setTool('DRAW_POLYLINE');
+      setActiveDrawPoints([]);
+    },
+    selectTreePruningShortcut: () => {
+      setManualTarget('PRUNING');
+      setTool('MANUAL_CROSSHAIR');
+      if (basemapMode === 'PURE_GRID' || basemapMode === 'CAD_CLEAN') {
+        setBasemapMode('SATELLITE');
+      }
+      setZoom((z) => Math.max(z, 2.5));
+    },
+    toggleSnap: () => setSnapEnabled((s) => !s),
+    undo: () => {
+      void handleUndoCroqui();
+    },
+    redo: () => {
+      void handleRedoCroqui();
+    },
+    autoOrganizeLabels: handleAutoOrganizeLabels,
+    resetAllLabelOffsets,
+    openQuantitativeModal: () => setShowQuantitativeModal(true),
+    toggleBlocksDrawer: () => setBlocksDrawerOpen((v) => !v),
+    autoConnectSequence: () => {
+      void handleAutoConnectSequence();
+    },
+    applyLengthOnlyOnEqualSpans: () => {
+      void handleApplyLengthOnlyOnEqualSpans();
+    },
+    quickVoiceCapture: () => {
+      onQuickVoiceCapture?.();
+    },
+    openClearance: () => {
+      onOpenClearance?.();
+    },
+    zoomOut: () => setZoom((z) => Math.max(0.2, Number((z * 0.82).toFixed(2)))),
+    zoomIn: () => setZoom((z) => Math.min(15, Number((z * 1.22).toFixed(2)))),
+    resetViewportFit: () => {
+      setZoom(1);
+      setPanUtm({ dE: 0, dN: 0 });
+    },
+    applyLabelScale,
+    applySymbolScale,
+    openSketchModal: () => setSketchModalOpen(true),
+    focusSheetFrame,
+    toggleSheetView: () => {
+      setSheetViewEnabled((prev) => !prev);
+      setZoom(1);
+      setPanUtm({ dE: 0, dN: 0 });
+    },
+    cycleGridStyle,
+    openA4Modal: () => setA4ModalOpen(true),
+    exportDxf: async () => {
+      try {
+        const dxfText = generateDxfString({
+          project,
+          points,
+          spans,
+          fences,
+          annotations,
+          prunings,
+          clearances,
+          vectorDrawings,
+          technicalSections,
+          cemigBlocks,
+          photos: [],
+          serviceDrops: [],
+          articulationSheets: paginationPlan.sheets,
+        });
+        const filename = buildServiceExportFilename(
+          project.name,
+          'CROQUI_CEMIG',
+          'dxf',
+        );
+        const res = await exportTextFileNativeOrWeb(
+          dxfText,
+          filename,
+          'application/dxf;charset=utf-8',
+          `Exportar CAD AutoCAD (${filename})`,
+        );
+        setSnapshotStatus(
+          res.savedPath
+            ? `DXF salvo em ${res.savedPath}`
+            : `DXF ${filename} exportado!`,
+        );
+        setTimeout(() => setSnapshotStatus(''), 5000);
+      } catch (err) {
+        setSnapshotStatus(
+          `Erro DXF: ${err instanceof Error ? err.message : 'desconhecido'}`,
+        );
+      }
+    },
+    captureSnapshot: () => renderCroquiToPng(true),
+    selectBasemapMode: (id) => {
+      setBasemapMode(id);
+      onUpdateProjectCroquiSettings?.({ basemapMode: id });
+    },
+    updateSatelliteProvider: (provId) => {
+      onUpdateSatelliteProvider?.(provId);
+    },
+    updateSatOpacity: (nextOp) => {
+      setSatOpacity(nextOp);
+      onUpdateProjectCroquiSettings?.({ satOpacity: nextOp });
+    },
+    loadCadBasemap: () => {
+      void loadCadBasemap();
+    },
+    toggleShowPrunings: (checked) => {
+      setShowPrunings(checked);
+      onUpdateProjectCroquiSettings?.({ showPrunings: checked });
+    },
+    toggleShowClearances: (checked) => {
+      setShowClearances(checked);
+      onUpdateProjectCroquiSettings?.({
+        showClearances: checked,
+      });
+    },
+    toggleShowGrid: (checked) => {
+      const nextStyle: CroquiGridStyle = checked ? 'SUBTLE' : 'OFF';
+      setShowGrid(checked);
+      setGridStyle(nextStyle);
+      onUpdateProjectCroquiSettings?.({
+        showGrid: checked,
+        gridStyle: nextStyle,
+      });
+    },
+    toggleShowDetail1200: (checked) => {
+      setShowDetail1200(checked);
+      onUpdateProjectCroquiSettings?.({
+        showDetail1200: checked,
+      });
+    },
+    toggleLayersMenu: () => setLayersMenuOpen((v) => !v),
+    closeLayersMenu: () => setLayersMenuOpen(false),
+    toggleLayerVisibility,
+    toggleShowManualSketches: (checked) => setShowManualSketches(checked),
+  };
+
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      {/* Main Toolbar — 100% responsivo com rolagem horizontal suave em celulares < 480px */}
-      <div
-        className={`shrink-0 border-b px-2 sm:px-3 py-1.5 flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar flex-nowrap ${
-          sunlightMode
-            ? 'bg-white border-slate-300 text-slate-900'
-            : 'bg-slate-900 border-slate-800 text-slate-100'
-        }`}
-      >
-        <div className="flex items-center gap-1.5 flex-nowrap flex-shrink-0">
-          {(
-            [
-              ['SELECT', MousePointer, 'Mover / Selecionar'],
-              ['MANUAL_CROSSHAIR', Crosshair, 'Mira Satélite'],
-              ['ADD_SPAN', Link2, 'Ligar Vão / Rede'],
-              ['PULL_NETWORK', Repeat, 'Puxar Rede'],
-              ['FREE_TRACE', GitBranch, 'Traçado Livre'],
-              ['ADD_FENCE', Minus, 'Cerca FAF/FAL'],
-              ['DRAW_POLYLINE', PenTool, 'Meio-Fio / Rua'],
-              ['DRAW_FREEHAND', Sparkles, 'Caneta Livre'],
-              ['DRAW_LINE', Minus, 'Linha'],
-              ['DRAW_POLYGON', Layers, 'Edificação'],
-              ['ERASE_DRAWING', Eraser, 'Borracha'],
-              ['ADD_SECTION', Scissors, 'Corte Técnico'],
-              ['ADD_DIMENSION', Ruler, 'Cota Linear'],
-              ['ADD_TEXT', Type, 'Texto Livre'],
-            ] as const
-          ).map(([id, Icon, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                setTool(id);
-                setFirstPoint(null);
-                setDimensionStartPt(null);
-                setActiveDrawPoints([]);
-                setSectionVertices([]);
-                if (id === 'DRAW_POLYLINE') {
-                  setDrawLayer('MEIO_FIO_RUA');
-                }
-                if (id === 'DRAW_POLYGON') {
-                  setDrawLayer('EDIFICACAO_LOTE');
-                }
-                if (id === 'MANUAL_CROSSHAIR') {
-                  if (basemapMode === 'PURE_GRID' || basemapMode === 'CAD_CLEAN') {
-                    setBasemapMode('SATELLITE');
-                  }
-                  setZoom((z) => Math.max(z, 2.5));
-                }
-              }}
-              className={`px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 border shrink-0 ${
-                tool === id
-                  ? 'bg-amber-500 text-slate-950 border-amber-400'
-                  : 'border-slate-700 opacity-80'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{label}</span>
-            </button>
-          ))}
+      <style>{CROQUI_INTERACTION_PERF_CSS}</style>
+      {/* Main Toolbar — 100% responsivo com rolagem horizontal suave em celulares < 480px (Memoized) */}
+      <CroquiMainToolbar
+        sunlightMode={sunlightMode}
+        tool={tool}
+        drawLayer={drawLayer}
+        manualTarget={manualTarget}
+        snapEnabled={snapEnabled}
+        canUndo={historyRef.current.canUndo}
+        canRedo={historyRef.current.canRedo}
+        pointsCount={points.length}
+        hasLabelOffsets={Object.keys(labelOffsets).length > 0}
+        blocksDrawerOpen={blocksDrawerOpen}
+        cemigBlocksCount={cemigBlocks.length}
+        spansCount={spans.length}
+        hasQuickVoiceCapture={Boolean(onQuickVoiceCapture)}
+        hasOpenClearance={Boolean(onOpenClearance)}
+        zoom={zoom}
+        labelScale={labelScale}
+        symbolScale={symbolScale}
+        manualSketchesCount={manualSketches.length}
+        sheetsCount={paginationPlan.sheets.length}
+        sheetViewEnabled={sheetViewEnabled}
+        safeSheetIdx={safeSheetIdx}
+        activeSheetCode={paginationPlan.sheets[safeSheetIdx]?.sheetCode ?? '01/01'}
+        paginationFormat={paginationPlan.format}
+        gridStyle={gridStyle}
+        actions={toolbarActions}
+      />
 
-          {/* Quick Surroundings Shortcuts: Muro/Divisa & Árvore/Poda */}
-          <button
-            type="button"
-            onClick={() => {
-              setDrawLayer('CERCA_DIVISA');
-              setDrawDashStyle('DASHED');
-              setTool('DRAW_POLYLINE');
-              setActiveDrawPoints([]);
-            }}
-            className={`px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 border shrink-0 ${
-              tool === 'DRAW_POLYLINE' && drawLayer === 'CERCA_DIVISA'
-                ? 'bg-amber-500 text-slate-950 border-amber-400'
-                : 'border-slate-700 opacity-80'
-            }`}
-            title="Desenhar Muro / Divisa de Lote (camada DIVISAS_LOTES)"
-          >
-            <Minus className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Muro/Divisa</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setManualTarget('PRUNING');
-              setTool('MANUAL_CROSSHAIR');
-              if (basemapMode === 'PURE_GRID' || basemapMode === 'CAD_CLEAN') {
-                setBasemapMode('SATELLITE');
-              }
-              setZoom((z) => Math.max(z, 2.5));
-            }}
-            className={`px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 border shrink-0 ${
-              tool === 'MANUAL_CROSSHAIR' && manualTarget === 'PRUNING'
-                ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                : 'border-emerald-500/40 text-emerald-300'
-            }`}
-            title="Inserir Árvore / Poda no Croqui"
-          >
-            <Trees className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Árvore/Poda</span>
-          </button>
-
-          {/* Snap Magnético (Ímã ON/OFF) */}
-          <button
-            type="button"
-            onClick={() => setSnapEnabled((s) => !s)}
-            className={`px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 border shrink-0 ${
-              snapEnabled
-                ? 'bg-cyan-500/20 border-cyan-400 text-cyan-300'
-                : 'border-slate-700 opacity-60'
-            }`}
-            title="Ímã CAD (Snapping em postes, vértices e interseções)"
-          >
-            <Magnet className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Ímã {snapEnabled ? 'ON' : 'OFF'}</span>
-          </button>
-
-          {/* Undo / Redo (Ctrl+Z / Ctrl+Y) */}
-          <button
-            type="button"
-            disabled={!historyRef.current.canUndo}
-            onClick={() => void handleUndoCroqui()}
-            className="px-2 py-1.5 rounded-lg text-[11px] font-bold border border-slate-700 flex items-center gap-1 shrink-0 disabled:opacity-35"
-            title="Desfazer última ação (Ctrl+Z)"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Desfazer</span>
-          </button>
-          <button
-            type="button"
-            disabled={!historyRef.current.canRedo}
-            onClick={() => void handleRedoCroqui()}
-            className="px-2 py-1.5 rounded-lg text-[11px] font-bold border border-slate-700 flex items-center gap-1 shrink-0 disabled:opacity-35"
-            title="Refazer ação (Ctrl+Y)"
-          >
-            <Redo2 className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Refazer</span>
-          </button>
-
-          {/* Auto-Organizar Rótulos (Anti-encavalamento) */}
-          {points.length > 0 && (
-            <button
-              type="button"
-              onClick={handleAutoOrganizeLabels}
-              className="px-2 py-1.5 rounded-lg text-[11px] font-bold border border-emerald-500/40 text-emerald-300 flex items-center gap-1 shrink-0"
-              title="Distribuir radialmente balões e rótulos sem sobreposição com linhas de chamada"
-            >
-              <Sparkles className="w-3 h-3" />
-              Auto-Organizar Rótulos
-            </button>
-          )}
-
-          {Object.keys(labelOffsets).length > 0 && (
-            <button
-              type="button"
-              onClick={resetAllLabelOffsets}
-              className="px-2 py-1.5 rounded-lg text-[11px] font-bold border border-amber-500/40 text-amber-300 flex items-center gap-1 shrink-0"
-              title="Restaurar posição automática de todos os rótulos arrastados"
-            >
-              <RefreshCw className="w-3 h-3" />
-              Resetar Rótulos
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setShowQuantitativeModal(true)}
-            className="px-2 py-1.5 rounded-lg text-[11px] font-bold border border-cyan-500/40 text-cyan-300 flex items-center gap-1 shrink-0"
-            title="Abrir Resumo Quantitativo Completo do Serviço (Postes, Vãos Aéreos/Subterrâneos, IP)"
-          >
-            <ClipboardList className="w-3.5 h-3.5" />
-            Quantitativo
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setBlocksDrawerOpen((v) => !v)}
-            className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border flex items-center gap-1 shrink-0 ${
-              blocksDrawerOpen || tool === 'PLACE_BLOCK'
-                ? 'bg-amber-500 text-slate-950 border-amber-400'
-                : 'border-amber-500/40 text-amber-300'
-            }`}
-            title="Abrir biblioteca interativa de Blocos Técnicos CEMIG"
-          >
-            <PackagePlus className="w-3.5 h-3.5" />
-            <span>Blocos CEMIG ({cemigBlocks.length})</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleAutoConnectSequence}
-            className="px-2.5 py-1.5 rounded-lg text-xs font-bold border border-sky-500/40 text-sky-400 flex items-center gap-1 shrink-0"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            Auto-Ligar Rede
-          </button>
-
-          {spans.length >= 2 && (
-            <button
-              type="button"
-              onClick={() => void handleApplyLengthOnlyOnEqualSpans()}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-bold border border-emerald-500/40 text-emerald-300 flex items-center gap-1 shrink-0"
-              title="Oculta textos repetidos de cabo em vãos consecutivos idênticos (ex.: 30m, 25m)"
-            >
-              <Ruler className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">Aplicar &quot;Somente Metragem&quot; nos Vãos Iguais</span>
-              <span className="lg:hidden">Vãos: Só Metragem</span>
-            </button>
-          )}
-
-          {onQuickVoiceCapture && (
-            <button
-              type="button"
-              onClick={onQuickVoiceCapture}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-purple-600/20 border border-purple-500/50 text-purple-300 flex items-center gap-1"
-              title="Captura Rápida por Voz (Poste / Vão / Cerca)"
-            >
-              <Mic className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Voz</span>
-            </button>
-          )}
-
-          {onOpenClearance && (
-            <button
-              type="button"
-              onClick={onOpenClearance}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-bold border border-orange-500/40 text-orange-400 flex items-center gap-1"
-              title="Abrir Levantamento de Afastamento Predial (CEMIG Situações 01-10)"
-            >
-              <Building2 className="w-3.5 h-3.5" />
-              Afastamento
-            </button>
-          )}
-        </div>
-
-        {/* Zoom & Snapshot */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Math.max(0.2, Number((z * 0.82).toFixed(2))))}
-            className="p-1.5 rounded-lg border border-slate-700"
-            title="Diminuir zoom (até 20%)"
-          >
-            <ZoomOut className="w-3.5 h-3.5" />
-          </button>
-          <span className="text-[11px] font-mono w-10 text-center">
-            {Math.round(zoom * 100)}%
-          </span>
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Math.min(15, Number((z * 1.22).toFixed(2))))}
-            className="p-1.5 rounded-lg border border-slate-700"
-            title="Aumentar zoom (Overzoom até 1500%)"
-          >
-            <ZoomIn className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setZoom(1);
-              setPanUtm({ dE: 0, dN: 0 });
-            }}
-            className="p-1.5 rounded-lg border border-slate-700"
-            title="Ajustar enquadramento"
-          >
-            <Maximize2 className="w-3.5 h-3.5" />
-          </button>
-
-          {/* Controle Manual de Tamanho dos Blocos de Informação / Etiquetas (70% a 200%) */}
-          <div
-            className="flex items-center gap-0.5 border-l border-slate-700 pl-1.5"
-            title="Tamanho dos blocos de informação e etiquetas (70% a 200%)"
-          >
-            <button
-              type="button"
-              onClick={() => applyLabelScale(labelScale - 0.15)}
-              disabled={labelScale <= 0.7}
-              className="px-1.5 py-1 rounded-lg border border-slate-700 text-[11px] font-black disabled:opacity-40 hover:border-amber-400"
-              title="Diminuir blocos de informação (mín. 70%)"
-            >
-              A-
-            </button>
-            <button
-              type="button"
-              onClick={() => applyLabelScale(1)}
-              className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold ${
-                labelScale === 1
-                  ? 'border-amber-500/60 text-amber-300 bg-amber-500/10'
-                  : 'border-slate-700 hover:border-amber-400'
-              }`}
-              title="Restaurar tamanho padrão 1:1 (100%) das etiquetas"
-            >
-              {labelScale === 1 ? '1:1' : `${Math.round(labelScale * 100)}%`}
-            </button>
-            <button
-              type="button"
-              onClick={() => applyLabelScale(labelScale + 0.15)}
-              disabled={labelScale >= 2.0}
-              className="px-1.5 py-1 rounded-lg border border-slate-700 text-[11px] font-black disabled:opacity-40 hover:border-amber-400"
-              title="Aumentar blocos de informação (máx. 200%)"
-            >
-              A+
-            </button>
-          </div>
-
-          {/* Escala Global dos Símbolos de Postes e Acessórios (0.5x a 2.5x) */}
-          <div
-            className="flex items-center gap-1 border-l border-slate-700 pl-1.5"
-            title="Escala manual dos símbolos de postes e acessórios (0.5x a 2.5x)"
-          >
-            <span className="hidden lg:inline text-[10px] font-bold opacity-70">Símbolos:</span>
-            <button
-              type="button"
-              onClick={() => applySymbolScale(symbolScale - 0.15)}
-              disabled={symbolScale <= 0.5}
-              className="px-1.5 py-1 rounded-lg border border-slate-700 text-[11px] font-black disabled:opacity-40 hover:border-amber-400"
-              title="Reduzir símbolos (mín. 0.5x)"
-            >
-              -
-            </button>
-            <input
-              type="range"
-              min={0.5}
-              max={2.5}
-              step={0.1}
-              value={symbolScale}
-              onChange={(e) => applySymbolScale(Number(e.target.value))}
-              className="w-16 accent-amber-500 hidden sm:inline"
-              title={`Escala de símbolos: ${symbolScale.toFixed(1)}x`}
-            />
-            <button
-              type="button"
-              onClick={() => applySymbolScale(1)}
-              className={`px-1.5 py-1 rounded-lg border text-[10px] font-mono font-bold ${
-                symbolScale === 1
-                  ? 'border-amber-500/60 text-amber-300 bg-amber-500/10'
-                  : 'border-slate-700 hover:border-amber-400'
-              }`}
-              title="Restaurar escala padrão 1.0x dos símbolos"
-            >
-              {symbolScale.toFixed(1)}x
-            </button>
-            <button
-              type="button"
-              onClick={() => applySymbolScale(symbolScale + 0.15)}
-              disabled={symbolScale >= 2.5}
-              className="px-1.5 py-1 rounded-lg border border-slate-700 text-[11px] font-black disabled:opacity-40 hover:border-amber-400"
-              title="Ampliar símbolos (máx. 2.5x)"
-            >
-              +
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setSketchModalOpen(true)}
-            className="px-2.5 py-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-300 text-xs font-bold flex items-center gap-1"
-            title="Importar, vincular e sobrepor esboço/croqui feito à mão"
-          >
-            <FileImage className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">
-              Croqui Manual ({manualSketches.length})
-            </span>
-          </button>
-
-          {/* Seletor de Folhas Articuladas (< Folha 01/04 >) quando a rede é extensa (>250m ou >10 postes) */}
-          {paginationPlan.sheets.length > 1 && (
-            <div
-              className="flex items-center gap-0.5 border-l border-slate-700 pl-1.5 flex-shrink-0"
-              title="Navegar entre as folhas articuladas (1:1.000 — 230m × 140m com 25m de sobreposição)"
-            >
-              <button
-                type="button"
-                onClick={() => focusSheetFrame(safeSheetIdx - 1)}
-                disabled={sheetViewEnabled && safeSheetIdx <= 0}
-                className="px-1.5 py-1 rounded-lg border border-amber-500/50 bg-amber-500/10 text-amber-300 text-[11px] font-black disabled:opacity-35 hover:bg-amber-500/20"
-                title="Folha anterior"
-              >
-                &lt;
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSheetViewEnabled((prev) => !prev);
-                  setZoom(1);
-                  setPanUtm({ dE: 0, dN: 0 });
-                }}
-                className={`px-2 py-1 rounded-lg border text-[11px] font-black whitespace-nowrap ${
-                  sheetViewEnabled
-                    ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                    : 'border-slate-700 text-slate-300'
-                }`}
-                title={
-                  sheetViewEnabled
-                    ? 'Clique para ver a obra inteira (Vista Geral)'
-                    : 'Clique para enquadrar na Folha Articulada 1:1.000'
-                }
-              >
-                {sheetViewEnabled
-                  ? `Folha ${paginationPlan.sheets[safeSheetIdx]?.sheetCode ?? '01/01'}`
-                  : `Geral (${paginationPlan.sheets.length} Fls)`}
-              </button>
-              <button
-                type="button"
-                onClick={() => focusSheetFrame(safeSheetIdx + 1)}
-                disabled={
-                  sheetViewEnabled &&
-                  safeSheetIdx >= paginationPlan.sheets.length - 1
-                }
-                className="px-1.5 py-1 rounded-lg border border-amber-500/50 bg-amber-500/10 text-amber-300 text-[11px] font-black disabled:opacity-35 hover:bg-amber-500/20"
-                title="Próxima folha"
-              >
-                &gt;
-              </button>
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={cycleGridStyle}
-            className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap flex-shrink-0 ${
-              gridStyle === 'OFF'
-                ? 'border-slate-700 text-slate-400'
-                : gridStyle === 'CROSSES'
-                  ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
-                  : 'border-amber-500/50 bg-amber-500/10 text-amber-200'
-            }`}
-            title="Alternar estilo da grade UTM (Sutil / Cruzetas / Off) — aplicado na tela e no PDF"
-          >
-            <Grid className="w-3.5 h-3.5" />
-            <span>
-              Grade: {gridStyle === 'SUBTLE' ? 'Sutil' : gridStyle === 'CROSSES' ? 'Cruzetas' : 'Off'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setA4ModalOpen(true)}
-            className="px-2.5 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-black flex items-center gap-1 shadow whitespace-nowrap flex-shrink-0"
-            title="Exportar Prancha A4–A0 Multipágina em 300 DPI com Carimbo CEMIG"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>
-              {paginationPlan.sheets.length > 1
-                ? `Prancha ${paginationPlan.format} (${paginationPlan.sheets.length} Fls)`
-                : `Prancha ${paginationPlan.format}`}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={async () => {
-              try {
-                const dxfText = generateDxfString({
-                  project,
-                  points,
-                  spans,
-                  fences,
-                  annotations,
-                  prunings,
-                  clearances,
-                  vectorDrawings,
-                  technicalSections,
-                  cemigBlocks,
-                  photos: [],
-                  serviceDrops: [],
-                  articulationSheets: paginationPlan.sheets,
-                });
-                const filename = buildServiceExportFilename(
-                  project.name,
-                  'CROQUI_CEMIG',
-                  'dxf',
-                );
-                const res = await exportTextFileNativeOrWeb(
-                  dxfText,
-                  filename,
-                  'application/dxf;charset=utf-8',
-                  `Exportar CAD AutoCAD (${filename})`,
-                );
-                setSnapshotStatus(
-                  res.savedPath
-                    ? `DXF salvo em ${res.savedPath}`
-                    : `DXF ${filename} exportado!`,
-                );
-                setTimeout(() => setSnapshotStatus(''), 5000);
-              } catch (err) {
-                setSnapshotStatus(
-                  `Erro DXF: ${err instanceof Error ? err.message : 'desconhecido'}`,
-                );
-              }
-            }}
-            className="px-2.5 py-1.5 rounded-lg bg-sky-500 text-slate-950 text-xs font-black flex items-center gap-1 shadow"
-            title="Exportar arquivo CAD .DXF (AutoCAD / Civil 3D)"
-          >
-            <span>Exportar .DXF</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => renderCroquiToPng(true)}
-            className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 text-xs font-bold flex items-center gap-1"
-          >
-            <Camera className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Capturar p/ Relatório</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Georeferenced Basemap Selector Bar */}
-      <div
-        className={`shrink-0 border-b px-2 sm:px-3 py-1 flex flex-nowrap sm:flex-wrap items-center justify-between gap-2 text-xs overflow-x-auto whitespace-nowrap ${
-          sunlightMode
-            ? 'bg-slate-100 border-slate-300 text-slate-900'
-            : 'bg-slate-950/90 border-slate-800 text-slate-200'
-        }`}
-      >
-        <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 shrink-0">
-          <span className="text-[10px] font-black uppercase tracking-wider opacity-65 mr-1">
-            Fundo Georreferenciado:
-          </span>
-          {(
-            [
-              ['SATELLITE', Satellite, 'Satélite Decalque'],
-              ['DUAL_SPLIT', Columns, 'Prancha Dupla (Sat + CAD)'],
-              ['CAD_CLEAN', FileImage, 'CAD Branco Limpo'],
-              ['STREETS_CAD', MapIcon, 'Ruas e Quadras (OSM)'],
-              ['PURE_GRID', Grid, 'Grade Técnica Pura'],
-            ] as const
-          ).map(([id, Icon, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                setBasemapMode(id);
-                onUpdateProjectCroquiSettings?.({ basemapMode: id });
-              }}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 border transition ${
-                basemapMode === id
-                  ? 'bg-sky-500 text-slate-950 border-sky-400'
-                  : 'border-slate-700 opacity-75 hover:opacity-100'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              {label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-nowrap sm:flex-wrap items-center gap-3 shrink-0">
-          {isSatView && (
-            <div className="flex items-center gap-2 text-[11px]">
-              {onUpdateSatelliteProvider && (
-                <div className="flex items-center gap-1">
-                  {(Object.keys(SATELLITE_PROVIDERS) as SatelliteProvider[]).map(
-                    (provId) => (
-                      <button
-                        key={provId}
-                        type="button"
-                        onClick={() => onUpdateSatelliteProvider(provId)}
-                        className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${
-                          satelliteProvider === provId
-                            ? 'bg-amber-500 text-slate-950 border-amber-400'
-                            : 'border-slate-700 opacity-75 hover:opacity-100'
-                        }`}
-                        title={SATELLITE_PROVIDERS[provId].label}
-                      >
-                        {SATELLITE_PROVIDERS[provId].shortLabel}
-                      </button>
-                    ),
-                  )}
-                </div>
-              )}
-              <label className="flex items-center gap-1.5">
-                <span className="opacity-75">
-                  Opac: <b>{Math.round(satOpacity * 100)}%</b>
-                </span>
-                <input
-                  type="range"
-                  min={30}
-                  max={100}
-                  value={Math.round(satOpacity * 100)}
-                  onChange={(e) => {
-                    const nextOp = Number(e.target.value) / 100;
-                    setSatOpacity(nextOp);
-                    onUpdateProjectCroquiSettings?.({ satOpacity: nextOp });
-                  }}
-                  className="w-20 accent-amber-500"
-                />
-                {satLoading && (
-                  <span className="text-amber-400 animate-pulse">Tiles...</span>
-                )}
-              </label>
-            </div>
-          )}
-
-          {basemapMode === 'STREETS_CAD' && (
-            <div className="flex items-center gap-2 text-[11px]">
-              <span className="opacity-75">
-                {cadLoading
-                  ? 'Consultando OSM Overpass...'
-                  : cadData
-                    ? `${cadData.roads.length} vias • ${cadData.buildings.length} quadras (${cadData.source === 'OVERPASS' ? 'OSM Real' : 'Base Offline'})`
-                    : 'Aguardando vias'}
-              </span>
-              <button
-                type="button"
-                onClick={loadCadBasemap}
-                disabled={cadLoading}
-                className="p-1 rounded border border-slate-700 hover:border-sky-400"
-                title="Recarregar vias da área"
-              >
-                <RefreshCw
-                  className={`w-3 h-3 ${cadLoading ? 'animate-spin' : ''}`}
-                />
-              </button>
-            </div>
-          )}
-
-          <label className="text-[11px] flex items-center gap-1 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={showPrunings}
-              onChange={(e) => {
-                setShowPrunings(e.target.checked);
-                onUpdateProjectCroquiSettings?.({ showPrunings: e.target.checked });
-              }}
-              className="accent-emerald-500"
-            />
-            Exibir Podas ({prunings.length})
-          </label>
-
-          <label className="text-[11px] flex items-center gap-1 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={showClearances}
-              onChange={(e) => {
-                setShowClearances(e.target.checked);
-                onUpdateProjectCroquiSettings?.({
-                  showClearances: e.target.checked,
-                });
-              }}
-              className="accent-orange-500"
-            />
-            Exibir Afastamentos ({clearances.length})
-          </label>
-
-          <label className="text-[11px] flex items-center gap-1 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={gridStyle !== 'OFF'}
-              onChange={(e) => {
-                const nextStyle: CroquiGridStyle = e.target.checked ? 'SUBTLE' : 'OFF';
-                setShowGrid(e.target.checked);
-                setGridStyle(nextStyle);
-                onUpdateProjectCroquiSettings?.({
-                  showGrid: e.target.checked,
-                  gridStyle: nextStyle,
-                });
-              }}
-              className="accent-amber-500"
-            />
-            Malha UTM
-          </label>
-
-          <label
-            className="text-[11px] flex items-center gap-1 cursor-pointer"
-            title="Exibe quadro ampliado Escala 1:200 (Muro, Calçada, Meio-Fio e Afastamentos)"
-          >
-            <input
-              type="checkbox"
-              checked={showDetail1200}
-              onChange={(e) => {
-                setShowDetail1200(e.target.checked);
-                onUpdateProjectCroquiSettings?.({
-                  showDetail1200: e.target.checked,
-                });
-              }}
-              className="accent-red-500"
-            />
-            Detalhe 1/200
-          </label>
-
-          {/* Menu Rápido de Camadas CAD */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setLayersMenuOpen((v) => !v)}
-              className={`px-2 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1 ${
-                layersMenuOpen
-                  ? 'bg-sky-500 text-slate-950 border-sky-400'
-                  : 'border-slate-700 hover:border-sky-400'
-              }`}
-              title="Controlar visibilidade das camadas do Croqui"
-            >
-              <Layers className="w-3.5 h-3.5" />
-              Camadas
-            </button>
-            {layersMenuOpen && (
-              <div className="absolute right-0 mt-1 z-40 w-56 rounded-xl border border-slate-700 bg-slate-900 text-slate-100 shadow-2xl p-2.5 space-y-1.5 text-[11px]">
-                <div className="font-black text-sky-400 uppercase text-[10px] pb-1 border-b border-slate-700/70 flex items-center justify-between">
-                  <span>Camadas Visíveis</span>
-                  <button
-                    type="button"
-                    onClick={() => setLayersMenuOpen(false)}
-                    className="opacity-70 hover:opacity-100"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-                {(
-                  [
-                    ['satellite', 'Imagem Satélite'],
-                    ['curbs', 'Meio-Fio / Vias'],
-                    ['network', 'Rede e Vãos'],
-                    ['dimensions', 'Cotas e Afastamentos'],
-                    ['buildingsAndFences', 'Edificações / Cercas'],
-                  ] as const
-                ).map(([k, lbl]) => (
-                  <label
-                    key={k}
-                    className="flex items-center gap-2 cursor-pointer py-0.5"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={layerVisibility[k]}
-                      onChange={() => toggleLayerVisibility(k)}
-                      className="accent-sky-400"
-                    />
-                    <span>{lbl}</span>
-                  </label>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {manualSketches.length > 0 && (
-            <label className="text-[11px] flex items-center gap-1 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={showManualSketches}
-                onChange={(e) => setShowManualSketches(e.target.checked)}
-                className="accent-sky-400"
-              />
-              Croqui Manual ({manualSketches.length})
-            </label>
-          )}
-        </div>
-      </div>
+      {/* Georeferenced Basemap Selector Bar (Memoized) */}
+      <CroquiBasemapBar
+        sunlightMode={sunlightMode}
+        basemapMode={basemapMode}
+        isSatView={isSatView}
+        hasUpdateSatelliteProvider={Boolean(onUpdateSatelliteProvider)}
+        satelliteProvider={satelliteProvider}
+        satOpacity={satOpacity}
+        satLoading={satLoading}
+        cadLoading={cadLoading}
+        cadData={cadData}
+        showPrunings={showPrunings}
+        pruningsCount={prunings.length}
+        showClearances={showClearances}
+        clearancesCount={clearances.length}
+        gridStyle={gridStyle}
+        showDetail1200={showDetail1200}
+        layersMenuOpen={layersMenuOpen}
+        layerVisibility={layerVisibility}
+        manualSketchesCount={manualSketches.length}
+        showManualSketches={showManualSketches}
+        actions={toolbarActions}
+      />
 
       {/* Contextual sub-bar for span / fence / draw / section / block / text / crosshair */}
       {(tool === 'ADD_SPAN' ||
@@ -5857,11 +6203,17 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
 
       {/* Interactive Georeferenced SVG Croqui Sheet */}
       <div
+        data-croqui-interacting={isInteracting ? 'true' : 'false'}
         className={`flex-1 overflow-auto p-2 bg-slate-950 ${
           basemapMode === 'DUAL_SPLIT'
             ? 'grid grid-cols-1 lg:grid-cols-2 gap-2 items-stretch'
             : 'flex items-center justify-center overflow-hidden'
-        }`}
+        } ${isInteracting ? 'croqui-viewport-interacting' : ''}`}
+        style={{
+          backfaceVisibility: 'hidden',
+          WebkitBackfaceVisibility: 'hidden',
+          willChange: 'transform',
+        }}
       >
         <div
           className={`flex flex-col ${
@@ -5904,6 +6256,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               background: boardBg,
               transform: 'translate3d(0, 0, 0)',
               willChange: 'transform',
+              backfaceVisibility: 'hidden',
+              WebkitBackfaceVisibility: 'hidden',
             }}
           >
           <defs>
@@ -5931,11 +6285,16 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
           <g clipPath="url(#croqui-draw-area)">
             <g
               ref={cameraLayerRef}
-              style={{ willChange: isInteracting ? 'transform' : 'auto' }}
+              style={{
+                willChange: 'transform',
+                backfaceVisibility: 'hidden',
+                WebkitBackfaceVisibility: 'hidden',
+              }}
             >
             {/* MODE 1: SATELLITE IMAGERY (1:1 Web Mercator Aligned) */}
             {isSatView &&
               layerVisibility.satellite &&
+              satTiles.length > 0 &&
               satTiles.map((tile) => {
                 const nw = proj.mercToSvg(tile.nwMx, tile.nwMy);
                 const se = proj.mercToSvg(tile.seMx, tile.seMy);
@@ -8679,6 +9038,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
             </div>
             <svg
               viewBox={`0 0 ${W} ${H}`}
+              data-interacting={isInteracting ? 'true' : 'false'}
               shapeRendering={isInteracting ? 'optimizeSpeed' : 'geometricPrecision'}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
@@ -8698,6 +9058,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                 background: '#FFFFFF',
                 transform: 'translate3d(0, 0, 0)',
                 willChange: 'transform',
+                backfaceVisibility: 'hidden',
+                WebkitBackfaceVisibility: 'hidden',
               }}
             >
               <defs>
@@ -8717,7 +9079,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               <g clipPath="url(#croqui-draw-area-mirror)">
                 <g
                   ref={mirrorCameraLayerRef}
-                  style={{ willChange: isInteracting ? 'transform' : 'auto' }}
+                  style={{
+                    willChange: 'transform',
+                    backfaceVisibility: 'hidden',
+                    WebkitBackfaceVisibility: 'hidden',
+                  }}
                 >
                 {gridStyle !== 'OFF' && (
                   <g pointerEvents="none">
@@ -9464,21 +9830,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   })}
                 </g>
               </g>
-              <g transform={`translate(${DRAW_W}, 0)`}>
-                <rect x={0} y={0} width={LEGEND_W} height={H} fill="#F1F5F9" stroke="#334155" strokeWidth={1.5} />
-                <text x={12} y={26} fontSize={11} fontWeight="900" fill="#B45309">
-                  CROQUI CAD LIMPO
-                </text>
-                <text x={12} y={44} fontSize={9} fill="#0F172A">
-                  {project.name.slice(0, 26)}
-                </text>
-                <text x={12} y={62} fontSize={8.5} fill="#0F172A">
-                  Postes: {points.length} | Vãos: {spans.length}
-                </text>
-                <text x={12} y={78} fontSize={8.5} fill="#0F172A">
-                  Traçados CAD: {vectorDrawings.length}
-                </text>
-              </g>
+              <CroquiMirrorTitleblockPanel
+                drawW={DRAW_W}
+                legendW={LEGEND_W}
+                boardH={H}
+                projectName={project.name}
+                pointsCount={points.length}
+                spansCount={spans.length}
+                vectorDrawingsCount={vectorDrawings.length}
+              />
             </svg>
           </div>
         )}
