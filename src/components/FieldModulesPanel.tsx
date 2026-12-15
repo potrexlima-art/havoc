@@ -113,6 +113,7 @@ import {
 import { SurveyorProfileTab } from './SurveyorProfileTab';
 import { PhotoGalleryEditor } from './PhotoGalleryEditor';
 import { PhotoExportPanel } from './PhotoExportPanel';
+import { savePhotoToGallery } from '../utils/savePhotoToGallery';
 import { HighwayOccupationPanel } from './HighwayOccupationPanel';
 import { TransmissionCrossingPanel } from './TransmissionCrossingPanel';
 import { RoadClearanceReportSection } from './RoadClearanceReportSection';
@@ -448,6 +449,8 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
   const [podaNotes, setPodaNotes] = useState('');
   const [podaDraftPhoto, setPodaDraftPhoto] = useState<AttachedPhoto | null>(null);
   const [podaPhotoError, setPodaPhotoError] = useState('');
+  const [podaGallerySaving, setPodaGallerySaving] = useState(false);
+  const [podaGalleryNotice, setPodaGalleryNotice] = useState('');
   const [podaSaving, setPodaSaving] = useState(false);
   const [treeAi, setTreeAi] = useState<TreeAiAnalysis | null>(null);
   const [treeAnalyzing, setTreeAnalyzing] = useState(false);
@@ -1615,7 +1618,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
               )}
 
               {podaDraftPhoto && (
-                <div className="rounded-xl overflow-hidden border border-emerald-500/40 bg-black">
+                <div className="rounded-xl overflow-hidden border border-emerald-500/40 bg-black space-y-1.5 pb-1.5">
                   <img
                     src={resolveAttachedPhotoPreviewSrc(podaDraftPhoto)}
                     loading="lazy"
@@ -1623,6 +1626,44 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                     alt="Foto da árvore carimbada"
                     className="w-full max-h-56 object-contain"
                   />
+                  <div className="px-2 flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      disabled={podaGallerySaving}
+                      onClick={async () => {
+                        setPodaGallerySaving(true);
+                        try {
+                          const res = await savePhotoToGallery({
+                            id: podaDraftPhoto.id,
+                            fileName: podaDraftPhoto.fileName,
+                            dataUrl: podaDraftPhoto.dataUrl,
+                            thumbnailDataUrl: podaDraftPhoto.thumbnailDataUrl,
+                            relativePath: podaDraftPhoto.relativePath,
+                            localFileUri: podaDraftPhoto.localFileUri,
+                            projectId: podaDraftPhoto.projectId || project.id,
+                            fallbackBaseName: `Poda_${prunings.length + 1}`,
+                          });
+                          setPodaGalleryNotice(res.message);
+                        } catch (err) {
+                          setPodaGalleryNotice(
+                            `Erro ao salvar: ${err instanceof Error ? err.message : 'erro'}`,
+                          );
+                        } finally {
+                          setPodaGallerySaving(false);
+                          setTimeout(() => setPodaGalleryNotice(''), 3500);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 text-[11px] font-black flex items-center gap-1 disabled:opacity-50"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {podaGallerySaving ? 'Salvando...' : 'Salvar na Galeria'}
+                    </button>
+                    {podaGalleryNotice && (
+                      <span className="text-[11px] font-bold text-emerald-300">
+                        {podaGalleryNotice}
+                      </span>
+                    )}
+                  </div>
                 </div>
               )}
 

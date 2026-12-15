@@ -63,12 +63,14 @@ import {
 import { classifyAiIntent } from './lib/aiIntentRouter';
 import { askCemigAssistant, getEnvGeminiApiKey } from './lib/cemigRag';
 import {
+  collectPruningSyncPhotoDescriptors,
   exportLightweightSyncPackage,
   exportProjectToHavocPackage,
   findConflictingProject,
   importHavocPackage,
   mergeHavocPackage,
   parseHavocPackageText,
+  preserveLocalPruningMedia,
   upsertServiceFromHostPackage,
   type HavocProjectPackage,
 } from './lib/havocPackage';
@@ -96,10 +98,10 @@ import {
   type SyncDeltaType,
 } from './lib/localWifiSync';
 import {
-  downloadMediaFromPeer,
   enqueueMediaSync,
   flushPendingMediaSync,
   globalPhotoSyncQueue,
+  uploadSinglePruningPhotoAndSignal,
 } from './lib/photoSyncQueue';
 import {
   clearPreCameraCheckpoint,
@@ -933,21 +935,31 @@ export function App() {
         setPoints((prev) => mergeEntityUpsertByTimestamp(prev, pt).next);
         void db.points.put(pt);
         const conn = clientConnectionRef.current;
-        if (conn && Array.isArray(pt.photos) && pt.photos.length > 0) {
-          void (async () => {
-            for (const pref of pt.photos!) {
-              if (pref?.fileName) {
-                await downloadMediaFromPeer(
-                  conn.hostUrl,
-                  conn.roomCode,
-                  pt.projectId,
-                  pref.fileName,
-                  pt.id,
-                  pref.id,
-                ).catch(() => null);
-              }
-            }
-          })();
+        const activeBaseUrl =
+          role === 'CLIENT' && conn
+            ? conn.hostUrl
+            : role === 'HOST' && hostSessionRef.current
+              ? hostSessionRef.current.baseUrl
+              : '';
+        const activeRoomCode =
+          role === 'CLIENT' && conn
+            ? conn.roomCode
+            : role === 'HOST' && hostSessionRef.current
+              ? hostSessionRef.current.roomCode
+              : '';
+        if (activeBaseUrl && Array.isArray(pt.photos) && pt.photos.length > 0) {
+          void globalPhotoSyncQueue.enqueueMissingFromList(
+            pt.photos.map((pref) => ({
+              kind: 'POINT' as const,
+              pointId: pt.id,
+              projectId: pt.projectId,
+              photoId: pref.id,
+              fileName: pref.fileName,
+              relativePath: pref.relativePath,
+            })),
+            activeBaseUrl,
+            activeRoomCode,
+          );
         }
         scheduleDiskBackup(activeProjectIdRef.current);
         if (role === 'HOST') {
@@ -1027,6 +1039,58 @@ export function App() {
               void db.cemigBlocks.put(blk);
             }
           }
+        } else if (cu.entity === 'pruning') {
+          if (cu.op === 'delete' && cu.id) {
+            setPrunings((prev) => removeEntityById(prev, cu.id!));
+            void db.prunings.delete(cu.id);
+          } else if (cu.op === 'upsert' && cu.item) {
+            const incomingPd = cu.item as PruningRecord;
+            const currentPid = activeProjectIdRef.current;
+            if (incomingPd.projectId === currentPid) {
+              const existingPd = await db.prunings.get(incomingPd.id);
+              const mergedPd = preserveLocalPruningMedia(
+                existingPd,
+                incomingPd,
+                currentPid,
+              );
+              await db.prunings.put(mergedPd);
+              setPrunings((prev) => mergeEntityUpsertByTimestamp(prev, mergedPd).next);
+              const conn = clientConnectionRef.current;
+              const activeBaseUrl =
+                role === 'CLIENT' && conn
+                  ? conn.hostUrl
+                  : role === 'HOST' && hostSessionRef.current
+                    ? hostSessionRef.current.baseUrl
+                    : '';
+              const activeRoomCode =
+                role === 'CLIENT' && conn
+                  ? conn.roomCode
+                  : role === 'HOST' && hostSessionRef.current
+                    ? hostSessionRef.current.roomCode
+                    : '';
+              if (activeBaseUrl) {
+                const pdDescriptors = collectPruningSyncPhotoDescriptors(
+                  currentPid,
+                  [mergedPd],
+                );
+                if (pdDescriptors.length > 0) {
+                  void globalPhotoSyncQueue.enqueueMissingFromList(
+                    pdDescriptors.map((d) => ({
+                      kind: 'PRUNING' as const,
+                      pointId: '',
+                      pruningId: d.pruningId,
+                      projectId: d.projectId,
+                      photoId: d.photoId,
+                      fileName: d.fileName,
+                      relativePath: d.relativePath,
+                    })),
+                    activeBaseUrl,
+                    activeRoomCode,
+                  );
+                }
+              }
+            }
+          }
         }
 
         scheduleDiskBackup(activeProjectIdRef.current);
@@ -1053,9 +1117,16 @@ export function App() {
     let sigHandle: { remove: () => Promise<void> } | null = null;
     let mediaHandle: { remove: () => Promise<void> } | null = null;
 
-    globalPhotoSyncQueue.setOnPhotoSynced(() => {
+    globalPhotoSyncQueue.setOnPhotoSynced((_photoId, _pointId, kind) => {
       const pid = activeProjectIdRef.current;
-      if (pid) {
+      if (!pid) return;
+      if (kind === 'PRUNING') {
+        void db.prunings
+          .where('projectId')
+          .equals(pid)
+          .toArray()
+          .then((pds) => setPrunings(pds.filter((x) => x.projectId === pid)));
+      } else {
         void db.photos
           .where('projectId')
           .equals(pid)
@@ -1099,12 +1170,32 @@ export function App() {
         const res = await mergeHavocPackage(currentServiceId, pkg, {
           strictServiceId: true,
         });
-        const missing = pkg.data.photos
+        const missingPointItems = pkg.data.photos
           .filter((ph) => !ph.dataUrl)
-          .map((ph) => ({ pointId: ph.pointId, photoId: ph.id }));
-        if (missing.length > 0) {
+          .map((ph) => ({
+            kind: 'POINT' as const,
+            pointId: ph.pointId,
+            projectId: currentServiceId,
+            photoId: ph.id,
+            fileName: ph.fileName,
+            relativePath: ph.relativePath,
+          }));
+        const missingPruningItems = collectPruningSyncPhotoDescriptors(
+          currentServiceId,
+          pkg.data.prunings,
+        ).map((pdPh) => ({
+          kind: 'PRUNING' as const,
+          pointId: '',
+          pruningId: pdPh.pruningId,
+          projectId: pdPh.projectId,
+          photoId: pdPh.photoId,
+          fileName: pdPh.fileName,
+          relativePath: pdPh.relativePath,
+        }));
+        const allMissing = [...missingPointItems, ...missingPruningItems];
+        if (allMissing.length > 0) {
           void globalPhotoSyncQueue.enqueueMissingFromList(
-            missing,
+            allMissing,
             hostSession.baseUrl,
             hostSession.roomCode,
           );
@@ -1206,9 +1297,16 @@ export function App() {
   useEffect(() => {
     if (syncRole !== 'CLIENT' || !clientConnection) return;
 
-    globalPhotoSyncQueue.setOnPhotoSynced(() => {
+    globalPhotoSyncQueue.setOnPhotoSynced((_photoId, _pointId, kind) => {
       const pid = activeProjectIdRef.current;
-      if (pid) {
+      if (!pid) return;
+      if (kind === 'PRUNING') {
+        void db.prunings
+          .where('projectId')
+          .equals(pid)
+          .toArray()
+          .then((pds) => setPrunings(pds.filter((x) => x.projectId === pid)));
+      } else {
         void db.photos
           .where('projectId')
           .equals(pid)
@@ -1370,21 +1468,36 @@ export function App() {
         .where('projectId')
         .equals(finalServiceId)
         .toArray();
+      const pendingPointRefs: Array<{
+        kind: 'POINT';
+        pointId: string;
+        projectId: string;
+        photoId: string;
+        fileName: string;
+        relativePath: string;
+      }> = [];
       for (const lp of loadedPoints) {
         if (Array.isArray(lp.photos) && lp.photos.length > 0) {
           for (const pref of lp.photos) {
-            if (pref?.fileName) {
-              void downloadMediaFromPeer(
-                hostUrl.trim(),
-                roomCode.trim(),
-                finalServiceId,
-                pref.fileName,
-                lp.id,
-                pref.id,
-              ).catch(() => null);
+            if (pref?.id && pref?.fileName) {
+              pendingPointRefs.push({
+                kind: 'POINT',
+                pointId: lp.id,
+                projectId: finalServiceId,
+                photoId: pref.id,
+                fileName: pref.fileName,
+                relativePath: pref.relativePath,
+              });
             }
           }
         }
+      }
+      if (pendingPointRefs.length > 0) {
+        void globalPhotoSyncQueue.enqueueMissingFromList(
+          pendingPointRefs,
+          hostUrl.trim(),
+          roomCode.trim(),
+        );
       }
 
       const summary = res.switchedToServiceId
@@ -2227,6 +2340,62 @@ export function App() {
     }
   };
 
+  const syncPruningChange = useCallback(
+    (pd: PruningRecord, op: 'upsert' | 'delete') => {
+      const lightPd: PruningRecord = {
+        ...pd,
+        photoDataUrl: undefined,
+        photoThumbnailDataUrl: undefined,
+        photoLocalFileUri: undefined,
+        photos: (pd.photos ?? []).map((ph) => ({
+          ...ph,
+          dataUrl: '',
+          thumbnailDataUrl: undefined,
+          localFileUri: undefined,
+          displayUrl: undefined,
+        })),
+      };
+      emitLocalDelta(
+        'CANVAS_UPDATE',
+        op === 'delete'
+          ? {
+              entity: 'pruning',
+              op: 'delete',
+              id: pd.id,
+              updatedAt: Date.now(),
+            }
+          : {
+              entity: 'pruning',
+              op: 'upsert',
+              item: lightPd,
+              updatedAt: Date.now(),
+            },
+        pd.projectId,
+      );
+      if (
+        op === 'upsert' &&
+        syncRoleRef.current === 'CLIENT' &&
+        clientConnectionRef.current
+      ) {
+        const { hostUrl, roomCode } = clientConnectionRef.current;
+        const descriptors = collectPruningSyncPhotoDescriptors(pd.projectId, [pd]);
+        if (descriptors.length > 0) {
+          void (async () => {
+            for (const desc of descriptors) {
+              try {
+                await uploadSinglePruningPhotoAndSignal(hostUrl, roomCode, desc);
+              } catch {
+                // retry on next sync
+              }
+              await new Promise<void>((r) => setTimeout(r, 40));
+            }
+          })();
+        }
+      }
+    },
+    [emitLocalDelta],
+  );
+
   const handleMovePruning = async (
     pruningId: string,
     lat: number,
@@ -2244,16 +2413,23 @@ export function App() {
       easting: utm.easting,
       northing: utm.northing,
       elevation: elev ?? target.elevation,
+      updatedAt: new Date().toISOString(),
     };
     await db.prunings.put(updated);
     setPrunings((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    syncPruningChange(updated, 'upsert');
     showToast(`${updated.code} reposicionada!`);
   };
 
   const handleUpdatePruning = async (updated: PruningRecord) => {
-    await db.prunings.put(updated);
-    setPrunings((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-    showToast(`Fotos/dados da poda ${updated.code} salvos!`);
+    const stamped: PruningRecord = {
+      ...updated,
+      updatedAt: new Date().toISOString(),
+    };
+    await db.prunings.put(stamped);
+    setPrunings((prev) => prev.map((p) => (p.id === stamped.id ? stamped : p)));
+    syncPruningChange(stamped, 'upsert');
+    showToast(`Fotos/dados da poda ${stamped.code} salvos!`);
   };
 
   const handleUpdateAnnotation = async (updated: CroquiAnnotation) => {
@@ -3474,14 +3650,23 @@ export function App() {
               showToast(`Caderneta PRORDR salva (${prordrRows.length} visadas)!`);
             }}
             onAddPruning={async (pd) => {
-              await db.prunings.put(pd);
-              setPrunings((prev) => [...prev, pd]);
-              showToast(`${pd.code} registrada!`);
+              const stamped: PruningRecord = {
+                ...pd,
+                updatedAt: pd.updatedAt || new Date().toISOString(),
+              };
+              await db.prunings.put(stamped);
+              setPrunings((prev) => [...prev, stamped]);
+              syncPruningChange(stamped, 'upsert');
+              showToast(`${stamped.code} registrada!`);
             }}
             onUpdatePruning={handleUpdatePruning}
             onDeletePruning={async (id) => {
+              const existing = prunings.find((p) => p.id === id);
               await db.prunings.delete(id);
               setPrunings((prev) => prev.filter((p) => p.id !== id));
+              if (existing) {
+                syncPruningChange(existing, 'delete');
+              }
             }}
             onAddServiceDrop={async (sd) => {
               await db.serviceDrops.put(sd);

@@ -6,6 +6,7 @@ import {
   type IsolatedProjectData,
 } from '../db/projectService';
 import { buildServiceExportFilename } from './exporters/exportFileHelper';
+import { getPruningPhotos } from './photoAttachments';
 import {
   buildStandardizedPhotoFileName,
   persistPhotoBytesToMediaDir,
@@ -38,6 +39,17 @@ export interface SyncPackageHeader {
   revision: number;
 }
 
+export interface PruningSyncPhotoDescriptor {
+  photoId: string;
+  pruningId: string;
+  projectId: string;
+  pruningCode: string;
+  fileName: string;
+  relativePath: string;
+  localFileUri?: string;
+  dataUrl?: string;
+}
+
 export interface HavocProjectPackage {
   format: 'HAVOC_PROJECT_PACKAGE';
   version: 1;
@@ -57,6 +69,19 @@ export interface HavocProjectPackage {
       utmX: number;
       utmY: number;
       photoIds: string[];
+    }>;
+    prunings?: Array<{
+      id: string;
+      code: string;
+      timestamp: string;
+      utmX: number;
+      utmY: number;
+      photoIds: string[];
+      photos: Array<{
+        id: string;
+        fileName?: string;
+        relativePath?: string;
+      }>;
     }>;
   };
 }
@@ -97,19 +122,38 @@ export function stripPhotosFromSyncPackage(
     };
   });
 
+  const lightPoints: SurveyPoint[] = pkg.data.points.map((pt) =>
+    pt.photos && pt.photos.length > 0
+      ? {
+          ...pt,
+          photos: pt.photos.map((ref) => ({
+            ...ref,
+            uri: undefined,
+            displayUrl: ref.displayUrl?.startsWith('data:') ? undefined : undefined,
+          })),
+        }
+      : pt,
+  );
+
   const stripAttached = (list?: PruningRecord['photos']) =>
     (list ?? []).map((a) => ({
       ...a,
       dataUrl: '',
       thumbnailDataUrl: undefined,
+      localFileUri: undefined,
+      displayUrl: undefined,
     }));
 
-  const lightPrunings: PruningRecord[] = pkg.data.prunings.map((pd) => ({
-    ...pd,
-    photoDataUrl: undefined,
-    photoThumbnailDataUrl: undefined,
-    photos: stripAttached(pd.photos),
-  }));
+  const lightPrunings: PruningRecord[] = pkg.data.prunings.map((pd) => {
+    const normalizedAttached = stripAttached(getPruningPhotos(pd));
+    return {
+      ...pd,
+      photoDataUrl: undefined,
+      photoThumbnailDataUrl: undefined,
+      photoLocalFileUri: undefined,
+      photos: normalizedAttached,
+    };
+  });
 
   const lightFences: FenceRecord[] = (pkg.data.fences ?? []).map((fn) => ({
     ...fn,
@@ -120,6 +164,7 @@ export function stripPhotosFromSyncPackage(
     (sk) => ({
       ...sk,
       dataUrl: '',
+      thumbnailDataUrl: '',
     }),
   );
 
@@ -138,6 +183,7 @@ export function stripPhotosFromSyncPackage(
     ...pkg,
     data: {
       ...pkg.data,
+      points: lightPoints,
       photos: lightPhotos,
       prunings: lightPrunings,
       fences: lightFences,
@@ -147,7 +193,7 @@ export function stripPhotosFromSyncPackage(
     syncState: {
       lightweight: true,
       serviceId: pkg.project.id,
-      points: pkg.data.points.map((pt) => ({
+      points: lightPoints.map((pt) => ({
         id: pt.id,
         code: pt.code,
         timestamp: pt.updatedAt || pt.createdAt,
@@ -155,14 +201,65 @@ export function stripPhotosFromSyncPackage(
         utmY: pt.northing,
         photoIds: photosByPoint.get(pt.id) ?? [],
       })),
+      prunings: lightPrunings.map((pd) => ({
+        id: pd.id,
+        code: pd.code,
+        timestamp: pd.updatedAt || pd.createdAt,
+        utmX: pd.easting,
+        utmY: pd.northing,
+        photoIds: (pd.photos ?? []).map((p) => p.id),
+        photos: (pd.photos ?? []).map((p) => ({
+          id: p.id,
+          fileName: p.fileName,
+          relativePath: p.relativePath,
+        })),
+      })),
     },
   };
+}
+
+export function collectPruningSyncPhotoDescriptors(
+  projectId: string,
+  prunings: PruningRecord[],
+): PruningSyncPhotoDescriptor[] {
+  const out: PruningSyncPhotoDescriptor[] = [];
+  for (const pd of prunings) {
+    const safeService = (pd.projectId || projectId || 'srv').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const list = getPruningPhotos(pd);
+    list.forEach((ph, idx) => {
+      const hasMedia = Boolean(
+        ph.dataUrl || ph.localFileUri || ph.relativePath || ph.fileName,
+      );
+      if (!hasMedia) return;
+      const fileName =
+        ph.fileName?.trim() ||
+        buildStandardizedPhotoFileName(pd.code || 'PODA', `Poda_${idx + 1}`);
+      const relativePath =
+        ph.relativePath?.trim() || `havoc_media/${safeService}/podas/${fileName}`;
+      out.push({
+        photoId: ph.id,
+        pruningId: pd.id,
+        projectId: pd.projectId || projectId,
+        pruningCode: pd.code,
+        fileName,
+        relativePath,
+        localFileUri: ph.localFileUri,
+        dataUrl: ph.dataUrl || undefined,
+      });
+    });
+  }
+  return out;
 }
 
 export async function exportLightweightSyncPackage(
   projectId: string,
   syncHeader?: SyncPackageHeader,
-): Promise<{ json: string; pkg: HavocProjectPackage; fullPhotos: FieldPhoto[] }> {
+): Promise<{
+  json: string;
+  pkg: HavocProjectPackage;
+  fullPhotos: FieldPhoto[];
+  pruningPhotos: PruningSyncPhotoDescriptor[];
+}> {
   const project = await db.projects.get(projectId);
   if (!project) {
     throw new Error('Serviço não encontrado para sincronização.');
@@ -173,10 +270,12 @@ export async function exportLightweightSyncPackage(
   if (syncHeader) {
     lightPkg.syncHeader = syncHeader;
   }
+  const pruningPhotos = collectPruningSyncPhotoDescriptors(projectId, data.prunings);
   return {
     json: JSON.stringify(lightPkg),
     pkg: lightPkg,
     fullPhotos: data.photos,
+    pruningPhotos,
   };
 }
 
@@ -761,6 +860,77 @@ export function mergeCollectionsById<
 }
 
 /**
+ * Mescla e preserva caminhos locais/URIs de fotos de podas já baixadas no dispositivo
+ * quando recebe atualização leve (sem Base64) via Wi-Fi Sync.
+ */
+export function preserveLocalPruningMedia(
+  localPruning: PruningRecord | undefined,
+  incomingPruning: PruningRecord,
+  targetProjectId: string,
+): PruningRecord {
+  const localPhotos = localPruning ? getPruningPhotos(localPruning) : [];
+  const incomingPhotos = getPruningPhotos(incomingPruning);
+  const localById = new Map(localPhotos.map((p) => [p.id, p]));
+  const localByRel = new Map(
+    localPhotos
+      .filter((p) => Boolean(p.relativePath))
+      .map((p) => [p.relativePath!, p]),
+  );
+
+  const mergedById = new Map<string, NonNullable<PruningRecord['photos']>[number]>();
+  for (const ph of localPhotos) {
+    mergedById.set(ph.id, { ...ph, projectId: ph.projectId || targetProjectId });
+  }
+  for (const ph of incomingPhotos) {
+    const localMatch =
+      localById.get(ph.id) ||
+      (ph.relativePath ? localByRel.get(ph.relativePath) : undefined);
+    const hasIncomingBytes = Boolean(ph.dataUrl || ph.localFileUri);
+    const localFileUri = ph.localFileUri ?? localMatch?.localFileUri;
+    const relativePath = ph.relativePath ?? localMatch?.relativePath;
+    const fileName = ph.fileName ?? localMatch?.fileName;
+    const displayUrl =
+      ph.displayUrl ||
+      localMatch?.displayUrl ||
+      (localFileUri && Capacitor.isNativePlatform()
+        ? Capacitor.convertFileSrc(localFileUri)
+        : undefined);
+    mergedById.set(ph.id, {
+      ...ph,
+      projectId: ph.projectId || targetProjectId,
+      dataUrl: hasIncomingBytes ? ph.dataUrl : localMatch?.dataUrl || '',
+      thumbnailDataUrl:
+        ph.thumbnailDataUrl ||
+        localMatch?.thumbnailDataUrl ||
+        (localFileUri && Capacitor.isNativePlatform() ? displayUrl : undefined),
+      localFileUri,
+      relativePath,
+      fileName,
+      displayUrl,
+    });
+  }
+
+  const mergedPhotos = Array.from(mergedById.values());
+  const first = mergedPhotos[0];
+  return {
+    ...incomingPruning,
+    projectId: targetProjectId,
+    photos: mergedPhotos.length > 0 ? mergedPhotos : incomingPruning.photos,
+    photoFileName: first?.fileName ?? incomingPruning.photoFileName ?? localPruning?.photoFileName,
+    photoRelativePath:
+      first?.relativePath ?? incomingPruning.photoRelativePath ?? localPruning?.photoRelativePath,
+    photoLocalFileUri:
+      first?.localFileUri ?? incomingPruning.photoLocalFileUri ?? localPruning?.photoLocalFileUri,
+    photoDataUrl:
+      first?.dataUrl || incomingPruning.photoDataUrl || localPruning?.photoDataUrl,
+    photoThumbnailDataUrl:
+      first?.thumbnailDataUrl ||
+      incomingPruning.photoThumbnailDataUrl ||
+      localPruning?.photoThumbnailDataUrl,
+  };
+}
+
+/**
  * Grava/substitui um serviço completo enviado pelo Host sob seu `serviceId` (`pkg.project.id`),
  * mantendo total isolamento (nunca mesclando com arrays de outro serviço) e preservando
  * mídias já baixadas localmente para o mesmo `photo.id`.
@@ -784,6 +954,12 @@ export async function upsertServiceFromHostPackage(
     .equals(hostServiceId)
     .toArray();
   const existingPhotosById = new Map(existingPhotos.map((p) => [p.id, p]));
+
+  const existingPrunings = await db.prunings
+    .where('projectId')
+    .equals(hostServiceId)
+    .toArray();
+  const existingPruningsById = new Map(existingPrunings.map((pd) => [pd.id, pd]));
 
   const points = (pkg.data.points ?? []).map((x) => ({ ...x, projectId: hostServiceId }));
   const spans = (pkg.data.spans ?? []).map((x) => ({ ...x, projectId: hostServiceId }));
@@ -813,7 +989,13 @@ export async function upsertServiceFromHostPackage(
     photosPrepped,
   );
   const tracks = (pkg.data.tracks ?? []).map((x) => ({ ...x, projectId: hostServiceId }));
-  const prunings = (pkg.data.prunings ?? []).map((x) => ({ ...x, projectId: hostServiceId }));
+  const prunings = (pkg.data.prunings ?? []).map((pd) =>
+    preserveLocalPruningMedia(
+      existingPruningsById.get(pd.id),
+      { ...pd, projectId: hostServiceId },
+      hostServiceId,
+    ),
+  );
   const serviceDrops = (pkg.data.serviceDrops ?? []).map((x) => ({
     ...x,
     projectId: hostServiceId,
@@ -995,7 +1177,25 @@ export async function mergeHavocPackage(
     targetProjectId,
   );
   const tracksRes = mergeCollectionsById(localData.tracks, pkg.data.tracks, targetProjectId);
-  const prunRes = mergeCollectionsById(localData.prunings, pkg.data.prunings, targetProjectId);
+  const localPruningsById = new Map(localData.prunings.map((p) => [p.id, p]));
+  const incomingPruningsPreserved = (pkg.data.prunings ?? []).map((pd) =>
+    preserveLocalPruningMedia(
+      localPruningsById.get(pd.id),
+      { ...pd, projectId: targetProjectId },
+      targetProjectId,
+    ),
+  );
+  const prunResRaw = mergeCollectionsById(
+    localData.prunings,
+    incomingPruningsPreserved,
+    targetProjectId,
+  );
+  const prunRes = {
+    ...prunResRaw,
+    merged: prunResRaw.merged.map((pd) =>
+      preserveLocalPruningMedia(localPruningsById.get(pd.id), pd, targetProjectId),
+    ),
+  };
   const sdRes = mergeCollectionsById(
     localData.serviceDrops,
     pkg.data.serviceDrops,

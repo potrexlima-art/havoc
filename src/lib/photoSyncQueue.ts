@@ -1,7 +1,9 @@
 import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { db } from '../db/database';
-import type { FieldPhoto } from '../types/models';
+import type { FieldPhoto, PruningRecord } from '../types/models';
+import type { PruningSyncPhotoDescriptor } from './havocPackage';
+import { readPhotoDataUrlFromDisk } from './nativeCameraService';
 import {
   hasPhotoInDesktopStorage,
   isElectronDesktop,
@@ -11,15 +13,56 @@ import {
 
 export interface NewPhotoAvailableSignal {
   type: 'NEW_PHOTO_AVAILABLE';
+  kind?: 'POINT' | 'PRUNING';
   pointId: string;
+  pruningId?: string;
+  projectId?: string;
   photoId: string;
+  fileName?: string;
+  relativePath?: string;
 }
 
 interface QueuedDownloadItem {
+  kind: 'POINT' | 'PRUNING';
   pointId: string;
+  pruningId?: string;
+  projectId?: string;
   photoId: string;
+  fileName?: string;
+  relativePath?: string;
   baseUrl: string;
   roomCode: string;
+}
+
+const SYNC_HTTP_TIMEOUT_MS = 20000;
+
+async function fetchWithTimeout(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = SYNC_HTTP_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () =>
+      typeof reader.result === 'string'
+        ? resolve(reader.result)
+        : reject(new Error('Falha ao ler imagem recebida.'));
+    reader.onerror = () => reject(new Error('Erro ao converter blob de imagem.'));
+    reader.readAsDataURL(blob);
+  });
 }
 
 function toBase64Body(dataUrlOrBase64: string): string {
@@ -33,10 +76,19 @@ function toJpegDataUrl(raw: string): string {
   return raw.startsWith('data:') ? raw : `data:image/jpeg;base64,${raw}`;
 }
 
-async function createThumb200(dataUrl: string): Promise<string> {
-  // Preserva resolução original sem gerar miniatura reduzida de baixa qualidade
+function resolvePreviewThumb(dataUrl: string, localFileUri?: string): string {
+  if (localFileUri && Capacitor.isNativePlatform()) {
+    return Capacitor.convertFileSrc(localFileUri);
+  }
   return dataUrl;
 }
+
+export type OnPhotoSyncedCallback = (
+  photoId: string,
+  pointId: string,
+  kind?: 'POINT' | 'PRUNING',
+  pruningId?: string,
+) => void;
 
 /**
  * Sequential background queue for transferring photos one at a time between devices.
@@ -49,13 +101,13 @@ export class PhotoSyncQueue {
   private queuedIds = new Set<string>();
   private localCacheIds = new Set<string>();
   private processing = false;
-  private onPhotoSynced?: (photoId: string, pointId: string) => void;
+  private onPhotoSynced?: OnPhotoSyncedCallback;
 
-  constructor(onPhotoSynced?: (photoId: string, pointId: string) => void) {
+  constructor(onPhotoSynced?: OnPhotoSyncedCallback) {
     this.onPhotoSynced = onPhotoSynced;
   }
 
-  setOnPhotoSynced(cb?: (photoId: string, pointId: string) => void): void {
+  setOnPhotoSynced(cb?: OnPhotoSyncedCallback): void {
     this.onPhotoSynced = cb;
   }
 
@@ -63,13 +115,29 @@ export class PhotoSyncQueue {
     return this.queue.length + (this.processing ? 1 : 0);
   }
 
-  async hasLocalPhoto(photoId: string): Promise<boolean> {
+  async hasLocalPhoto(
+    photoId: string,
+    opts?: { kind?: 'POINT' | 'PRUNING'; relativePath?: string; pruningId?: string },
+  ): Promise<boolean> {
     if (this.localCacheIds.has(photoId)) return true;
 
-    const existing = await db.photos.get(photoId);
-    if (existing && (existing.dataUrl || existing.localFileUri)) {
-      this.localCacheIds.add(photoId);
-      return true;
+    if (opts?.kind === 'PRUNING' && opts.pruningId) {
+      try {
+        const pd = await db.prunings.get(opts.pruningId);
+        const match = pd?.photos?.find((x) => x.id === photoId);
+        if (match && (match.dataUrl || match.localFileUri)) {
+          this.localCacheIds.add(photoId);
+          return true;
+        }
+      } catch {
+        // check disk below
+      }
+    } else {
+      const existing = await db.photos.get(photoId);
+      if (existing && (existing.dataUrl || existing.localFileUri)) {
+        this.localCacheIds.add(photoId);
+        return true;
+      }
     }
 
     if (isElectronDesktop()) {
@@ -80,15 +148,21 @@ export class PhotoSyncQueue {
     }
 
     if (Capacitor.isNativePlatform()) {
-      try {
-        await Filesystem.stat({
-          path: `havoc_photos/${photoId}.jpg`,
-          directory: Directory.Data,
-        });
-        this.localCacheIds.add(photoId);
-        return true;
-      } catch {
-        // Not on disk yet
+      const pathsToCheck = [
+        opts?.relativePath,
+        `havoc_photos/${photoId}.jpg`,
+      ].filter((p): p is string => Boolean(p));
+      for (const path of pathsToCheck) {
+        try {
+          await Filesystem.stat({
+            path,
+            directory: Directory.Data,
+          });
+          this.localCacheIds.add(photoId);
+          return true;
+        } catch {
+          // Not on disk at this path
+        }
       }
     }
 
@@ -98,6 +172,7 @@ export class PhotoSyncQueue {
   async savePhotoToLocalDisk(
     photoId: string,
     jpegDataUrl: string,
+    relativePath?: string,
   ): Promise<string | undefined> {
     this.localCacheIds.add(photoId);
     if (isElectronDesktop()) {
@@ -107,13 +182,27 @@ export class PhotoSyncQueue {
     try {
       const base64 = toBase64Body(jpegDataUrl);
       if (!base64) return undefined;
+      const targetPath = relativePath?.trim() || `havoc_photos/${photoId}.jpg`;
+      const parentIdx = targetPath.lastIndexOf('/');
+      if (parentIdx > 0) {
+        const parentDir = targetPath.slice(0, parentIdx);
+        await Filesystem.mkdir({
+          path: parentDir,
+          directory: Directory.Data,
+          recursive: true,
+        }).catch(() => {});
+      }
       const res = await Filesystem.writeFile({
-        path: `havoc_photos/${photoId}.jpg`,
+        path: targetPath,
         data: base64,
         directory: Directory.Data,
         recursive: true,
       });
-      return res.uri;
+      const uriRes = await Filesystem.getUri({
+        path: targetPath,
+        directory: Directory.Data,
+      }).catch(() => ({ uri: res.uri }));
+      return uriRes.uri || res.uri;
     } catch {
       return undefined;
     }
@@ -163,17 +252,40 @@ export class PhotoSyncQueue {
     baseUrl: string,
     roomCode: string,
   ): Promise<boolean> {
-    if (!signal.photoId || this.queuedIds.has(signal.photoId)) {
+    if (!signal.photoId) {
       return false;
     }
-    const alreadyLocal = await this.hasLocalPhoto(signal.photoId);
+    const kind = signal.kind ?? (signal.pruningId ? 'PRUNING' : 'POINT');
+    if (this.queuedIds.has(signal.photoId)) {
+      const queued = this.queue.find((q) => q.photoId === signal.photoId);
+      if (queued) {
+        if (signal.pruningId) {
+          queued.kind = 'PRUNING';
+          queued.pruningId = signal.pruningId;
+        }
+        if (signal.projectId && !queued.projectId) queued.projectId = signal.projectId;
+        if (signal.fileName && !queued.fileName) queued.fileName = signal.fileName;
+        if (signal.relativePath && !queued.relativePath) queued.relativePath = signal.relativePath;
+      }
+      return false;
+    }
+    const alreadyLocal = await this.hasLocalPhoto(signal.photoId, {
+      kind,
+      relativePath: signal.relativePath,
+      pruningId: signal.pruningId,
+    });
     if (alreadyLocal) {
       return false;
     }
     this.queuedIds.add(signal.photoId);
     this.queue.push({
+      kind,
       pointId: signal.pointId,
+      pruningId: signal.pruningId,
+      projectId: signal.projectId,
       photoId: signal.photoId,
+      fileName: signal.fileName,
+      relativePath: signal.relativePath,
       baseUrl,
       roomCode,
     });
@@ -182,7 +294,15 @@ export class PhotoSyncQueue {
   }
 
   async enqueueMissingFromList(
-    items: Array<{ pointId: string; photoId: string }>,
+    items: Array<{
+      pointId: string;
+      photoId: string;
+      kind?: 'POINT' | 'PRUNING';
+      pruningId?: string;
+      projectId?: string;
+      fileName?: string;
+      relativePath?: string;
+    }>,
     baseUrl: string,
     roomCode: string,
   ): Promise<number> {
@@ -191,8 +311,13 @@ export class PhotoSyncQueue {
       const enqueued = await this.enqueueSignal(
         {
           type: 'NEW_PHOTO_AVAILABLE',
+          kind: item.kind,
           pointId: item.pointId,
+          pruningId: item.pruningId,
+          projectId: item.projectId,
           photoId: item.photoId,
+          fileName: item.fileName,
+          relativePath: item.relativePath,
         },
         baseUrl,
         roomCode,
@@ -202,6 +327,104 @@ export class PhotoSyncQueue {
     return added;
   }
 
+  private async fetchSingleItemDataUrl(item: QueuedDownloadItem): Promise<string | null> {
+    const relQuery = item.relativePath
+      ? `&relativePath=${encodeURIComponent(item.relativePath)}`
+      : '';
+    const primaryUrl = `${item.baseUrl}/photo?code=${encodeURIComponent(item.roomCode)}&photoId=${encodeURIComponent(item.photoId)}${relQuery}`;
+    try {
+      const res = await fetchWithTimeout(primaryUrl);
+      if (res.ok) {
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (ct.startsWith('image/')) {
+          const blob = await res.blob();
+          return await blobToDataUrl(blob);
+        }
+        const payload = (await res.json()) as {
+          photoId?: string;
+          dataUrl?: string;
+        };
+        if (payload?.dataUrl) {
+          return toJpegDataUrl(payload.dataUrl);
+        }
+      }
+    } catch {
+      // Fallback below
+    }
+
+    if (item.projectId && item.fileName) {
+      const safeService = item.projectId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const safeFile = item.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const subParam = item.kind === 'PRUNING' ? '&sub=podas' : '';
+      const mediaUrl = `${item.baseUrl}/media/download/${encodeURIComponent(safeService)}/${encodeURIComponent(safeFile)}?code=${encodeURIComponent(item.roomCode)}${subParam}`;
+      const mRes = await fetchWithTimeout(mediaUrl);
+      if (mRes.ok) {
+        const blob = await mRes.blob();
+        return await blobToDataUrl(blob);
+      }
+    }
+    return null;
+  }
+
+  private async applyDownloadedPruningPhoto(
+    item: QueuedDownloadItem,
+    dataUrl: string,
+    localFileUri: string | undefined,
+    resolvedRelPath: string,
+  ): Promise<void> {
+    if (!item.pruningId) return;
+    const pd = await db.prunings.get(item.pruningId);
+    if (!pd) return;
+
+    const isNativeDisk = Boolean(localFileUri) && Capacitor.isNativePlatform();
+    const previewUrl = resolvePreviewThumb(dataUrl, localFileUri);
+    const prevList = Array.isArray(pd.photos) ? pd.photos : [];
+    const foundIdx = prevList.findIndex((p) => p.id === item.photoId);
+
+    const updatedItem = {
+      ...(foundIdx >= 0
+        ? prevList[foundIdx]
+        : {
+            id: item.photoId,
+            projectId: pd.projectId,
+            timestamp: pd.createdAt,
+            utm: {
+              easting: pd.easting,
+              northing: pd.northing,
+              zone: 23,
+              hemisphere: 'S' as const,
+            },
+            caption: 'Foto da poda',
+          }),
+      projectId: pd.projectId,
+      dataUrl: isNativeDisk ? '' : dataUrl,
+      thumbnailDataUrl: isNativeDisk ? previewUrl : dataUrl,
+      localFileUri,
+      fileName: item.fileName || prevList[foundIdx]?.fileName || `${pd.code}_${item.photoId.slice(-6)}.jpg`,
+      relativePath: resolvedRelPath,
+      displayUrl: previewUrl,
+    };
+
+    const nextPhotos =
+      foundIdx >= 0
+        ? prevList.map((p, idx) => (idx === foundIdx ? updatedItem : p))
+        : [...prevList, updatedItem];
+
+    const first = nextPhotos[0];
+    const updatedPruning: PruningRecord = {
+      ...pd,
+      photos: nextPhotos,
+      photoFileName: first?.fileName ?? pd.photoFileName,
+      photoRelativePath: first?.relativePath ?? pd.photoRelativePath,
+      photoLocalFileUri: first?.localFileUri ?? pd.photoLocalFileUri,
+      photoDataUrl: isNativeDisk ? undefined : first?.dataUrl || pd.photoDataUrl,
+      photoThumbnailDataUrl: isNativeDisk
+        ? undefined
+        : first?.thumbnailDataUrl ?? pd.photoThumbnailDataUrl,
+    };
+    await db.prunings.put(updatedPruning);
+  }
+
   private async processNext(): Promise<void> {
     if (this.processing) return;
     this.processing = true;
@@ -209,72 +432,114 @@ export class PhotoSyncQueue {
       while (this.queue.length > 0) {
         const item = this.queue.shift()!;
         try {
-          if (await this.hasLocalPhoto(item.photoId)) {
+          if (
+            await this.hasLocalPhoto(item.photoId, {
+              kind: item.kind,
+              relativePath: item.relativePath,
+              pruningId: item.pruningId,
+            })
+          ) {
             continue;
           }
-          const url = `${item.baseUrl}/photo?code=${encodeURIComponent(item.roomCode)}&photoId=${encodeURIComponent(item.photoId)}`;
-          const res = await fetch(url);
-          if (!res.ok) continue;
-          const payload = (await res.json()) as {
-            photoId?: string;
-            dataUrl?: string;
-          };
-          if (!payload?.dataUrl) continue;
-          const dataUrl = toJpegDataUrl(payload.dataUrl);
+
+          const dataUrl = await this.fetchSingleItemDataUrl(item);
+          if (!dataUrl) continue;
+
+          const safeService = (item.projectId || 'srv').replace(/[^a-zA-Z0-9_-]/g, '_');
+          const defaultRelPath =
+            item.relativePath ||
+            (item.kind === 'PRUNING' && item.fileName
+              ? `havoc_media/${safeService}/podas/${item.fileName}`
+              : item.fileName
+                ? `havoc_media/${safeService}/${item.fileName}`
+                : `havoc_photos/${item.photoId}.jpg`);
+
           const localFileUri = await this.savePhotoToLocalDisk(
             item.photoId,
             dataUrl,
+            defaultRelPath,
           );
-          const thumbnailDataUrl = await createThumb200(dataUrl);
-          const existing = await db.photos.get(item.photoId);
-          if (existing) {
-            await db.photos.put({
-              ...existing,
-              dataUrl: Capacitor.isNativePlatform() && localFileUri ? '' : dataUrl,
-              thumbnailDataUrl,
-              localFileUri: localFileUri ?? existing.localFileUri,
-            });
+
+          if (item.kind === 'PRUNING') {
+            await this.applyDownloadedPruningPhoto(
+              item,
+              dataUrl,
+              localFileUri,
+              defaultRelPath,
+            );
+            this.onPhotoSynced?.(item.photoId, '', 'PRUNING', item.pruningId);
           } else {
-            const linkedPoint = item.pointId
-              ? await db.points.get(item.pointId)
-              : undefined;
-            if (linkedPoint) {
+            const isNativeDisk = Boolean(localFileUri) && Capacitor.isNativePlatform();
+            const thumbnailDataUrl = resolvePreviewThumb(dataUrl, localFileUri);
+            const existing = await db.photos.get(item.photoId);
+            if (existing) {
               await db.photos.put({
-                id: item.photoId,
-                projectId: linkedPoint.projectId,
-                pointId: item.pointId,
-                dataUrl: Capacitor.isNativePlatform() && localFileUri ? '' : dataUrl,
+                ...existing,
+                dataUrl: isNativeDisk ? '' : dataUrl,
                 thumbnailDataUrl,
-                localFileUri,
-                fileName: `${linkedPoint.code}_${item.photoId.slice(-6)}.jpg`,
-                relativePath: localFileUri ? `havoc_photos/${item.photoId}.jpg` : undefined,
-                watermark: {
-                  projectName: '',
-                  pointCode: linkedPoint.code,
-                  status: linkedPoint.status,
-                  easting: linkedPoint.easting,
-                  northing: linkedPoint.northing,
-                  utmZone: linkedPoint.utmZone,
-                  utmHemisphere: linkedPoint.utmHemisphere,
-                  elevation: linkedPoint.elevation,
-                  elevationSource: linkedPoint.elevationSource,
-                  lat: linkedPoint.lat,
-                  lng: linkedPoint.lng,
-                  accuracyM: linkedPoint.accuracyM,
-                  azimuthDeg: linkedPoint.azimuthDeg ?? 0,
-                  capturedAt: new Date().toISOString(),
-                  notes: '',
-                },
-                createdAt: new Date().toISOString(),
+                localFileUri: localFileUri ?? existing.localFileUri,
+                relativePath: existing.relativePath || defaultRelPath,
+                fileName: existing.fileName || item.fileName,
               });
+            } else {
+              const linkedPoint = item.pointId
+                ? await db.points.get(item.pointId)
+                : undefined;
+              if (linkedPoint) {
+                const fileName =
+                  item.fileName || `${linkedPoint.code}_${item.photoId.slice(-6)}.jpg`;
+                await db.photos.put({
+                  id: item.photoId,
+                  projectId: linkedPoint.projectId,
+                  pointId: item.pointId,
+                  dataUrl: isNativeDisk ? '' : dataUrl,
+                  thumbnailDataUrl,
+                  localFileUri,
+                  fileName,
+                  relativePath: localFileUri ? defaultRelPath : undefined,
+                  watermark: {
+                    projectName: '',
+                    pointCode: linkedPoint.code,
+                    status: linkedPoint.status,
+                    easting: linkedPoint.easting,
+                    northing: linkedPoint.northing,
+                    utmZone: linkedPoint.utmZone,
+                    utmHemisphere: linkedPoint.utmHemisphere,
+                    elevation: linkedPoint.elevation,
+                    elevationSource: linkedPoint.elevationSource,
+                    lat: linkedPoint.lat,
+                    lng: linkedPoint.lng,
+                    accuracyM: linkedPoint.accuracyM,
+                    azimuthDeg: linkedPoint.azimuthDeg ?? 0,
+                    capturedAt: new Date().toISOString(),
+                    notes: '',
+                  },
+                  createdAt: new Date().toISOString(),
+                });
+                if (Array.isArray(linkedPoint.photos) && localFileUri) {
+                  const updatedRefs = linkedPoint.photos.map((r) =>
+                    r.id === item.photoId
+                      ? {
+                          ...r,
+                          uri: localFileUri,
+                          displayUrl: thumbnailDataUrl,
+                          relativePath: r.relativePath || defaultRelPath,
+                          fileName: r.fileName || fileName,
+                        }
+                      : r,
+                  );
+                  await db.points.put({ ...linkedPoint, photos: updatedRefs });
+                }
+              }
             }
+            this.onPhotoSynced?.(item.photoId, item.pointId, 'POINT');
           }
-          this.onPhotoSynced?.(item.photoId, item.pointId);
         } catch {
           // Keep going with the next photo in queue
         } finally {
           this.queuedIds.delete(item.photoId);
         }
+        await new Promise<void>((r) => setTimeout(r, 40));
       }
     } finally {
       this.processing = false;
@@ -348,48 +613,62 @@ async function readLocalMediaBase64(relativePath: string, photoId: string): Prom
   return null;
 }
 
+let flushingMediaPromise: Promise<number> | null = null;
+
 /**
- * Envia arquivos físicos da fila `pendingMediaSync` via POST `/media/upload`.
+ * Envia arquivos físicos da fila `pendingMediaSync` estritamente um por vez via POST `/media/upload`.
  */
 export async function flushPendingMediaSync(
   baseUrl: string,
   roomCode: string,
 ): Promise<number> {
-  const items = loadPendingMediaSync();
-  if (items.length === 0) return 0;
-  let uploaded = 0;
-  const remaining: PendingMediaSyncItem[] = [];
-
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    try {
-      const base64 = await readLocalMediaBase64(item.relativePath, item.photoId);
-      if (!base64) {
-        continue;
-      }
-      const url = `${baseUrl}/media/upload?code=${encodeURIComponent(roomCode)}&serviceId=${encodeURIComponent(item.serviceId)}&fileName=${encodeURIComponent(item.fileName)}`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          photoId: item.photoId,
-          pointId: item.pointId,
-          base64,
-        }),
-      });
-      if (!res.ok) {
-        remaining.push(item);
-        continue;
-      }
-      uploaded += 1;
-    } catch {
-      remaining.push(...items.slice(i));
-      break;
-    }
+  if (flushingMediaPromise) {
+    return flushingMediaPromise;
   }
+  flushingMediaPromise = (async () => {
+    const items = loadPendingMediaSync();
+    if (items.length === 0) return 0;
+    let uploaded = 0;
+    const remaining: PendingMediaSyncItem[] = [];
 
-  savePendingMediaSync(remaining);
-  return uploaded;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      try {
+        const base64 = await readLocalMediaBase64(item.relativePath, item.photoId);
+        if (!base64) {
+          continue;
+        }
+        const subParam = item.relativePath.includes('/podas/') ? '&sub=podas' : '';
+        const url = `${baseUrl}/media/upload?code=${encodeURIComponent(roomCode)}&serviceId=${encodeURIComponent(item.serviceId)}&fileName=${encodeURIComponent(item.fileName)}${subParam}`;
+        const res = await fetchWithTimeout(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            photoId: item.photoId,
+            pointId: item.pointId,
+            base64,
+          }),
+        });
+        if (!res.ok) {
+          remaining.push(item);
+          continue;
+        }
+        uploaded += 1;
+      } catch {
+        remaining.push(...items.slice(i));
+        break;
+      }
+    }
+
+    savePendingMediaSync(remaining);
+    return uploaded;
+  })();
+
+  try {
+    return await flushingMediaPromise;
+  } finally {
+    flushingMediaPromise = null;
+  }
 }
 
 /**
@@ -423,16 +702,10 @@ export async function downloadMediaFromPeer(
   }
 
   const url = `${baseUrl}/media/download/${encodeURIComponent(safeService)}/${encodeURIComponent(safeFile)}?code=${encodeURIComponent(roomCode)}`;
-  const res = await fetch(url);
+  const res = await fetchWithTimeout(url);
   if (!res.ok) return null;
   const blob = await res.blob();
-  const base64DataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () =>
-      typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('read fail'));
-    reader.onerror = () => reject(new Error('read err'));
-    reader.readAsDataURL(blob);
-  });
+  const base64DataUrl = await blobToDataUrl(blob);
   const base64Body = toBase64Body(base64DataUrl);
   let localFileUri: string | undefined;
 
@@ -456,7 +729,7 @@ export async function downloadMediaFromPeer(
   }
 
   const existing = await db.photos.get(photoId);
-  const thumb = await createThumb200(base64DataUrl);
+  const thumb = resolvePreviewThumb(base64DataUrl, localFileUri);
   if (!existing) {
     await db.photos.put({
       id: photoId,
@@ -517,7 +790,7 @@ export async function uploadSinglePhotoAndSignal(
     ));
   if (!dataUrl) return;
 
-  await fetch(
+  await fetchWithTimeout(
     `${baseUrl}/photo?code=${encodeURIComponent(roomCode)}&photoId=${encodeURIComponent(photo.id)}`,
     {
       method: 'POST',
@@ -532,10 +805,64 @@ export async function uploadSinglePhotoAndSignal(
 
   const signal: NewPhotoAvailableSignal = {
     type: 'NEW_PHOTO_AVAILABLE',
+    kind: 'POINT',
     pointId: photo.pointId,
     photoId: photo.id,
+    fileName: photo.fileName,
+    relativePath: photo.relativePath,
   };
-  await fetch(`${baseUrl}/photo-signal?code=${encodeURIComponent(roomCode)}`, {
+  await fetchWithTimeout(`${baseUrl}/photo-signal?code=${encodeURIComponent(roomCode)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(signal),
+  });
+}
+
+/**
+ * Envia uma única foto de poda para o Host e emite sinal leve `NEW_PHOTO_AVAILABLE` (`kind: 'PRUNING'`).
+ */
+export async function uploadSinglePruningPhotoAndSignal(
+  baseUrl: string,
+  roomCode: string,
+  desc: PruningSyncPhotoDescriptor,
+): Promise<void> {
+  const dataUrl = await readPhotoDataUrlFromDisk({
+    id: desc.photoId,
+    dataUrl: desc.dataUrl,
+    relativePath: desc.relativePath,
+    localFileUri: desc.localFileUri,
+    fileName: desc.fileName,
+    projectId: desc.projectId,
+  });
+  if (!dataUrl) return;
+
+  await fetchWithTimeout(
+    `${baseUrl}/photo?code=${encodeURIComponent(roomCode)}&photoId=${encodeURIComponent(desc.photoId)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        photoId: desc.photoId,
+        pruningId: desc.pruningId,
+        projectId: desc.projectId,
+        fileName: desc.fileName,
+        relativePath: desc.relativePath,
+        dataUrl,
+      }),
+    },
+  );
+
+  const signal: NewPhotoAvailableSignal = {
+    type: 'NEW_PHOTO_AVAILABLE',
+    kind: 'PRUNING',
+    pointId: '',
+    pruningId: desc.pruningId,
+    projectId: desc.projectId,
+    photoId: desc.photoId,
+    fileName: desc.fileName,
+    relativePath: desc.relativePath,
+  };
+  await fetchWithTimeout(`${baseUrl}/photo-signal?code=${encodeURIComponent(roomCode)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(signal),

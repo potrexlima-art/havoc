@@ -1,11 +1,19 @@
 package com.havoc.topografia;
 
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.media.MediaScannerConnection;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -18,23 +26,28 @@ import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 @CapacitorPlugin(name = "HavocLocalSync")
 public class LocalSyncPlugin extends Plugin {
+    private static final int MAX_BODY_BYTES = 15 * 1024 * 1024;
+    private static final int STREAM_CHUNK_SIZE = 16 * 1024;
+
     private volatile ServerSocket serverSocket;
     private volatile Thread acceptThread;
+    private volatile ExecutorService clientPool;
     private volatile String hostRoomCode = "";
     private volatile String hostPayloadJson = "{}";
-    private final ConcurrentHashMap<String, String> photoSignals = new ConcurrentHashMap<>();
     private final AtomicInteger deltaSeq = new AtomicInteger(0);
     private final List<DeltaEntry> deltaLog = Collections.synchronizedList(new ArrayList<>());
 
@@ -62,14 +75,33 @@ public class LocalSyncPlugin extends Plugin {
         return new File(getPhotoCacheDir(), safeId + ".json");
     }
 
-    private void writeCacheFile(File file, String content) throws IOException {
-        try (FileOutputStream fos = new FileOutputStream(file)) {
-            fos.write(content.getBytes(StandardCharsets.UTF_8));
+    private File resolveSafeFilesDirChild(String relativePath) {
+        if (relativePath == null || relativePath.trim().isEmpty()) return null;
+        String clean = relativePath.replace("\\", "/").replaceAll("^/+", "");
+        if (clean.contains("..")) return null;
+        File baseDir = getContext().getFilesDir();
+        File candidate = new File(baseDir, clean);
+        try {
+            String baseCanonical = baseDir.getCanonicalPath();
+            String candCanonical = candidate.getCanonicalPath();
+            if (!candCanonical.startsWith(baseCanonical + File.separator)) {
+                return null;
+            }
+            return candidate;
+        } catch (IOException ignored) {
+            return null;
         }
     }
 
-    private String readCacheFile(File file) throws IOException {
-        byte[] buf = new byte[(int) file.length()];
+    private void writeCacheBytes(File file, byte[] data) throws IOException {
+        try (FileOutputStream fos = new FileOutputStream(file)) {
+            fos.write(data);
+        }
+    }
+
+    private byte[] readFileBytes(File file) throws IOException {
+        int len = (int) Math.min(Integer.MAX_VALUE, file.length());
+        byte[] buf = new byte[len];
         try (FileInputStream fis = new FileInputStream(file)) {
             int read = 0;
             while (read < buf.length) {
@@ -77,7 +109,12 @@ public class LocalSyncPlugin extends Plugin {
                 if (r == -1) break;
                 read += r;
             }
-            return new String(buf, 0, read, StandardCharsets.UTF_8);
+            if (read != buf.length) {
+                byte[] trimmed = new byte[read];
+                System.arraycopy(buf, 0, trimmed, 0, read);
+                return trimmed;
+            }
+            return buf;
         }
     }
 
@@ -109,6 +146,102 @@ public class LocalSyncPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void savePhotoToGallery(PluginCall call) {
+        String rawName = call.getString("fileName", "Havoc_" + System.currentTimeMillis() + ".jpg");
+        String safeName = rawName == null
+                ? "Havoc_" + System.currentTimeMillis() + ".jpg"
+                : rawName.replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (!safeName.toLowerCase().endsWith(".jpg") && !safeName.toLowerCase().endsWith(".jpeg") && !safeName.toLowerCase().endsWith(".png")) {
+            safeName = safeName + ".jpg";
+        }
+        String relativePath = call.getString("relativePath");
+        String base64 = call.getString("base64", "");
+
+        try {
+            byte[] jpegBytes = null;
+            if (relativePath != null && !relativePath.trim().isEmpty()) {
+                File diskFile = resolveSafeFilesDirChild(relativePath);
+                if (diskFile != null && diskFile.exists() && diskFile.isFile()) {
+                    jpegBytes = readFileBytes(diskFile);
+                }
+            }
+            if ((jpegBytes == null || jpegBytes.length == 0) && base64 != null && !base64.trim().isEmpty()) {
+                String cleanB64 = base64.trim();
+                int commaIdx = cleanB64.indexOf(',');
+                if (commaIdx >= 0) {
+                    cleanB64 = cleanB64.substring(commaIdx + 1);
+                }
+                jpegBytes = android.util.Base64.decode(cleanB64, android.util.Base64.DEFAULT);
+            }
+            if (jpegBytes == null || jpegBytes.length == 0) {
+                call.reject("Imagem vazia ou não encontrada para salvar na Galeria.");
+                return;
+            }
+
+            String publicRelative = "Pictures/Havoc/" + safeName;
+            String savedUriStr = "";
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentResolver resolver = getContext().getContentResolver();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Images.Media.DISPLAY_NAME, safeName);
+                values.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+                values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Havoc");
+                values.put(MediaStore.Images.Media.IS_PENDING, 1);
+
+                Uri itemUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                if (itemUri == null) {
+                    call.reject("Falha ao criar entrada no MediaStore da Galeria.");
+                    return;
+                }
+                try {
+                    try (OutputStream os = resolver.openOutputStream(itemUri)) {
+                        if (os == null) {
+                            throw new IOException("OutputStream indisponível para MediaStore.");
+                        }
+                        os.write(jpegBytes);
+                        os.flush();
+                    }
+                    ContentValues publishValues = new ContentValues();
+                    publishValues.put(MediaStore.Images.Media.IS_PENDING, 0);
+                    resolver.update(itemUri, publishValues, null, null);
+                    savedUriStr = itemUri.toString();
+                } catch (Throwable writeErr) {
+                    try {
+                        resolver.delete(itemUri, null, null);
+                    } catch (Throwable ignored) {
+                    }
+                    throw writeErr;
+                }
+            } else {
+                File picsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
+                File havocDir = new File(picsDir, "Havoc");
+                if (!havocDir.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    havocDir.mkdirs();
+                }
+                File outFile = new File(havocDir, safeName);
+                writeCacheBytes(outFile, jpegBytes);
+                savedUriStr = Uri.fromFile(outFile).toString();
+                MediaScannerConnection.scanFile(
+                        getContext(),
+                        new String[]{outFile.getAbsolutePath()},
+                        new String[]{"image/jpeg"},
+                        null
+                );
+            }
+
+            JSObject ret = new JSObject();
+            ret.put("saved", true);
+            ret.put("path", publicRelative);
+            ret.put("uri", savedUriStr);
+            call.resolve(ret);
+        } catch (Throwable err) {
+            call.reject("Erro ao salvar foto na Galeria: " + (err.getMessage() != null ? err.getMessage() : "falha de permissão"));
+        }
+    }
+
+    @PluginMethod
     public void startHost(PluginCall call) {
         int port = call.getInt("port", 8765);
         hostRoomCode = call.getString("roomCode", "123456");
@@ -121,12 +254,21 @@ public class LocalSyncPlugin extends Plugin {
 
         try {
             serverSocket = new ServerSocket(port);
+            clientPool = Executors.newFixedThreadPool(4);
             acceptThread = new Thread(() -> {
                 while (serverSocket != null && !serverSocket.isClosed()) {
                     try {
                         Socket client = serverSocket.accept();
-                        new Thread(() -> handleClient(client)).start();
-                    } catch (IOException ignored) {
+                        ExecutorService pool = clientPool;
+                        if (pool != null && !pool.isShutdown()) {
+                            pool.execute(() -> handleClient(client));
+                        } else {
+                            try {
+                                client.close();
+                            } catch (IOException ignored) {
+                            }
+                        }
+                    } catch (Throwable ignored) {
                         break;
                     }
                 }
@@ -189,25 +331,32 @@ public class LocalSyncPlugin extends Plugin {
             }
         } catch (IOException ignored) {
         }
+        try {
+            if (clientPool != null) {
+                clientPool.shutdownNow();
+                clientPool = null;
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private void handleClient(Socket client) {
         try (Socket sock = client) {
-            sock.setSoTimeout(10000);
-            InputStream in = sock.getInputStream();
+            sock.setSoTimeout(15000);
+            BufferedInputStream in = new BufferedInputStream(sock.getInputStream(), 8192);
             ByteArrayOutputStream headerBuf = new ByteArrayOutputStream();
-            int prev = -1, cur, emptyCount = 0;
-            byte[] one = new byte[1];
-            int contentLength = 0;
+            int b;
+            int matchState = 0;
 
-            StringBuilder reqLineAndHeaders = new StringBuilder();
-            while (in.read(one) != -1) {
-                headerBuf.write(one[0]);
-                char ch = (char) (one[0] & 0xFF);
-                reqLineAndHeaders.append(ch);
-                String s = reqLineAndHeaders.toString();
-                if (s.endsWith("\r\n\r\n")) {
-                    break;
+            while ((b = in.read()) != -1) {
+                headerBuf.write(b);
+                if (b == '\r' && (matchState == 0 || matchState == 2)) {
+                    matchState++;
+                } else if (b == '\n' && (matchState == 1 || matchState == 3)) {
+                    matchState++;
+                    if (matchState == 4) break;
+                } else {
+                    matchState = (b == '\r') ? 1 : 0;
                 }
                 if (headerBuf.size() > 32768) break;
             }
@@ -219,6 +368,7 @@ public class LocalSyncPlugin extends Plugin {
             String method = parts.length > 0 ? parts[0] : "GET";
             String path = parts.length > 1 ? parts[1] : "/";
 
+            int contentLength = 0;
             for (String ln : lines) {
                 if (ln.toLowerCase().startsWith("content-length:")) {
                     try {
@@ -228,9 +378,13 @@ public class LocalSyncPlugin extends Plugin {
                 }
             }
 
-            String body = "";
+            if (contentLength > MAX_BODY_BYTES) {
+                sendResponse(sock.getOutputStream(), 413, "Payload Too Large", "{\"error\":\"Payload excede limite seguro\"}");
+                return;
+            }
+
             byte[] bodyBytes = new byte[0];
-            if (contentLength > 0 && contentLength < 25 * 1024 * 1024) {
+            if (contentLength > 0) {
                 bodyBytes = new byte[contentLength];
                 int readTotal = 0;
                 while (readTotal < contentLength) {
@@ -243,9 +397,6 @@ public class LocalSyncPlugin extends Plugin {
                     System.arraycopy(bodyBytes, 0, trimmed, 0, readTotal);
                     bodyBytes = trimmed;
                 }
-                if (!path.startsWith("/media/upload")) {
-                    body = new String(bodyBytes, StandardCharsets.UTF_8);
-                }
             }
 
             if ("OPTIONS".equalsIgnoreCase(method)) {
@@ -253,11 +404,7 @@ public class LocalSyncPlugin extends Plugin {
                 return;
             }
 
-            String codeParam = "";
-            int qIdx = path.indexOf("code=");
-            if (qIdx >= 0) {
-                codeParam = path.substring(qIdx + 5).split("&")[0];
-            }
+            String codeParam = extractQueryParam(path, "code");
 
             if (path.startsWith("/ping")) {
                 sendResponse(sock.getOutputStream(), 200, "OK", "{\"ok\":true,\"roomCode\":\"" + hostRoomCode + "\"}");
@@ -272,6 +419,11 @@ public class LocalSyncPlugin extends Plugin {
             if (path.startsWith("/package")) {
                 sendResponse(sock.getOutputStream(), 200, "OK", hostPayloadJson);
                 return;
+            }
+
+            String body = "";
+            if (bodyBytes.length > 0 && !path.startsWith("/media/upload") && !path.startsWith("/photo?")) {
+                body = new String(bodyBytes, StandardCharsets.UTF_8);
             }
 
             if (path.startsWith("/push") && "POST".equalsIgnoreCase(method)) {
@@ -305,10 +457,10 @@ public class LocalSyncPlugin extends Plugin {
                 }
                 if ("GET".equalsIgnoreCase(method)) {
                     int since = 0;
-                    int sIdx = path.indexOf("since=");
-                    if (sIdx >= 0) {
+                    String sinceParam = extractQueryParam(path, "since");
+                    if (!sinceParam.isEmpty()) {
                         try {
-                            since = Integer.parseInt(path.substring(sIdx + 6).split("&")[0]);
+                            since = Integer.parseInt(sinceParam);
                         } catch (NumberFormatException ignored) {
                         }
                     }
@@ -340,19 +492,14 @@ public class LocalSyncPlugin extends Plugin {
             }
 
             if (path.startsWith("/photo")) {
-                String photoId = "";
-                int pIdx = path.indexOf("photoId=");
-                if (pIdx >= 0) {
-                    photoId = path.substring(pIdx + 8).split("&")[0];
-                }
+                String photoId = extractQueryParam(path, "photoId");
                 if (photoId.isEmpty()) {
                     sendResponse(sock.getOutputStream(), 400, "Bad Request", "{\"error\":\"photoId ausente\"}");
                     return;
                 }
                 File photoFile = getPhotoCacheFile(photoId);
                 if ("POST".equalsIgnoreCase(method)) {
-                    writeCacheFile(photoFile, body);
-                    photoSignals.put(photoId, body);
+                    writeCacheBytes(photoFile, bodyBytes);
                     JSObject ev = new JSObject();
                     ev.put("photoId", photoId);
                     notifyListeners("photoSignalReceived", ev);
@@ -360,11 +507,23 @@ public class LocalSyncPlugin extends Plugin {
                     return;
                 }
                 if ("GET".equalsIgnoreCase(method)) {
-                    if (photoFile.exists()) {
-                        sendResponse(sock.getOutputStream(), 200, "OK", readCacheFile(photoFile));
-                    } else {
-                        sendResponse(sock.getOutputStream(), 404, "Not Found", "{\"error\":\"Foto não encontrada\"}");
+                    if (photoFile.exists() && photoFile.isFile()) {
+                        sendFileResponse(sock.getOutputStream(), 200, "OK", "application/json; charset=utf-8", photoFile);
+                        return;
                     }
+                    String relParam = extractQueryParam(path, "relativePath");
+                    File relFile = resolveSafeFilesDirChild(relParam);
+                    if (relFile != null && relFile.exists() && relFile.isFile()) {
+                        sendFileResponse(sock.getOutputStream(), 200, "OK", "image/jpeg", relFile);
+                        return;
+                    }
+                    String safeId = photoId.replaceAll("[^a-zA-Z0-9._-]", "_");
+                    File legacyPhoto = resolveSafeFilesDirChild("havoc_photos/" + safeId + ".jpg");
+                    if (legacyPhoto != null && legacyPhoto.exists() && legacyPhoto.isFile()) {
+                        sendFileResponse(sock.getOutputStream(), 200, "OK", "image/jpeg", legacyPhoto);
+                        return;
+                    }
+                    sendResponse(sock.getOutputStream(), 404, "Not Found", "{\"error\":\"Foto não encontrada\"}");
                     return;
                 }
             }
@@ -372,11 +531,13 @@ public class LocalSyncPlugin extends Plugin {
             if (path.startsWith("/media/upload") && "POST".equalsIgnoreCase(method)) {
                 String serviceIdParam = extractQueryParam(path, "serviceId").replaceAll("[^a-zA-Z0-9_-]", "_");
                 String fileNameParam = extractQueryParam(path, "fileName").replaceAll("[^a-zA-Z0-9._-]", "_");
+                String subParam = extractQueryParam(path, "sub").replaceAll("[^a-zA-Z0-9_-]", "_");
                 if (serviceIdParam.isEmpty() || fileNameParam.isEmpty()) {
                     sendResponse(sock.getOutputStream(), 400, "Bad Request", "{\"error\":\"serviceId ou fileName ausente\"}");
                     return;
                 }
-                File mediaDir = new File(new File(getContext().getFilesDir(), "havoc_media"), serviceIdParam);
+                File serviceMediaDir = new File(new File(getContext().getFilesDir(), "havoc_media"), serviceIdParam);
+                File mediaDir = "podas".equals(subParam) ? new File(serviceMediaDir, "podas") : serviceMediaDir;
                 if (!mediaDir.exists()) {
                     //noinspection ResultOfMethodCallIgnored
                     mediaDir.mkdirs();
@@ -397,7 +558,9 @@ public class LocalSyncPlugin extends Plugin {
                 try (FileOutputStream fos = new FileOutputStream(targetFile)) {
                     fos.write(bytesToWrite);
                 }
-                String relPath = "havoc_media/" + serviceIdParam + "/" + fileNameParam;
+                String relPath = "podas".equals(subParam)
+                        ? "havoc_media/" + serviceIdParam + "/podas/" + fileNameParam
+                        : "havoc_media/" + serviceIdParam + "/" + fileNameParam;
                 JSObject ev = new JSObject();
                 ev.put("serviceId", serviceIdParam);
                 ev.put("fileName", fileNameParam);
@@ -411,21 +574,22 @@ public class LocalSyncPlugin extends Plugin {
                 String cleanPath = path.split("\\?")[0];
                 String suffix = cleanPath.substring("/media/download/".length());
                 String[] segs = suffix.split("/");
+                String subParam = extractQueryParam(path, "sub").replaceAll("[^a-zA-Z0-9_-]", "_");
                 if (segs.length >= 2) {
                     String safeService = segs[0].replaceAll("[^a-zA-Z0-9_-]", "_");
                     String safeFile = segs[1].replaceAll("[^a-zA-Z0-9._-]", "_");
-                    File targetFile = new File(new File(new File(getContext().getFilesDir(), "havoc_media"), safeService), safeFile);
-                    if (targetFile.exists()) {
-                        byte[] imgBytes = new byte[(int) targetFile.length()];
-                        try (FileInputStream fis = new FileInputStream(targetFile)) {
-                            int rTotal = 0;
-                            while (rTotal < imgBytes.length) {
-                                int r = fis.read(imgBytes, rTotal, imgBytes.length - rTotal);
-                                if (r == -1) break;
-                                rTotal += r;
-                            }
+                    File serviceDir = new File(new File(getContext().getFilesDir(), "havoc_media"), safeService);
+                    File targetFile = "podas".equals(subParam)
+                            ? new File(new File(serviceDir, "podas"), safeFile)
+                            : new File(serviceDir, safeFile);
+                    if (!targetFile.exists()) {
+                        File podaFallback = new File(new File(serviceDir, "podas"), safeFile);
+                        if (podaFallback.exists()) {
+                            targetFile = podaFallback;
                         }
-                        sendBinaryResponse(sock.getOutputStream(), 200, "OK", "image/jpeg", imgBytes);
+                    }
+                    if (targetFile.exists() && targetFile.isFile()) {
+                        sendFileResponse(sock.getOutputStream(), 200, "OK", "image/jpeg", targetFile);
                         return;
                     }
                 }
@@ -434,29 +598,49 @@ public class LocalSyncPlugin extends Plugin {
             }
 
             sendResponse(sock.getOutputStream(), 404, "Not Found", "{\"error\":\"Not found\"}");
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
     }
 
     private String extractQueryParam(String path, String key) {
-        int qIdx = path.indexOf(key + "=");
-        if (qIdx < 0) return "";
-        String tail = path.substring(qIdx + key.length() + 1);
-        int amp = tail.indexOf('&');
-        return amp >= 0 ? tail.substring(0, amp) : tail;
+        int qMark = path.indexOf('?');
+        if (qMark < 0) return "";
+        String query = path.substring(qMark + 1);
+        for (String pair : query.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) {
+                String k = pair.substring(0, eq);
+                if (key.equals(k)) {
+                    String rawVal = pair.substring(eq + 1);
+                    try {
+                        return URLDecoder.decode(rawVal, StandardCharsets.UTF_8.name());
+                    } catch (Exception ignored) {
+                        return rawVal;
+                    }
+                }
+            }
+        }
+        return "";
     }
 
-    private void sendBinaryResponse(OutputStream out, int status, String statusText, String contentType, byte[] bytes) throws IOException {
+    private void sendFileResponse(OutputStream out, int status, String statusText, String contentType, File file) throws IOException {
+        long totalLen = file.length();
         String headers =
             "HTTP/1.1 " + status + " " + statusText + "\r\n" +
             "Content-Type: " + contentType + "\r\n" +
             "Access-Control-Allow-Origin: *\r\n" +
             "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
             "Access-Control-Allow-Headers: Content-Type\r\n" +
-            "Content-Length: " + bytes.length + "\r\n" +
+            "Content-Length: " + totalLen + "\r\n" +
             "Connection: close\r\n\r\n";
         out.write(headers.getBytes(StandardCharsets.UTF_8));
-        if (bytes.length > 0) out.write(bytes);
+        byte[] chunk = new byte[STREAM_CHUNK_SIZE];
+        try (FileInputStream fis = new FileInputStream(file)) {
+            int r;
+            while ((r = fis.read(chunk)) != -1) {
+                out.write(chunk, 0, r);
+            }
+        }
         out.flush();
     }
 

@@ -1,16 +1,20 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { getElectronAPI } from '../utils/nativePlatform';
 import {
+  collectPruningSyncPhotoDescriptors,
   exportLightweightSyncPackage,
   mergeHavocPackage,
   parseHavocPackageText,
   upsertServiceFromHostPackage,
   type MergeHavocPackageResult,
+  type PruningSyncPhotoDescriptor,
   type SyncPackageHeader,
 } from './havocPackage';
+import { getPruningPhotos } from './photoAttachments';
 import {
   globalPhotoSyncQueue,
   uploadSinglePhotoAndSignal,
+  uploadSinglePruningPhotoAndSignal,
   type NewPhotoAvailableSignal,
 } from './photoSyncQueue';
 import type { FieldPhoto } from '../types/models';
@@ -29,7 +33,8 @@ export type CanvasUpdateEntity =
   | 'vectorDrawing'
   | 'fence'
   | 'annotation'
-  | 'cemigBlock';
+  | 'cemigBlock'
+  | 'pruning';
 
 export interface CanvasUpdatePayload {
   entity: CanvasUpdateEntity;
@@ -163,6 +168,11 @@ interface HavocLocalSyncPlugin {
   updateHostPayload(opts: { payloadJson: string }): Promise<void>;
   publishHostDelta?: (opts: { deltaJson: string }) => Promise<{ seq?: number }>;
   stopHost(): Promise<void>;
+  savePhotoToGallery?: (opts: {
+    fileName: string;
+    base64?: string;
+    relativePath?: string;
+  }) => Promise<{ saved: boolean; path: string; uri?: string }>;
   addListener(
     eventName: 'syncPayloadReceived',
     cb: (data: { json: string }) => void,
@@ -182,6 +192,36 @@ interface HavocLocalSyncPlugin {
 }
 
 const HavocLocalSync = registerPlugin<HavocLocalSyncPlugin>('HavocLocalSync');
+
+export async function savePhotoToGalleryNative(opts: {
+  fileName: string;
+  base64?: string;
+  relativePath?: string;
+}): Promise<{ saved: boolean; path: string; uri?: string } | null> {
+  if (!Capacitor.isNativePlatform() || typeof HavocLocalSync.savePhotoToGallery !== 'function') {
+    return null;
+  }
+  return HavocLocalSync.savePhotoToGallery(opts);
+}
+
+const SYNC_HTTP_TIMEOUT_MS = 15000;
+
+async function fetchSyncWithTimeout(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = SYNC_HTTP_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export interface LocalSyncHostSession {
   mode: 'NATIVE_ANDROID' | 'ELECTRON_LAN' | 'VITE_LAN';
@@ -212,21 +252,54 @@ export function parseSyncQrPayload(
 }
 
 const stagedHostPhotoIds = new Set<string>();
+let hostStagingInFlight = false;
+let pendingHostStagingRequest: {
+  baseUrl: string;
+  roomCode: string;
+  photos: FieldPhoto[];
+  pruningPhotos: PruningSyncPhotoDescriptor[];
+} | null = null;
 
 async function stageLocalPhotosOnHost(
   baseUrl: string,
   roomCode: string,
   photos: FieldPhoto[],
+  pruningPhotos: PruningSyncPhotoDescriptor[] = [],
 ): Promise<void> {
-  for (const ph of photos) {
-    if (stagedHostPhotoIds.has(ph.id)) continue;
-    if (!ph.dataUrl && !ph.localFileUri) continue;
-    try {
-      await uploadSinglePhotoAndSignal(baseUrl, roomCode, ph);
-      stagedHostPhotoIds.add(ph.id);
-    } catch {
-      // retry on next sync cycle
+  pendingHostStagingRequest = { baseUrl, roomCode, photos, pruningPhotos };
+  if (hostStagingInFlight) return;
+  hostStagingInFlight = true;
+  try {
+    while (pendingHostStagingRequest) {
+      const req = pendingHostStagingRequest;
+      pendingHostStagingRequest = null;
+
+      for (const ph of req.photos) {
+        if (stagedHostPhotoIds.has(ph.id)) continue;
+        if (!ph.dataUrl && !ph.localFileUri && !ph.relativePath) continue;
+        try {
+          await uploadSinglePhotoAndSignal(req.baseUrl, req.roomCode, ph);
+          stagedHostPhotoIds.add(ph.id);
+        } catch {
+          // retry on next sync cycle
+        }
+        await new Promise<void>((r) => setTimeout(r, 40));
+      }
+
+      for (const pdPh of req.pruningPhotos) {
+        if (stagedHostPhotoIds.has(pdPh.photoId)) continue;
+        if (!pdPh.dataUrl && !pdPh.localFileUri && !pdPh.relativePath) continue;
+        try {
+          await uploadSinglePruningPhotoAndSignal(req.baseUrl, req.roomCode, pdPh);
+          stagedHostPhotoIds.add(pdPh.photoId);
+        } catch {
+          // retry on next sync cycle
+        }
+        await new Promise<void>((r) => setTimeout(r, 40));
+      }
     }
+  } finally {
+    hostStagingInFlight = false;
   }
 }
 
@@ -237,7 +310,7 @@ export async function startLocalSyncHost(
   syncHeader?: SyncEnvelopeHeader,
 ): Promise<LocalSyncHostSession> {
   stagedHostPhotoIds.clear();
-  const { json, fullPhotos } = await exportLightweightSyncPackage(
+  const { json, fullPhotos, pruningPhotos } = await exportLightweightSyncPackage(
     projectId,
     syncHeader,
   );
@@ -249,7 +322,7 @@ export async function startLocalSyncHost(
       payloadJson: json,
     });
     const baseUrl = `http://${res.ip}:${res.port}`;
-    void stageLocalPhotosOnHost(baseUrl, res.roomCode, fullPhotos);
+    void stageLocalPhotosOnHost(baseUrl, res.roomCode, fullPhotos, pruningPhotos);
     return {
       mode: 'NATIVE_ANDROID',
       ip: res.ip,
@@ -268,7 +341,7 @@ export async function startLocalSyncHost(
       payloadJson: json,
     });
     const baseUrl = `http://${res.ip}:${res.port}`;
-    void stageLocalPhotosOnHost(baseUrl, res.roomCode, fullPhotos);
+    void stageLocalPhotosOnHost(baseUrl, res.roomCode, fullPhotos, pruningPhotos);
     return {
       mode: 'ELECTRON_LAN',
       ip: res.ip,
@@ -280,20 +353,20 @@ export async function startLocalSyncHost(
   }
 
   // Desktop Vite middleware fallback
-  const pingRes = await fetch('/api/havoc-sync/ping');
+  const pingRes = await fetchSyncWithTimeout('/api/havoc-sync/ping');
   let lanIp = window.location.hostname;
   if (pingRes.ok) {
     const info = (await pingRes.json()) as { ip?: string };
     if (info.ip) lanIp = info.ip;
   }
-  await fetch(`/api/havoc-sync/push?code=${encodeURIComponent(roomCode)}`, {
+  await fetchSyncWithTimeout(`/api/havoc-sync/push?code=${encodeURIComponent(roomCode)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: json,
   });
   const locPort = Number(window.location.port || 5173);
   const baseUrl = `http://${lanIp}:${locPort}/api/havoc-sync`;
-  void stageLocalPhotosOnHost('/api/havoc-sync', roomCode, fullPhotos);
+  void stageLocalPhotosOnHost('/api/havoc-sync', roomCode, fullPhotos, pruningPhotos);
   return {
     mode: 'VITE_LAN',
     ip: lanIp,
@@ -309,21 +382,21 @@ export async function updateLocalSyncHostPackage(
   projectId: string,
   syncHeader?: SyncEnvelopeHeader,
 ): Promise<void> {
-  const { json, fullPhotos } = await exportLightweightSyncPackage(
+  const { json, fullPhotos, pruningPhotos } = await exportLightweightSyncPackage(
     projectId,
     syncHeader,
   );
   if (session.mode === 'NATIVE_ANDROID') {
     await HavocLocalSync.updateHostPayload({ payloadJson: json });
-    void stageLocalPhotosOnHost(session.baseUrl, session.roomCode, fullPhotos);
+    void stageLocalPhotosOnHost(session.baseUrl, session.roomCode, fullPhotos, pruningPhotos);
   } else if (session.mode === 'ELECTRON_LAN') {
     const electronApi = getElectronAPI();
     if (electronApi) {
       await electronApi.syncUpdateHost({ payloadJson: json });
-      void stageLocalPhotosOnHost(session.baseUrl, session.roomCode, fullPhotos);
+      void stageLocalPhotosOnHost(session.baseUrl, session.roomCode, fullPhotos, pruningPhotos);
     }
   } else {
-    await fetch(
+    await fetchSyncWithTimeout(
       `/api/havoc-sync/push?code=${encodeURIComponent(session.roomCode)}`,
       {
         method: 'POST',
@@ -331,7 +404,7 @@ export async function updateLocalSyncHostPackage(
         body: json,
       },
     );
-    void stageLocalPhotosOnHost('/api/havoc-sync', session.roomCode, fullPhotos);
+    void stageLocalPhotosOnHost('/api/havoc-sync', session.roomCode, fullPhotos, pruningPhotos);
   }
 }
 
@@ -372,7 +445,7 @@ export async function pushSyncDeltaToHost(
   if (!baseUrl) {
     throw new Error('URL do Host não informada para delta.');
   }
-  const res = await fetch(
+  const res = await fetchSyncWithTimeout(
     `${baseUrl}/delta?code=${encodeURIComponent(roomCode.trim())}`,
     {
       method: 'POST',
@@ -396,8 +469,10 @@ export async function fetchSyncDeltasFromHost(
   if (!baseUrl) {
     return { latestSeq: sinceSeq, deltas: [] };
   }
-  const res = await fetch(
+  const res = await fetchSyncWithTimeout(
     `${baseUrl}/delta?code=${encodeURIComponent(roomCode.trim())}&since=${sinceSeq}`,
+    undefined,
+    10000,
   );
   if (!res.ok) {
     return { latestSeq: sinceSeq, deltas: [] };
@@ -571,11 +646,14 @@ export interface SyncClientResult extends MergeHavocPackageResult {
   latestDeltaSeq: number;
 }
 
+let clientSyncInFlight: Promise<SyncClientResult> | null = null;
+let clientUploadInFlight = false;
+
 /**
- * Sincronização inicial/completa Cliente -> Host com Autoridade do Host:
- * 1) Baixa pacote do Host; se o `activeServiceId` do Host diferir do serviço aberto no Cliente,
- *    NÃO mistura os arrays: grava o serviço do Host isolado em `havoc_service_${id}` e instrui o Cliente a trocar.
- * 2) Se for o mesmo `serviceId`, mescla por `id`/`updatedAt` e envia de volta com `syncHeader`.
+ * Sincronização em 2 etapas Cliente <-> Host com Autoridade do Host:
+ * Etapa A: Baixa manifesto JSON leve (postes, vãos, cercas, podas e afastamentos sem Base64)
+ *          e atualiza mapa/listas imediatamente.
+ * Etapa B: Enfileira/envia fotos (pontos + podas) uma por vez em fila sequencial.
  */
 export async function syncClientWithHost(
   rawBaseUrl: string,
@@ -583,113 +661,176 @@ export async function syncClientWithHost(
   localProjectId: string,
   syncHeader?: SyncEnvelopeHeader,
 ): Promise<SyncClientResult> {
-  const baseUrl = normalizeSyncBaseUrl(rawBaseUrl);
-  if (!baseUrl) {
-    throw new Error('Informe o IP/endereço do aparelho Host.');
-  }
-  const cleanCode = roomCode.trim();
-
-  const [pkgRes, deltaInfo] = await Promise.all([
-    fetch(`${baseUrl}/package?code=${encodeURIComponent(cleanCode)}`),
-    fetchSyncDeltasFromHost(baseUrl, cleanCode, 0).catch(() => ({
-      latestSeq: 0,
-      deltas: [],
-    })),
-  ]);
-
-  if (!pkgRes.ok) {
-    throw new Error(`Falha ao conectar ao Host (HTTP ${pkgRes.status}).`);
-  }
-  const rawText = await pkgRes.text();
-  const localLight = await exportLightweightSyncPackage(localProjectId);
-  let mergeRes: SyncClientResult = {
-    project: localLight.pkg.project,
-    addedPoints: 0,
-    updatedPoints: 0,
-    addedPhotos: 0,
-    mergedTotalRecords: 0,
-    latestDeltaSeq: deltaInfo.latestSeq,
-  };
-
-  let targetServiceId = localProjectId;
-  const remotePhotoIds = new Set<string>();
-  if (rawText && rawText.trim() !== '{}' && rawText.trim().length > 10) {
-    const incomingPkg = parseHavocPackageText(rawText);
-    for (const ph of incomingPkg.data.photos) {
-      remotePhotoIds.add(ph.id);
-    }
-
-    const hostHeader = incomingPkg.syncHeader;
-    if (incomingPkg.project.id !== localProjectId) {
-      // Autoridade Absoluta do Host: adota o serviço do Host sem misturar arrays!
-      const switchedId = await upsertServiceFromHostPackage(incomingPkg);
-      targetServiceId = switchedId;
-      mergeRes = {
-        project: incomingPkg.project,
-        addedPoints: incomingPkg.data.points.length,
-        updatedPoints: 0,
-        addedPhotos: incomingPkg.data.photos.length,
-        mergedTotalRecords:
-          incomingPkg.data.points.length + incomingPkg.data.spans.length,
-        switchedToServiceId: switchedId,
-        hostHeader,
-        latestDeltaSeq: deltaInfo.latestSeq,
-      };
-    } else {
-      const m = await mergeHavocPackage(localProjectId, incomingPkg, {
-        strictServiceId: true,
-      });
-      mergeRes = {
-        ...m,
-        hostHeader,
-        latestDeltaSeq: deltaInfo.latestSeq,
-      };
-    }
-
-    // Enqueue missing photos one-by-one in background
-    const missingItems = incomingPkg.data.photos
-      .filter((ph) => !ph.dataUrl)
-      .map((ph) => ({ pointId: ph.pointId, photoId: ph.id }));
-    if (missingItems.length > 0) {
-      void globalPhotoSyncQueue.enqueueMissingFromList(
-        missingItems,
-        baseUrl,
-        cleanCode,
-      );
-    }
+  if (clientSyncInFlight) {
+    return clientSyncInFlight;
   }
 
-  // Só envia pacote completo de volta se estivermos no mesmo serviceId que o Host
-  if (!mergeRes.switchedToServiceId) {
-    const outboundHeader =
-      mergeRes.hostHeader ??
-      syncHeader ?? {
-        hostSessionId: '',
-        activeServiceId: targetServiceId,
-        revision: 1,
-      };
-    const { json: updatedJson, fullPhotos } =
-      await exportLightweightSyncPackage(targetServiceId, outboundHeader);
-    await fetch(`${baseUrl}/push?code=${encodeURIComponent(cleanCode)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: updatedJson,
-    });
+  clientSyncInFlight = (async () => {
+    const baseUrl = normalizeSyncBaseUrl(rawBaseUrl);
+    if (!baseUrl) {
+      throw new Error('Informe o IP/endereço do aparelho Host.');
+    }
+    const cleanCode = roomCode.trim();
 
-    // Upload any local photos that the Host doesn't have yet, one at a time
-    const toUpload = fullPhotos.filter((ph) => !remotePhotoIds.has(ph.id));
-    if (toUpload.length > 0) {
-      void (async () => {
-        for (const ph of toUpload) {
-          try {
-            await uploadSinglePhotoAndSignal(baseUrl, cleanCode, ph);
-          } catch {
-            // ignore individual upload failure; will retry on next sync
-          }
+    // Etapa A: Manifesto JSON leve + deltas (com timeout seguro)
+    const [pkgRes, deltaInfo] = await Promise.all([
+      fetchSyncWithTimeout(
+        `${baseUrl}/package?code=${encodeURIComponent(cleanCode)}`,
+        undefined,
+        20000,
+      ),
+      fetchSyncDeltasFromHost(baseUrl, cleanCode, 0).catch(() => ({
+        latestSeq: 0,
+        deltas: [],
+      })),
+    ]);
+
+    if (!pkgRes.ok) {
+      throw new Error(`Falha ao conectar ao Host (HTTP ${pkgRes.status}).`);
+    }
+    const rawText = await pkgRes.text();
+    const localLight = await exportLightweightSyncPackage(localProjectId);
+    let mergeRes: SyncClientResult = {
+      project: localLight.pkg.project,
+      addedPoints: 0,
+      updatedPoints: 0,
+      addedPhotos: 0,
+      mergedTotalRecords: 0,
+      latestDeltaSeq: deltaInfo.latestSeq,
+    };
+
+    let targetServiceId = localProjectId;
+    const remotePhotoIds = new Set<string>();
+    const remotePruningPhotoIds = new Set<string>();
+    if (rawText && rawText.trim() !== '{}' && rawText.trim().length > 10) {
+      const incomingPkg = parseHavocPackageText(rawText);
+      for (const ph of incomingPkg.data.photos) {
+        remotePhotoIds.add(ph.id);
+      }
+      for (const pd of incomingPkg.data.prunings) {
+        for (const pph of getPruningPhotos(pd)) {
+          remotePruningPhotoIds.add(pph.id);
         }
-      })();
-    }
-  }
+      }
 
-  return mergeRes;
+      const hostHeader = incomingPkg.syncHeader;
+      if (incomingPkg.project.id !== localProjectId) {
+        const switchedId = await upsertServiceFromHostPackage(incomingPkg);
+        targetServiceId = switchedId;
+        mergeRes = {
+          project: incomingPkg.project,
+          addedPoints: incomingPkg.data.points.length,
+          updatedPoints: 0,
+          addedPhotos: incomingPkg.data.photos.length,
+          mergedTotalRecords:
+            incomingPkg.data.points.length + incomingPkg.data.spans.length,
+          switchedToServiceId: switchedId,
+          hostHeader,
+          latestDeltaSeq: deltaInfo.latestSeq,
+        };
+      } else {
+        const m = await mergeHavocPackage(localProjectId, incomingPkg, {
+          strictServiceId: true,
+        });
+        mergeRes = {
+          ...m,
+          hostHeader,
+          latestDeltaSeq: deltaInfo.latestSeq,
+        };
+      }
+
+      // Etapa B (download): Enfileira fotos de pontos e fotos de podas faltantes (1 por vez)
+      const missingPointItems = incomingPkg.data.photos
+        .filter((ph) => !ph.dataUrl)
+        .map((ph) => ({
+          kind: 'POINT' as const,
+          pointId: ph.pointId,
+          projectId: targetServiceId,
+          photoId: ph.id,
+          fileName: ph.fileName,
+          relativePath: ph.relativePath,
+        }));
+      const missingPruningItems = collectPruningSyncPhotoDescriptors(
+        targetServiceId,
+        incomingPkg.data.prunings,
+      ).map((pdPh) => ({
+        kind: 'PRUNING' as const,
+        pointId: '',
+        pruningId: pdPh.pruningId,
+        projectId: pdPh.projectId,
+        photoId: pdPh.photoId,
+        fileName: pdPh.fileName,
+        relativePath: pdPh.relativePath,
+      }));
+      const allMissing = [...missingPointItems, ...missingPruningItems];
+      if (allMissing.length > 0) {
+        void globalPhotoSyncQueue.enqueueMissingFromList(
+          allMissing,
+          baseUrl,
+          cleanCode,
+        );
+      }
+    }
+
+    // Só envia manifesto leve de volta se estivermos no mesmo serviceId que o Host
+    if (!mergeRes.switchedToServiceId) {
+      const outboundHeader =
+        mergeRes.hostHeader ??
+        syncHeader ?? {
+          hostSessionId: '',
+          activeServiceId: targetServiceId,
+          revision: 1,
+        };
+      const { json: updatedJson, fullPhotos, pruningPhotos } =
+        await exportLightweightSyncPackage(targetServiceId, outboundHeader);
+      await fetchSyncWithTimeout(
+        `${baseUrl}/push?code=${encodeURIComponent(cleanCode)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: updatedJson,
+        },
+        20000,
+      );
+
+      // Etapa B (upload): Envia fotos locais de pontos e podas ausentes no Host em fila estrita (1 por vez)
+      const toUploadPoints = fullPhotos.filter((ph) => !remotePhotoIds.has(ph.id));
+      const toUploadPrunings = pruningPhotos.filter(
+        (pdPh) => !remotePruningPhotoIds.has(pdPh.photoId),
+      );
+      if ((toUploadPoints.length > 0 || toUploadPrunings.length > 0) && !clientUploadInFlight) {
+        clientUploadInFlight = true;
+        void (async () => {
+          try {
+            for (const ph of toUploadPoints) {
+              try {
+                await uploadSinglePhotoAndSignal(baseUrl, cleanCode, ph);
+              } catch {
+                // ignore individual upload failure; will retry on next sync
+              }
+              await new Promise<void>((r) => setTimeout(r, 40));
+            }
+            for (const pdPh of toUploadPrunings) {
+              try {
+                await uploadSinglePruningPhotoAndSignal(baseUrl, cleanCode, pdPh);
+              } catch {
+                // ignore individual pruning upload failure
+              }
+              await new Promise<void>((r) => setTimeout(r, 40));
+            }
+          } finally {
+            clientUploadInFlight = false;
+          }
+        })();
+      }
+    }
+
+    return mergeRes;
+  })();
+
+  try {
+    return await clientSyncInFlight;
+  } finally {
+    clientSyncInFlight = null;
+  }
 }
