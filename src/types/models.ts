@@ -24,6 +24,16 @@ export type IpSupportType =
   | 'CHICOTE_DUPLO'
   | 'CHICOTE_TRIPLO';
 
+export type LuminaireArmSize =
+  | 'C'
+  | 'M'
+  | 'L'
+  | 'S1'
+  | 'S2'
+  | 'S3'
+  | 'S4'
+  | 'CHICOTE';
+
 export type PavementCutType =
   | 'ASFALTO'
   | 'TERRA'
@@ -381,8 +391,8 @@ export interface SurveyPoint {
   luminairePhase?: 'AB' | 'AC' | 'BC' | 'FN';
   luminairePowerW?: number;
   luminaireStatus?: PoleStatus;
-  luminaireArm?: string; // e.g. "Braço Curto (C)", "Braço Médio (M)", "Braço Longo (L)"
-  luminaireArmSize?: 'C' | 'M' | 'L';
+  luminaireArm?: string; // e.g. "Braço Curto (C)", "Braço Médio (M)", "Braço Longo (L)", "Suporte S1".."Suporte S4", "Chicote"
+  luminaireArmSize?: LuminaireArmSize;
   steelPoleBase?: 'ENGASTADA' | 'FLANGEADA' | 'NAO_SE_APLICA';
   ornamentalModel?: string;
   ipSupportType?: IpSupportType;

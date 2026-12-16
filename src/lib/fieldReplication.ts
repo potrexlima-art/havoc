@@ -2,6 +2,7 @@ import type {
   CrossarmCondition,
   CurbAlignment,
   IpSupportType,
+  LuminaireArmSize,
   NetworkSpan,
   NetworkType,
   PavementCutType,
@@ -34,7 +35,7 @@ export interface PoleReplicationTemplate {
   luminaireModel?: string;
   luminairePowerW?: number;
   luminaireArm?: string;
-  luminaireArmSize?: 'C' | 'M' | 'L';
+  luminaireArmSize?: LuminaireArmSize;
   luminaireStatus?: PoleStatus;
   ipLuminaireQty?: number;
   physicalCondition?: PolePhysicalCondition;

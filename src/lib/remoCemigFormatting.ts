@@ -1,6 +1,7 @@
 import type {
   CounterPoleTieType,
   GuyingAnchor,
+  LuminaireArmSize,
   NetworkSpan,
   PoleStatus,
   Project,
@@ -159,19 +160,62 @@ export function formatRemoPoleSpec(pt: SurveyPoint): string {
   return suffix ? `${effH}m ${suffix}` : `${effH}m`;
 }
 
+export const LUMINAIRE_ARM_OPTIONS: Array<{
+  value: LuminaireArmSize;
+  shortLabel: string;
+  fullLabel: string;
+  tagCode: string;
+}> = [
+  { value: 'C', shortLabel: 'Curto (C)', fullLabel: 'Braço Curto (C)', tagCode: 'C' },
+  { value: 'M', shortLabel: 'Médio (M)', fullLabel: 'Braço Médio (M)', tagCode: 'M' },
+  { value: 'L', shortLabel: 'Longo (L)', fullLabel: 'Braço Longo (L)', tagCode: 'L' },
+  { value: 'S1', shortLabel: 'Suporte S1', fullLabel: 'Suporte S1', tagCode: 'S1' },
+  { value: 'S2', shortLabel: 'Suporte S2', fullLabel: 'Suporte S2', tagCode: 'S2' },
+  { value: 'S3', shortLabel: 'Suporte S3', fullLabel: 'Suporte S3', tagCode: 'S3' },
+  { value: 'S4', shortLabel: 'Suporte S4', fullLabel: 'Suporte S4', tagCode: 'S4' },
+  { value: 'CHICOTE', shortLabel: 'Chicote', fullLabel: 'Chicote', tagCode: 'CHICOTE' },
+];
+
+export function formatLuminaireArmFullLabel(code: LuminaireArmSize): string {
+  return (
+    LUMINAIRE_ARM_OPTIONS.find((o) => o.value === code)?.fullLabel ??
+    'Braço Curto (C)'
+  );
+}
+
 /**
- * Resolves the clean IP luminaire arm size code (`C`, `M`, `L`):
+ * Resolves the clean IP luminaire arm / support code (`C`, `M`, `L`, `S1`..`S4`, `CHICOTE`):
  * - `C`: Braço Curto
  * - `M`: Braço Médio
  * - `L`: Braço Longo
+ * - `S1`..`S4`: Suportes S1..S4
+ * - `CHICOTE`: Chicote
  */
 export function resolveLuminaireArmCode(
   pt: Pick<SurveyPoint, 'luminaireArmSize' | 'luminaireArm' | 'luminaireCode'>,
-): 'C' | 'M' | 'L' {
-  if (pt.luminaireArmSize === 'C' || pt.luminaireArmSize === 'M' || pt.luminaireArmSize === 'L') {
-    return pt.luminaireArmSize;
+): LuminaireArmSize {
+  const rawSize =
+    typeof pt.luminaireArmSize === 'string'
+      ? pt.luminaireArmSize.trim().toUpperCase()
+      : '';
+  if (
+    rawSize === 'C' ||
+    rawSize === 'M' ||
+    rawSize === 'L' ||
+    rawSize === 'S1' ||
+    rawSize === 'S2' ||
+    rawSize === 'S3' ||
+    rawSize === 'S4' ||
+    rawSize === 'CHICOTE'
+  ) {
+    return rawSize as LuminaireArmSize;
   }
-  const armText = (pt.luminaireArm ?? '').toLowerCase();
+  const armText = (pt.luminaireArm ?? '').trim().toLowerCase();
+  if (armText.includes('chicote')) return 'CHICOTE';
+  if (/\bs4\b/.test(armText)) return 'S4';
+  if (/\bs3\b/.test(armText)) return 'S3';
+  if (/\bs2\b/.test(armText)) return 'S2';
+  if (/\bs1\b/.test(armText)) return 'S1';
   if (armText.includes('long') || armText === 'l' || /\(\s*l\s*\)/.test(armText)) {
     return 'L';
   }
@@ -182,6 +226,11 @@ export function resolveLuminaireArmCode(
     return 'C';
   }
   const rawCode = (pt.luminaireCode ?? '').toUpperCase();
+  if (/\bCHICOTE\b/.test(rawCode)) return 'CHICOTE';
+  if (/\bS4\b/.test(rawCode)) return 'S4';
+  if (/\bS3\b/.test(rawCode)) return 'S3';
+  if (/\bS2\b/.test(rawCode)) return 'S2';
+  if (/\bS1\b/.test(rawCode)) return 'S1';
   if (/\d+\s*W?\s*L\b/.test(rawCode)) return 'L';
   if (/\d+\s*W?\s*M\b/.test(rawCode)) return 'M';
   return 'C';

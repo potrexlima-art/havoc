@@ -35,6 +35,7 @@ import {
   type GuyWireType,
   type IpSupportType,
   type LiveTelemetry,
+  type LuminaireArmSize,
   type NetworkSpan,
   type PointPhotoRef,
   type PoleAiAnalysis,
@@ -63,8 +64,10 @@ import {
   searchCemigStructures,
 } from '../lib/cemigNormsCatalog';
 import {
+  LUMINAIRE_ARM_OPTIONS,
   formatCleanLuminaireBalloon,
   formatCroquiLuminaireTag,
+  formatLuminaireArmFullLabel,
   formatPointBtStructureLabel,
   formatPointMtStructureLabel,
   resolveLuminaireArmCode,
@@ -392,7 +395,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       initialTemplate?.luminairePowerW ??
       150,
   );
-  const [luminaireArmSize, setLuminaireArmSize] = useState<'C' | 'M' | 'L'>(() =>
+  const [luminaireArmSize, setLuminaireArmSize] = useState<LuminaireArmSize>(() =>
     existingPoint
       ? resolveLuminaireArmCode(existingPoint)
       : initialTemplate?.luminaireArmSize ?? 'C',
@@ -939,12 +942,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
           ? 'Estai de subsolo/passeio'
           : undefined);
 
-    const armLabelByCode =
-      luminaireArmSize === 'L'
-        ? 'Braço Longo (L)'
-        : luminaireArmSize === 'M'
-          ? 'Braço Médio (M)'
-          : 'Braço Curto (C)';
+    const armLabelByCode = formatLuminaireArmFullLabel(luminaireArmSize);
 
     const resolvedServiceDrop = existingPoint?.serviceDrop;
     const dispTargetPt =
@@ -2370,7 +2368,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
               </div>
               <div>
                 <label className="text-[11px] font-semibold opacity-75">
-                  Luminária IP (Balão Limpo — C / M / L)
+                  Luminária IP (Braço C/M/L, Suporte S1–S4 ou Chicote)
                 </label>
                 <div className="grid grid-cols-3 gap-1 mt-1">
                   <select
@@ -2415,22 +2413,18 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                   <select
                     value={luminaireArmSize}
                     onChange={(e) => {
-                      const sz = e.target.value as 'C' | 'M' | 'L';
+                      const sz = e.target.value as LuminaireArmSize;
                       setLuminaireArmSize(sz);
-                      setLuminaireArm(
-                        sz === 'L'
-                          ? 'Braço Longo (L)'
-                          : sz === 'M'
-                            ? 'Braço Médio (M)'
-                            : 'Braço Curto (C)',
-                      );
+                      setLuminaireArm(formatLuminaireArmFullLabel(sz));
                     }}
                     className={`rounded-lg border px-1.5 py-1.5 text-[11px] font-bold ${inputBg}`}
-                    title="Tipo de Braço (C/M/L)"
+                    title="Tipo de Braço / Suporte IP (C/M/L/S1–S4/Chicote)"
                   >
-                    <option value="C">Curto (C)</option>
-                    <option value="M">Médio (M)</option>
-                    <option value="L">Longo (L)</option>
+                    {LUMINAIRE_ARM_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.shortLabel}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div className="flex items-center justify-between gap-2 mt-1.5">
@@ -3505,21 +3499,17 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 <select
                   value={luminaireArmSize}
                   onChange={(e) => {
-                    const sz = e.target.value as 'C' | 'M' | 'L';
+                    const sz = e.target.value as LuminaireArmSize;
                     setLuminaireArmSize(sz);
-                    setLuminaireArm(
-                      sz === 'L'
-                        ? 'Braço Longo (L)'
-                        : sz === 'M'
-                          ? 'Braço Médio (M)'
-                          : 'Braço Curto (C)',
-                    );
+                    setLuminaireArm(formatLuminaireArmFullLabel(sz));
                   }}
                   className={`w-1/2 rounded-lg border px-2.5 py-2 text-xs ${inputBg}`}
                 >
-                  <option value="C">Braço Curto (C)</option>
-                  <option value="M">Braço Médio (M)</option>
-                  <option value="L">Braço Longo (L)</option>
+                  {LUMINAIRE_ARM_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.fullLabel}
+                    </option>
+                  ))}
                 </select>
                 <input
                   type="text"

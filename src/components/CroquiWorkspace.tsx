@@ -8298,7 +8298,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                     );
                     const ix = lumLbl.dx;
                     const iy = lumLbl.dy;
-                    const pillW = Math.max(48, Math.min(118, lumInfo.text.length * 5.0 + 10));
+                    const pillW = Math.max(48, Math.min(150, lumInfo.text.length * 5.0 + 10));
                     return (
                       <g data-drag-target={`label-ip:${pt.id}`}>
                         {isNewIp && (
@@ -9662,7 +9662,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           : lumInfo.status === 'EXISTENTE'
                             ? '#2563EB'
                             : resolveCadStatusColor(lumInfo.status);
-                        const mPillW = Math.max(48, Math.min(118, lumInfo.text.length * 5.0 + 10));
+                        const mPillW = Math.max(48, Math.min(150, lumInfo.text.length * 5.0 + 10));
                         return (
                           <g data-drag-target={`label-ip:${pt.id}`}>
                             {isNewIp && (
