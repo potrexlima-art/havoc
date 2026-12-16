@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import type {
   CroquiGridStyle,
+  FenceRecord,
   IpSupportType,
   PoleStatus,
   PoleType,
@@ -9,11 +10,14 @@ import type {
 } from '../../types/models';
 import {
   CAD_COLORS,
+  computeFenceGeometryUtm,
+  formatFenceTechnicalLabel,
   resolveCadStatusColor,
   resolveEquipmentSideAngleDeg,
   resolvePoleSymbolColor,
   resolvePoleSymbolKind,
   resolvePrBtAngleDeg,
+  type FenceGeometryUtm,
 } from '../../components/CroquiSymbols';
 import {
   computeIpPetalAngles,
@@ -1566,6 +1570,36 @@ function drawMatchLineOnSheet(
   });
 }
 
+const PDF_STAMP_HEIGHT_MM = 23;
+const PDF_STAMP_GAP_MM = 2;
+
+function drawFittedCellText(
+  doc: jsPDF,
+  rawText: string,
+  x: number,
+  baselineY: number,
+  maxW: number,
+  initialPt: number,
+  minPt = 4.3,
+  align: 'left' | 'right' | 'center' = 'left',
+): void {
+  if (maxW <= 1) return;
+  let pt = initialPt;
+  doc.setFontSize(pt);
+  while (doc.getTextWidth(rawText) > maxW && pt > minPt) {
+    pt = Number(Math.max(minPt, pt - 0.3).toFixed(1));
+    doc.setFontSize(pt);
+  }
+  let text = rawText;
+  if (doc.getTextWidth(text) > maxW) {
+    while (text.length > 3 && doc.getTextWidth(`${text}...`) > maxW) {
+      text = text.slice(0, -1);
+    }
+    text = text.length > 3 ? `${text}...` : text;
+  }
+  doc.text(text, x, baselineY, align === 'left' ? undefined : { align });
+}
+
 // ============================================================================
 // 6. Renderização Completa das Folhas (Vãos, Equipamentos, Ramais, Podas, Afastamentos)
 // ============================================================================
@@ -1593,8 +1627,9 @@ function renderCroquiPdfPages(
     bundle.project.croquiSettings?.gridStyle ??
     (bundle.project.croquiSettings?.showGrid === false ? 'OFF' : 'SUBTLE');
 
+  const ptMap = new Map(bundle.points.map((p) => [p.id, p]));
   const totalSpanM = bundle.spans.reduce(
-    (acc, s) => acc + resolveEffectiveSpanLengthM(s),
+    (acc, s) => acc + resolveEffectiveSpanLengthM(s, ptMap),
     0,
   );
   const labelOffsets = bundle.project.croquiSettings?.labelOffsets ?? {};
@@ -1606,7 +1641,6 @@ function renderCroquiPdfPages(
     0.5,
     Math.min(2.5, bundle.project.croquiSettings?.symbolScale ?? 1),
   );
-  const ptMap = new Map(bundle.points.map((p) => [p.id, p]));
 
   const surv = bundle.project.surveyor;
   const respName = surv?.fullName || bundle.project.responsibleEngineer || '-';
@@ -1660,11 +1694,12 @@ function renderCroquiPdfPages(
       doc.addPage([pageW, pageH], isLandscape ? 'landscape' : 'portrait');
     }
 
-    const stampHeight = includeStamp ? 25 : 0;
+    const stampHeight = includeStamp ? PDF_STAMP_HEIGHT_MM : 0;
+    const stampGap = includeStamp ? PDF_STAMP_GAP_MM : 0;
     const drawX = marginMm;
     const drawY = marginMm;
     const drawW = Math.max(40, pageW - marginMm * 2);
-    const drawH = Math.max(40, pageH - marginMm * 2 - stampHeight);
+    const drawH = Math.max(40, pageH - marginMm * 2 - stampHeight - stampGap);
 
     const backdrop = isSatMode ? satelliteBackdrops[sheetIdx] : null;
     const boxFill: [number, number, number] = isSatMode
@@ -1831,16 +1866,73 @@ function renderCroquiPdfPages(
       }
     }
 
-    // Cercas FAF/FAL
+    // Cercas FAF/FAL (georreferenciadas em azul + coleta para etiqueta técnica)
+    const visibleFenceLabels: Array<{
+      fn: FenceRecord;
+      geom: FenceGeometryUtm;
+      clipMidX: number;
+      clipMidY: number;
+      upNx: number;
+      upNy: number;
+    }> = [];
     for (const fn of bundle.fences ?? []) {
-      if (!fn.vertices || fn.vertices.length < 2) continue;
-      doc.setDrawColor(14, 165, 233);
-      doc.setLineWidth(0.32);
-      for (let i = 0; i < fn.vertices.length - 1; i++) {
-        const a = toMm(fn.vertices[i].easting, fn.vertices[i].northing);
-        const b = toMm(fn.vertices[i + 1].easting, fn.vertices[i + 1].northing);
-        const seg = clipSegmentToRect(a.x, a.y, b.x, b.y, drawX, drawY, drawX + drawW, drawY + drawH);
-        if (seg) doc.line(seg[0], seg[1], seg[2], seg[3]);
+      const geom = computeFenceGeometryUtm(fn, ptMap);
+      if (!geom) continue;
+      if (isSatMode) {
+        doc.setDrawColor(14, 165, 233);
+      } else {
+        doc.setDrawColor(29, 78, 216);
+      }
+      doc.setLineWidth(0.36);
+      if (typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern(fn.fenceType === 'FAF' ? [2.6, 1.1] : [], 0);
+      }
+
+      let bestSegLen = -1;
+      let bestMidX = 0;
+      let bestMidY = 0;
+      let bestUpNx = 0;
+      let bestUpNy = -1;
+      for (let i = 0; i < geom.vertices.length - 1; i++) {
+        const a = toMm(geom.vertices[i].easting, geom.vertices[i].northing);
+        const b = toMm(geom.vertices[i + 1].easting, geom.vertices[i + 1].northing);
+        const seg = clipSegmentToRect(
+          a.x,
+          a.y,
+          b.x,
+          b.y,
+          drawX,
+          drawY,
+          drawX + drawW,
+          drawY + drawH,
+        );
+        if (!seg) continue;
+        doc.line(seg[0], seg[1], seg[2], seg[3]);
+        const segLen = Math.hypot(seg[2] - seg[0], seg[3] - seg[1]);
+        if (segLen > bestSegLen) {
+          bestSegLen = segLen;
+          bestMidX = (seg[0] + seg[2]) / 2;
+          bestMidY = (seg[1] + seg[3]) / 2;
+          if (segLen > 0.5) {
+            const rawNx = -(seg[3] - seg[1]) / segLen;
+            const rawNy = (seg[2] - seg[0]) / segLen;
+            bestUpNx = rawNy <= 0 ? rawNx : -rawNx;
+            bestUpNy = rawNy <= 0 ? rawNy : -rawNy;
+          }
+        }
+      }
+      if (typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([], 0);
+      }
+      if (bestSegLen >= 0) {
+        visibleFenceLabels.push({
+          fn,
+          geom,
+          clipMidX: bestMidX,
+          clipMidY: bestMidY,
+          upNx: bestUpNx,
+          upNy: bestUpNy,
+        });
       }
     }
 
@@ -3081,6 +3173,60 @@ function renderCroquiPdfPages(
       doc.text(ann.text, ax + 1.8, ay + 2.8);
     }
 
+    // Etiquetas técnicas das cercas (tipo + extensão calculada em metros) sem cobrir postes
+    for (const item of visibleFenceLabels) {
+      const { fn, geom, clipMidX, clipMidY, upNx, upNy } = item;
+      const labelTxt = formatFenceTechnicalLabel(fn, geom.totalLengthM);
+      const fontPt = Number(Math.max(4.6, Math.min(6.2, 5.2 * labelScale)).toFixed(1));
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(fontPt);
+      const textW = doc.getTextWidth(labelTxt);
+      const bw = Math.min(drawW - 6, textW + 3.4);
+      const bh = 3.7;
+
+      const fenceOff = resolveLabelWorldOffset(labelOffsets[`fence:${fn.id}`]);
+      let bx: number;
+      let by: number;
+      if (fenceOff.isManuallyPositioned || fenceOff.hasCustomOffset) {
+        const mPos = toMm(
+          geom.anchorEasting + fenceOff.worldOffsetX,
+          geom.anchorNorthing + fenceOff.worldOffsetY,
+        );
+        bx = Math.max(drawX + 1.2, Math.min(drawX + drawW - bw - 1.2, mPos.x - bw / 2));
+        by = Math.max(drawY + 1.2, Math.min(drawY + drawH - bh - 1.2, mPos.y - bh / 2));
+        const baseAnchorMm = toMm(geom.anchorEasting, geom.anchorNorthing);
+        if (
+          inDraw(baseAnchorMm.x, baseAnchorMm.y, 0.5) &&
+          Math.hypot(mPos.x - baseAnchorMm.x, mPos.y - baseAnchorMm.y) > 2.5
+        ) {
+          const nearX = Math.max(bx, Math.min(bx + bw, baseAnchorMm.x));
+          const nearY = Math.max(by, Math.min(by + bh, baseAnchorMm.y));
+          doc.setDrawColor(isSatMode ? 56 : 30, isSatMode ? 189 : 58, isSatMode ? 248 : 138);
+          doc.setLineWidth(0.2);
+          doc.line(baseAnchorMm.x, baseAnchorMm.y, nearX, nearY);
+        }
+        occupiedBoxes.push({ x1: bx, y1: by, x2: bx + bw, y2: by + bh });
+      } else {
+        const preferredRad = Math.atan2(upNy, upNx);
+        const placed = placeSmartBox(clipMidX, clipMidY, bw, bh, preferredRad);
+        bx = placed.x;
+        by = placed.y;
+      }
+
+      if (isSatMode) {
+        doc.setFillColor(15, 23, 42);
+        doc.setDrawColor(56, 189, 248);
+        doc.setTextColor(255, 255, 255);
+      } else {
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(30, 58, 138);
+        doc.setTextColor(30, 58, 138);
+      }
+      doc.setLineWidth(0.28);
+      doc.roundedRect(bx, by, bw, bh, 0.55, 0.55, 'FD');
+      doc.text(labelTxt, bx + bw / 2, by + bh * 0.72, { align: 'center' });
+    }
+
     // Linhas de Corte Técnico (Match Lines perpendiculares ao vão + etiqueta deslocada fora dos postes)
     if (sheet.prevSheet) {
       drawMatchLineOnSheet(
@@ -3213,51 +3359,230 @@ function renderCroquiPdfPages(
     doc.setLineWidth(0.5);
     doc.rect(drawX, drawY, drawW, drawH, 'S');
 
-    // Carimbo Inferior Limpo
+    // Carimbo Inferior Limpo (enquadrado estritamente dentro das margens esquerda, direita e inferior)
     if (includeStamp) {
-      const stampTop = drawY + drawH + 4;
+      const stampTop = drawY + drawH + stampGap;
+      const padX = 2.0;
+      const headerH = 4.4;
+      const row1H = 4.9;
+      const row2H = 4.9;
+      const row3H = 4.8;
+      const footerH = stampHeight - headerH - row1H - row2H - row3H;
+
+      const yHeader = stampTop;
+      const yRow1 = yHeader + headerH;
+      const yRow2 = yRow1 + row1H;
+      const yRow3 = yRow2 + row2H;
+      const yFooter = yRow3 + row3H;
+
       doc.setFillColor(248, 250, 252);
       doc.setDrawColor(15, 23, 42);
       doc.setLineWidth(0.35);
       doc.rect(drawX, stampTop, drawW, stampHeight, 'FD');
+
+      // Faixa superior escura (Título + Modo/Folha/DPI à direita sem sobreposição)
       doc.setFillColor(15, 23, 42);
-      doc.rect(drawX, stampTop, drawW, 4.8, 'F');
-
+      doc.rect(drawX, yHeader, drawW, headerH, 'F');
+      const modeBadge = `${isSatMode ? 'SATÉLITE' : 'CAD LIMPO'} • ${sheet.format} ${isLandscape ? 'PAISAGEM' : 'RETRATO'} • 300 DPI`;
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(6.5);
+      doc.setFontSize(5.4);
+      const badgeW = doc.getTextWidth(modeBadge);
+      doc.setTextColor(226, 232, 240);
+      doc.text(modeBadge, drawX + drawW - padX, yHeader + 3.05, { align: 'right' });
+
       doc.setTextColor(245, 158, 11);
-      doc.text(
-        `${HAVOC_CEMIG_HEADER_TITLE} (${isSatMode ? 'SATÉLITE FULL-BLEED' : 'CROQUI CAD LIMPO'} • ${sheet.format} ${isLandscape ? 'PAISAGEM' : 'RETRATO'} • 300 DPI)`,
-        drawX + 2.5,
-        stampTop + 3.3,
+      drawFittedCellText(
+        doc,
+        `HAVOC • ${HAVOC_CEMIG_HEADER_TITLE}`,
+        drawX + padX,
+        yHeader + 3.05,
+        Math.max(20, drawW - padX * 2 - badgeW - 4),
+        5.9,
+        4.1,
       );
 
+      // Linhas divisórias horizontais e verticais
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.22);
+      doc.line(drawX, yRow2, drawX + drawW, yRow2);
+      doc.line(drawX, yRow3, drawX + drawW, yRow3);
+      doc.line(drawX, yFooter, drawX + drawW, yFooter);
+
+      // Linha 1: Obra | OS | Município/Clima
+      const r1w1 = drawW * 0.50;
+      const r1w2 = drawW * 0.17;
+      const r1x2 = drawX + r1w1;
+      const r1x3 = r1x2 + r1w2;
+      doc.line(r1x2, yRow1, r1x2, yRow2);
+      doc.line(r1x3, yRow1, r1x3, yRow2);
+
+      const osDisplay = (bundle.project.serviceOrder || '').trim() || '-';
       doc.setTextColor(15, 23, 42);
-      doc.setFontSize(6.8);
-      doc.text(
-        `SERVIÇO / OBRA: ${bundle.project.name}  |  OS: ${bundle.project.serviceOrder || '-'}  |  ${formatWeatherReportSummary(bundle.project, bundle.weather)}`,
-        drawX + 2.5,
-        stampTop + 8.2,
+      doc.setFont('helvetica', 'bold');
+      drawFittedCellText(
+        doc,
+        `SERVIÇO / OBRA: ${bundle.project.name || '-'}`,
+        drawX + padX,
+        yRow1 + 3.4,
+        r1w1 - padX * 2,
+        6.3,
+        4.4,
       );
+      drawFittedCellText(
+        doc,
+        `OS: ${osDisplay}`,
+        r1x2 + padX,
+        yRow1 + 3.4,
+        r1w2 - padX * 2,
+        6.3,
+        4.4,
+      );
+      doc.setFont('helvetica', 'normal');
+      drawFittedCellText(
+        doc,
+        `MUN.: ${bundle.project.municipality || '-'}  |  ${formatWeatherReportSummary(bundle.project, bundle.weather)}`,
+        r1x3 + padX,
+        yRow1 + 3.4,
+        drawX + drawW - r1x3 - padX * 2,
+        5.8,
+        4.2,
+      );
+
+      // Linha 2: Datum | Escala | Postes | Extensão Total (m)
+      const r2w1 = drawW * 0.27;
+      const r2w2 = drawW * 0.22;
+      const r2w3 = drawW * 0.26;
+      const r2x2 = drawX + r2w1;
+      const r2x3 = r2x2 + r2w2;
+      const r2x4 = r2x3 + r2w3;
+      doc.line(r2x2, yRow2, r2x2, yRow3);
+      doc.line(r2x3, yRow2, r2x3, yRow3);
+      doc.line(r2x4, yRow2, r2x4, yRow3);
+
+      const totalSpanDisplay =
+        totalSpanM > 0 && totalSpanM < 1
+          ? `${totalSpanM.toFixed(1)} m`
+          : `${Math.round(totalSpanM)} m`;
+      doc.setFont('helvetica', 'normal');
+      drawFittedCellText(
+        doc,
+        `DATUM: ${bundle.project.datum} UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`,
+        drawX + padX,
+        yRow2 + 3.4,
+        r2w1 - padX * 2,
+        6.0,
+        4.2,
+      );
+      drawFittedCellText(
+        doc,
+        `ESCALA: ${plan.scaleLabel} (Escala Real)`,
+        r2x2 + padX,
+        yRow2 + 3.4,
+        r2w2 - padX * 2,
+        6.0,
+        4.2,
+      );
+      drawFittedCellText(
+        doc,
+        `POSTES TRECHO: ${sheetPointsCount} / TOTAL: ${bundle.points.length}`,
+        r2x3 + padX,
+        yRow2 + 3.4,
+        r2w3 - padX * 2,
+        6.0,
+        4.2,
+      );
+      doc.setFont('helvetica', 'bold');
+      drawFittedCellText(
+        doc,
+        `EXTENSÃO TOTAL: ${totalSpanDisplay}`,
+        r2x4 + padX,
+        yRow2 + 3.4,
+        drawX + drawW - r2x4 - padX * 2,
+        6.1,
+        4.2,
+      );
+
+      // Linha 3: Responsável Técnico | CREA/CFT | ART/TRT | Data | Folha
+      const r3w1 = drawW * 0.34;
+      const r3w2 = drawW * 0.20;
+      const r3w3 = drawW * 0.18;
+      const r3w4 = drawW * 0.14;
+      const r3x2 = drawX + r3w1;
+      const r3x3 = r3x2 + r3w2;
+      const r3x4 = r3x3 + r3w3;
+      const r3x5 = r3x4 + r3w4;
+      doc.line(r3x2, yRow3, r3x2, yFooter);
+      doc.line(r3x3, yRow3, r3x3, yFooter);
+      doc.line(r3x4, yRow3, r3x4, yFooter);
+      doc.line(r3x5, yRow3, r3x5, yFooter);
 
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(6.6);
-      doc.text(
-        `DATUM: ${bundle.project.datum} UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}  |  ESCALA: ${plan.scaleLabel} (Escala Real)  |  POSTES TRECHO: ${sheetPointsCount} / TOTAL: ${bundle.points.length}  |  EXTENSÃO TOTAL: ${totalSpanM.toFixed(1)}m`,
-        drawX + 2.5,
-        stampTop + 12.8,
+      drawFittedCellText(
+        doc,
+        `RESP. TÉCNICO: ${respName}`,
+        drawX + padX,
+        yRow3 + 3.3,
+        r3w1 - padX * 2,
+        6.0,
+        4.2,
       );
-
-      doc.text(
-        `RESP. TÉCNICO: ${respName}  |  CREA/CFT: ${respCrea}  |  ART/TRT: ${respArt}  |  DATA: ${todayStr}  |  FOLHA: ${sheet.sheetCode}`,
-        drawX + 2.5,
-        stampTop + 17.4,
+      drawFittedCellText(
+        doc,
+        `CREA/CFT: ${respCrea}`,
+        r3x2 + padX,
+        yRow3 + 3.3,
+        r3w2 - padX * 2,
+        6.0,
+        4.2,
       );
-
+      drawFittedCellText(
+        doc,
+        `ART/TRT: ${respArt}`,
+        r3x3 + padX,
+        yRow3 + 3.3,
+        r3w3 - padX * 2,
+        6.0,
+        4.2,
+      );
+      drawFittedCellText(
+        doc,
+        `DATA: ${todayStr}`,
+        r3x4 + padX,
+        yRow3 + 3.3,
+        r3w4 - padX * 2,
+        6.0,
+        4.2,
+      );
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(6.3);
+      drawFittedCellText(
+        doc,
+        `FOLHA: ${sheet.sheetCode}`,
+        r3x5 + padX,
+        yRow3 + 3.3,
+        drawX + drawW - r3x5 - padX * 2,
+        6.0,
+        4.2,
+      );
+
+      // Linha 4: Faixa inferior de autoria
+      doc.setFillColor(241, 245, 249);
+      doc.rect(drawX, yFooter, drawW, footerH, 'F');
+      doc.setFont('helvetica', 'bold');
       doc.setTextColor(71, 85, 105);
-      doc.text(HAVOC_AUTHORSHIP_FOOTER, drawX + 2.5, stampTop + 22.8);
+      drawFittedCellText(
+        doc,
+        HAVOC_AUTHORSHIP_FOOTER,
+        drawX + padX,
+        yFooter + footerH * 0.72,
+        drawW - padX * 2,
+        5.7,
+        4.1,
+      );
+
+      // Contorno externo nítido do carimbo
+      doc.setDrawColor(15, 23, 42);
+      doc.setLineWidth(0.35);
+      doc.rect(drawX, stampTop, drawW, stampHeight, 'S');
     }
   });
 
@@ -3283,14 +3608,15 @@ export async function generateCroquiMultipagePdf(
 
   const provider: SatelliteProvider = options.satelliteProvider ?? 'GOOGLE_HYBRID';
   const marginMm = Math.max(6, options.marginMm ?? 10);
-  const stampHeight = options.includeCemigStamp === false ? 0 : 25;
+  const stampHeight = options.includeCemigStamp === false ? 0 : PDF_STAMP_HEIGHT_MM;
+  const stampGap = options.includeCemigStamp === false ? 0 : PDF_STAMP_GAP_MM;
   const satelliteBackdrops: Array<string | null> = [];
 
   for (let i = 0; i < plan.sheets.length; i++) {
     const sheet = plan.sheets[i];
     const { pageW, pageH } = getSheetPageSizeMm(sheet);
     const drawW = Math.max(40, pageW - marginMm * 2);
-    const drawH = Math.max(40, pageH - marginMm * 2 - stampHeight);
+    const drawH = Math.max(40, pageH - marginMm * 2 - stampHeight - stampGap);
     options.onProgress?.(i + 1, plan.sheets.length, sheet.sheetCode);
     if (options.mode === 'SATELLITE') {
       const dataUrl = await renderSheetSatelliteBackdropDataUrl(

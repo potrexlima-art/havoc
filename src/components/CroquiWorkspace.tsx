@@ -130,7 +130,9 @@ import {
   GuyWireSymbol,
   SwitchSymbol,
   TransformerSymbol,
+  computeFenceGeometryUtm,
   formatFenceLabel,
+  formatFenceTechnicalLabel,
   resolveCadStatusColor,
   resolvePoleSymbolColor,
   resolvePoleSymbolKind,
@@ -7383,72 +7385,178 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
 
             {/* CEMIG Fences (FAF / FAL) — point-to-point AND continuous multi-vertex */}
             {layerVisibility.buildingsAndFences &&
-              fences
-              .filter((fn) =>
-                (fn.vertices ?? []).some((v) =>
-                  isPointInBounds(v.easting, v.northing, proj.culledBounds),
-                ),
-              )
-              .map((fn) => {
-              if (fn.vertices && fn.vertices.length >= 2) {
-                const segs = fn.vertices.slice(0, -1).map((v1, idx) => {
-                  const v2 = fn.vertices![idx + 1];
-                  const p1 = proj.toSvg(v1.easting, v1.northing);
-                  const p2 = proj.toSvg(v2.easting, v2.northing);
+              (() => {
+                const effPointMap: Map<
+                  string,
+                  Pick<SurveyPoint, 'easting' | 'northing'>
+                > = draggingPolePos
+                  ? new Map<string, Pick<SurveyPoint, 'easting' | 'northing'>>([
+                      ...pointMap.entries(),
+                      [
+                        draggingPolePos.id,
+                        {
+                          easting: draggingPolePos.easting,
+                          northing: draggingPolePos.northing,
+                        },
+                      ],
+                    ])
+                  : pointMap;
+
+                return fences.map((fn) => {
+                  const geom = computeFenceGeometryUtm(fn, effPointMap);
+                  if (!geom) return null;
+                  if (
+                    !geom.vertices.some((v) =>
+                      isPointInBounds(v.easting, v.northing, proj.culledBounds),
+                    )
+                  ) {
+                    return null;
+                  }
+
+                  const segP1 = proj.toSvg(
+                    geom.segmentStart.easting,
+                    geom.segmentStart.northing,
+                  );
+                  const segP2 = proj.toSvg(
+                    geom.segmentEnd.easting,
+                    geom.segmentEnd.northing,
+                  );
+                  const segDx = segP2.x - segP1.x;
+                  const segDy = segP2.y - segP1.y;
+                  const segPx = Math.hypot(segDx, segDy);
+                  const rawNx = segPx > 1 ? -segDy / segPx : 0;
+                  const rawNy = segPx > 1 ? segDx / segPx : -1;
+                  const upNx = rawNy <= 0 ? rawNx : -rawNx;
+                  const upNy = rawNy <= 0 ? rawNy : -rawNy;
+                  const defaultDx = segPx > 1 ? upNx * 13 : 0;
+                  const defaultDy = segPx > 1 ? upNy * 13 : -13;
+                  const rawAngle = (Math.atan2(segDy, segDx) * 180) / Math.PI;
+                  const readableAngle =
+                    rawAngle > 90 || rawAngle < -90 ? rawAngle + 180 : rawAngle;
+
+                  const fenceLblKey = `fence:${fn.id}`;
+                  const fenceLblPos = resolveLabelPosition(
+                    geom.anchorEasting,
+                    geom.anchorNorthing,
+                    defaultDx,
+                    defaultDy,
+                    fenceLblKey,
+                  );
+                  const baseAnchorSvg = proj.toSvg(
+                    geom.anchorEasting,
+                    geom.anchorNorthing,
+                  );
+                  const hasMovedFromAnchor =
+                    Math.hypot(
+                      fenceLblPos.x - baseAnchorSvg.x,
+                      fenceLblPos.y - baseAnchorSvg.y,
+                    ) > 22;
+                  const fenceText = formatFenceTechnicalLabel(
+                    fn,
+                    geom.totalLengthM,
+                  );
+                  const boxW = Math.max(
+                    54,
+                    Math.min(220, fenceText.length * 5.2 + 14),
+                  );
+                  const boxH = 14.5;
+
                   return (
-                    <FenceSegmentSvg
-                      key={`${fn.id}-seg-${idx}`}
-                      x1={p1.x}
-                      y1={p1.y}
-                      x2={p2.x}
-                      y2={p2.y}
-                      fenceType={fn.fenceType}
-                      wireCount={fn.wireCount}
-                      status={fn.status}
-                      labelBoxBg={labelBoxBg}
-                      onClick={(ev) => {
-                        if (isDrawingOrPlacingTool) return;
-                        ev.stopPropagation();
-                        setEditingFence(fn);
-                      }}
-                    />
+                    <g key={fn.id}>
+                      {geom.vertices.slice(0, -1).map((v1, idx) => {
+                        const v2 = geom.vertices[idx + 1];
+                        const p1 = proj.toSvg(v1.easting, v1.northing);
+                        const p2 = proj.toSvg(v2.easting, v2.northing);
+                        return (
+                          <FenceSegmentSvg
+                            key={`${fn.id}-seg-${idx}`}
+                            x1={p1.x}
+                            y1={p1.y}
+                            x2={p2.x}
+                            y2={p2.y}
+                            fenceType={fn.fenceType}
+                            wireCount={fn.wireCount}
+                            status={fn.status}
+                            labelBoxBg={labelBoxBg}
+                            showLabel={false}
+                            onClick={(ev) => {
+                              if (isDrawingOrPlacingTool) return;
+                              ev.stopPropagation();
+                              setEditingFence(fn);
+                            }}
+                          />
+                        );
+                      })}
+                      {hasMovedFromAnchor && (
+                        <line
+                          x1={baseAnchorSvg.x}
+                          y1={baseAnchorSvg.y}
+                          x2={fenceLblPos.x}
+                          y2={fenceLblPos.y}
+                          stroke={isSatView ? '#38BDF8' : '#1E40AF'}
+                          strokeWidth={0.9}
+                          strokeDasharray="2 2"
+                          opacity={0.75}
+                        />
+                      )}
+                      <g data-drag-target={`label-${fenceLblKey}`}>
+                        <g
+                          transform={`translate(${fenceLblPos.x},${fenceLblPos.y}) rotate(${readableAngle}) scale(${infoBlockScale})`}
+                          onPointerDown={(ev) =>
+                            startLabelDrag(
+                              ev,
+                              fenceLblKey,
+                              defaultDx,
+                              defaultDy,
+                              geom.anchorEasting,
+                              geom.anchorNorthing,
+                            )
+                          }
+                          onClick={(ev) => {
+                            if (justDraggedLabelRef.current) {
+                              ev.stopPropagation();
+                              return;
+                            }
+                            if (isDrawingOrPlacingTool) return;
+                            ev.stopPropagation();
+                            setEditingFence(fn);
+                          }}
+                          className={
+                            tool === 'SELECT' && onUpdateProjectCroquiSettings
+                              ? 'cursor-grab active:cursor-grabbing'
+                              : 'cursor-pointer'
+                          }
+                        >
+                          <rect
+                            x={-boxW / 2}
+                            y={-boxH / 2}
+                            width={boxW}
+                            height={boxH}
+                            rx={3.5}
+                            fill={
+                              isSatView
+                                ? 'rgba(15, 23, 42, 0.94)'
+                                : 'rgba(255, 255, 255, 0.96)'
+                            }
+                            stroke={isSatView ? '#38BDF8' : '#1E3A8A'}
+                            strokeWidth={0.95}
+                          />
+                          <text
+                            x={0}
+                            y={2.7}
+                            textAnchor="middle"
+                            fontSize={7.8}
+                            fontWeight="800"
+                            fill={isSatView ? '#FFFFFF' : '#1E3A8A'}
+                          >
+                            {fenceText}
+                          </text>
+                        </g>
+                      </g>
+                    </g>
                   );
                 });
-                return <g key={fn.id}>{segs}</g>;
-              }
-
-              const a = pointMap.get(fn.fromPointId);
-              const b = pointMap.get(fn.toPointId);
-              if (!a || !b) return null;
-              const effA =
-                draggingPolePos?.id === a.id
-                  ? { easting: draggingPolePos.easting, northing: draggingPolePos.northing }
-                  : a;
-              const effB =
-                draggingPolePos?.id === b.id
-                  ? { easting: draggingPolePos.easting, northing: draggingPolePos.northing }
-                  : b;
-              const p1 = proj.toSvg(effA.easting, effA.northing);
-              const p2 = proj.toSvg(effB.easting, effB.northing);
-              return (
-                <FenceSegmentSvg
-                  key={fn.id}
-                  x1={p1.x}
-                  y1={p1.y}
-                  x2={p2.x}
-                  y2={p2.y}
-                  fenceType={fn.fenceType}
-                  wireCount={fn.wireCount}
-                  status={fn.status}
-                  labelBoxBg={labelBoxBg}
-                  onClick={(ev) => {
-                    if (isDrawingOrPlacingTool) return;
-                    ev.stopPropagation();
-                    setEditingFence(fn);
-                  }}
-                />
-              );
-            })}
+              })()}
 
             {/* Live Continuous Fence Drawing Preview */}
             {tool === 'ADD_FENCE' && fenceVertices.length > 0 && (
@@ -9331,19 +9439,47 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                 })}
 
                 {fences.map((fc) => {
-                  const pa = fc.fromPointId ? pointMap.get(fc.fromPointId) : undefined;
-                  const pb = fc.toPointId ? pointMap.get(fc.toPointId) : undefined;
-                  const verts =
-                    fc.vertices && fc.vertices.length >= 2
-                      ? fc.vertices
-                      : pa && pb
-                        ? [
-                            { easting: pa.easting, northing: pa.northing },
-                            { easting: pb.easting, northing: pb.northing },
-                          ]
-                        : [];
-                  if (verts.length < 2) return null;
-                  const svgPts = verts.map((v) => proj.toSvg(v.easting, v.northing));
+                  const geom = computeFenceGeometryUtm(fc, pointMap);
+                  if (!geom) return null;
+                  const svgPts = geom.vertices.map((v) =>
+                    proj.toSvg(v.easting, v.northing),
+                  );
+                  const segP1 = proj.toSvg(
+                    geom.segmentStart.easting,
+                    geom.segmentStart.northing,
+                  );
+                  const segP2 = proj.toSvg(
+                    geom.segmentEnd.easting,
+                    geom.segmentEnd.northing,
+                  );
+                  const segDx = segP2.x - segP1.x;
+                  const segDy = segP2.y - segP1.y;
+                  const segPx = Math.hypot(segDx, segDy);
+                  const rawNx = segPx > 1 ? -segDy / segPx : 0;
+                  const rawNy = segPx > 1 ? segDx / segPx : -1;
+                  const upNx = rawNy <= 0 ? rawNx : -rawNx;
+                  const upNy = rawNy <= 0 ? rawNy : -rawNy;
+                  const defaultDx = segPx > 1 ? upNx * 13 : 0;
+                  const defaultDy = segPx > 1 ? upNy * 13 : -13;
+                  const rawAngle = (Math.atan2(segDy, segDx) * 180) / Math.PI;
+                  const readableAngle =
+                    rawAngle > 90 || rawAngle < -90 ? rawAngle + 180 : rawAngle;
+                  const fenceLblPos = resolveLabelPosition(
+                    geom.anchorEasting,
+                    geom.anchorNorthing,
+                    defaultDx,
+                    defaultDy,
+                    `fence:${fc.id}`,
+                  );
+                  const fenceText = formatFenceTechnicalLabel(
+                    fc,
+                    geom.totalLengthM,
+                  );
+                  const boxW = Math.max(
+                    54,
+                    Math.min(220, fenceText.length * 5.2 + 14),
+                  );
+                  const boxH = 14.5;
                   return (
                     <g key={`m-fc-${fc.id}`}>
                       {svgPts.slice(0, -1).map((p1, segIdx) => {
@@ -9359,9 +9495,34 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                             wireCount={fc.wireCount}
                             status={fc.status}
                             labelBoxBg="rgba(255,255,255,0.94)"
+                            showLabel={false}
                           />
                         );
                       })}
+                      <g
+                        transform={`translate(${fenceLblPos.x},${fenceLblPos.y}) rotate(${readableAngle}) scale(${infoBlockScale})`}
+                      >
+                        <rect
+                          x={-boxW / 2}
+                          y={-boxH / 2}
+                          width={boxW}
+                          height={boxH}
+                          rx={3.5}
+                          fill="#FFFFFF"
+                          stroke="#1E3A8A"
+                          strokeWidth={0.95}
+                        />
+                        <text
+                          x={0}
+                          y={2.7}
+                          textAnchor="middle"
+                          fontSize={7.8}
+                          fontWeight="800"
+                          fill="#1E3A8A"
+                        >
+                          {fenceText}
+                        </text>
+                      </g>
                     </g>
                   );
                 })}

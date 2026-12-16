@@ -318,6 +318,7 @@ export async function renderCroquiSvgToA4CanvasPng(
         `${HAVOC_CEMIG_HEADER_TITLE} (${dims.format} • ${dims.dpi} DPI)`,
         sx + Math.round(3 * pxPerMm),
         sy + Math.round(4.0 * pxPerMm),
+        Math.max(40, sw - Math.round(6 * pxPerMm)),
       );
 
       const surv = options.project.surveyor;
@@ -325,29 +326,47 @@ export async function renderCroquiSvgToA4CanvasPng(
         surv?.fullName || options.project.responsibleEngineer || 'Topógrafo Responsável';
       const respReg = surv?.registryNumber || options.project.crea || '-';
       const sheetPts = options.sheetPointsCount ?? options.pointsCount ?? 0;
+      const hasSignature = Boolean(
+        surv?.signatureDataUrl && surv.signatureDataUrl.startsWith('data:image/'),
+      );
+      const padPx = Math.round(3 * pxPerMm);
+      const maxFullW = Math.max(40, sw - padPx * 2);
+      const maxTextW = Math.max(
+        40,
+        sw - padPx * 2 - (hasSignature ? Math.round(44 * pxPerMm) : 0),
+      );
+      const osDisplay = (options.project.serviceOrder || '').trim() || '-';
+      const totalSpanVal = options.totalSpanM ?? 0;
+      const totalSpanDisplay =
+        totalSpanVal > 0 && totalSpanVal < 1
+          ? `${totalSpanVal.toFixed(1)} m`
+          : `${Math.round(totalSpanVal)} m`;
 
       // Linha 2: Serviço / Obra | OS | Município
       ctx.fillStyle = '#0F172A';
       ctx.font = `bold ${Math.round(2.7 * pxPerMm)}px sans-serif`;
       ctx.fillText(
-        `SERVIÇO / OBRA: ${options.project.name}  |  OS: ${options.project.serviceOrder || '-'}  |  MUNICÍPIO: ${options.project.municipality}`,
-        sx + Math.round(3 * pxPerMm),
+        `SERVIÇO / OBRA: ${options.project.name}  |  OS: ${osDisplay}  |  MUNICÍPIO: ${options.project.municipality}`,
+        sx + padPx,
         sy + headerH + Math.round(4.2 * pxPerMm),
+        maxTextW,
       );
 
       // Linha 3: Datum | Escala | Postes Trecho/Total | Extensão
       ctx.font = `${Math.round(2.45 * pxPerMm)}px monospace`;
       ctx.fillText(
-        `DATUM: ${options.project.datum} UTM ${options.project.utmZone}${options.project.utmHemisphere}  |  ESCALA: ${options.scaleLabel || '1:1.000'} (Escala Real)  |  POSTES TRECHO: ${sheetPts} / TOTAL: ${options.pointsCount ?? 0}  |  EXTENSÃO TOTAL: ${(options.totalSpanM ?? 0).toFixed(1)}m`,
-        sx + Math.round(3 * pxPerMm),
+        `DATUM: ${options.project.datum} UTM ${options.project.utmZone}${options.project.utmHemisphere}  |  ESCALA: ${options.scaleLabel || '1:1.000'} (Escala Real)  |  POSTES TRECHO: ${sheetPts} / TOTAL: ${options.pointsCount ?? 0}  |  EXTENSÃO TOTAL: ${totalSpanDisplay}`,
+        sx + padPx,
         sy + headerH + Math.round(9.0 * pxPerMm),
+        maxTextW,
       );
 
       // Linha 4: Responsável Técnico | CREA/CFT | ART/TRT | Data | Folha
       ctx.fillText(
         `RESP. TÉCNICO: ${respName}  |  CREA/CFT: ${respReg}  |  ART/TRT: ${surv?.artTrtNumber || '-'}  |  DATA: ${new Date().toLocaleDateString('pt-BR')}  |  FOLHA: ${options.sheetLabel || '01/01'}`,
-        sx + Math.round(3 * pxPerMm),
+        sx + padPx,
         sy + headerH + Math.round(13.8 * pxPerMm),
+        maxTextW,
       );
 
       // Linha 5: Rodapé discreto de autoria exclusiva
@@ -355,8 +374,9 @@ export async function renderCroquiSvgToA4CanvasPng(
       ctx.font = `${Math.round(2.1 * pxPerMm)}px sans-serif`;
       ctx.fillText(
         HAVOC_AUTHORSHIP_FOOTER,
-        sx + Math.round(3 * pxPerMm),
+        sx + padPx,
         sy + stampH - Math.round(1.5 * pxPerMm),
+        maxFullW,
       );
 
       if (surv?.signatureDataUrl && surv.signatureDataUrl.startsWith('data:image/')) {

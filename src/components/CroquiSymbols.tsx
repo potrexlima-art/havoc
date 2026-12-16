@@ -2,6 +2,7 @@ import React from 'react';
 import type {
   CemigBlockKind,
   EquipmentSide,
+  FenceRecord,
   FenceType,
   GuyWireType,
   IpSupportType,
@@ -83,6 +84,121 @@ export function formatFenceLabel(
 ): string {
   const n = Math.max(1, Math.round(wireCount || (fenceType === 'FAF' ? 5 : 4)));
   return `${n}${fenceType}`;
+}
+
+export interface FenceGeometryUtm {
+  vertices: Array<{ easting: number; northing: number }>;
+  totalLengthM: number;
+  longestSegmentIndex: number;
+  segmentStart: { easting: number; northing: number };
+  segmentEnd: { easting: number; northing: number };
+  anchorEasting: number;
+  anchorNorthing: number;
+}
+
+export function computeFenceGeometryUtm(
+  fn: Pick<FenceRecord, 'vertices' | 'fromPointId' | 'toPointId' | 'lengthM'>,
+  pointMap?: Map<string, Pick<SurveyPoint, 'easting' | 'northing'>>,
+): FenceGeometryUtm | null {
+  let vertices: Array<{ easting: number; northing: number }> = [];
+  if (fn.vertices && fn.vertices.length >= 2) {
+    vertices = fn.vertices.filter(
+      (v) => Number.isFinite(v.easting) && Number.isFinite(v.northing),
+    );
+  } else if (pointMap) {
+    const fromPt = fn.fromPointId ? pointMap.get(fn.fromPointId) : undefined;
+    const toPt = fn.toPointId ? pointMap.get(fn.toPointId) : undefined;
+    if (
+      fromPt &&
+      toPt &&
+      Number.isFinite(fromPt.easting) &&
+      Number.isFinite(fromPt.northing) &&
+      Number.isFinite(toPt.easting) &&
+      Number.isFinite(toPt.northing)
+    ) {
+      vertices = [
+        { easting: fromPt.easting, northing: fromPt.northing },
+        { easting: toPt.easting, northing: toPt.northing },
+      ];
+    }
+  }
+  if (vertices.length < 2) return null;
+
+  let sumLen = 0;
+  let longestSegmentIndex = 0;
+  let longestSegLen = -1;
+  for (let i = 0; i < vertices.length - 1; i++) {
+    const v1 = vertices[i];
+    const v2 = vertices[i + 1];
+    const segLen = Math.hypot(v2.easting - v1.easting, v2.northing - v1.northing);
+    sumLen += segLen;
+    if (segLen > longestSegLen) {
+      longestSegLen = segLen;
+      longestSegmentIndex = i;
+    }
+  }
+
+  const totalLengthM =
+    sumLen > 0.05
+      ? sumLen
+      : Number.isFinite(fn.lengthM) && fn.lengthM > 0
+        ? fn.lengthM
+        : 0;
+  const segmentStart = vertices[longestSegmentIndex];
+  const segmentEnd = vertices[longestSegmentIndex + 1];
+  const anchorEasting = (segmentStart.easting + segmentEnd.easting) / 2;
+  const anchorNorthing = (segmentStart.northing + segmentEnd.northing) / 2;
+
+  return {
+    vertices,
+    totalLengthM,
+    longestSegmentIndex,
+    segmentStart,
+    segmentEnd,
+    anchorEasting,
+    anchorNorthing,
+  };
+}
+
+export function formatFenceTypeName(
+  fn: Partial<Pick<FenceRecord, 'fenceType' | 'wireCount' | 'notes'>> & {
+    tipo?: string;
+    descricao?: string;
+    material?: string;
+  },
+): string {
+  const candidates = [fn.material, fn.descricao, fn.tipo];
+  const custom = candidates.find((c) => typeof c === 'string' && c.trim().length > 0)?.trim();
+  if (custom) {
+    const u = custom.toUpperCase();
+    if (u === 'FAF') return 'CERCA ARAME FARPADO';
+    if (u === 'FAL') return 'CERCA ARAME LISO';
+    return u;
+  }
+  if (fn.fenceType === 'FAF') return 'CERCA ARAME FARPADO';
+  if (fn.fenceType === 'FAL') return 'CERCA ARAME LISO';
+  return 'CERCA';
+}
+
+export function formatFenceTechnicalLabel(
+  fn: Partial<Pick<FenceRecord, 'fenceType' | 'wireCount' | 'lengthM' | 'notes'>> & {
+    tipo?: string;
+    descricao?: string;
+    material?: string;
+  },
+  computedLengthM?: number,
+): string {
+  const typeName = formatFenceTypeName(fn);
+  const lenM =
+    typeof computedLengthM === 'number' &&
+    Number.isFinite(computedLengthM) &&
+    computedLengthM > 0
+      ? computedLengthM
+      : typeof fn.lengthM === 'number' && Number.isFinite(fn.lengthM) && fn.lengthM > 0
+        ? fn.lengthM
+        : 0;
+  const rounded = Math.round(lenM);
+  return rounded > 0 ? `${typeName} - ${rounded}m` : typeName;
 }
 
 export function resolvePointGuyWireType(
@@ -879,6 +995,7 @@ export const FenceSegmentSvg: React.FC<{
   wireCount: number;
   status: PoleStatus;
   labelBoxBg: string;
+  showLabel?: boolean;
   onClick?: (e: React.MouseEvent<SVGGElement>) => void;
 }> = ({
   x1,
@@ -889,6 +1006,7 @@ export const FenceSegmentSvg: React.FC<{
   wireCount,
   status,
   labelBoxBg,
+  showLabel = true,
   onClick,
 }) => {
   const color = resolveCadStatusColor(status);
@@ -992,30 +1110,32 @@ export const FenceSegmentSvg: React.FC<{
       })}
 
       {/* Wire count + FAF/FAL label (e.g. 5FAF, 8FAL) */}
-      <g
-        transform={`translate(${midX + nx * 12}, ${midY + ny * 12}) rotate(${readableAngle})`}
-      >
-        <rect
-          x={-18}
-          y={-6.5}
-          width={36}
-          height={12.5}
-          rx={3}
-          fill={labelBoxBg}
-          stroke={color}
-          strokeWidth={0.75}
-        />
-        <text
-          x={0}
-          y={2.5}
-          textAnchor="middle"
-          fontSize={8.2}
-          fontWeight="900"
-          fill={color}
+      {showLabel && (
+        <g
+          transform={`translate(${midX + nx * 12}, ${midY + ny * 12}) rotate(${readableAngle})`}
         >
-          {label}
-        </text>
-      </g>
+          <rect
+            x={-18}
+            y={-6.5}
+            width={36}
+            height={12.5}
+            rx={3}
+            fill={labelBoxBg}
+            stroke={color}
+            strokeWidth={0.75}
+          />
+          <text
+            x={0}
+            y={2.5}
+            textAnchor="middle"
+            fontSize={8.2}
+            fontWeight="900"
+            fill={color}
+          >
+            {label}
+          </text>
+        </g>
+      )}
     </g>
   );
 };
