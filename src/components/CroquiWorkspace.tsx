@@ -13,6 +13,8 @@ import {
   Copy,
   Crosshair,
   Eraser,
+  Eye,
+  EyeOff,
   FileImage,
   GitBranch,
   Grid,
@@ -1635,6 +1637,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     height: 0,
   });
   const [isCanvasExpanded, setIsCanvasExpanded] = useState(false);
+  const [showLegendOnScreen, setShowLegendOnScreen] = useState(false);
   const cameraLayerRef = useRef<SVGGElement | null>(null);
   const mirrorCameraLayerRef = useRef<SVGGElement | null>(null);
   const cameraPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -2114,16 +2117,17 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     bumpHistory();
   }, [project.id]);
 
+  const isExportingBoard = Boolean(exportSheetOverride || isExportingPdf);
   const { width: W, height: H } = useMemo(
     () =>
       computeCroquiResponsiveBoardSize(
         canvasBox.width,
         canvasBox.height,
-        Boolean(exportSheetOverride || isExportingPdf),
+        isExportingBoard,
       ),
-    [canvasBox.width, canvasBox.height, exportSheetOverride, isExportingPdf],
+    [canvasBox.width, canvasBox.height, isExportingBoard],
   );
-  const LEGEND_W = 205;
+  const LEGEND_W = isExportingBoard ? 205 : 0;
   const DRAW_W = W - LEGEND_W;
   const PAD = 68;
 
@@ -6881,6 +6885,147 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                 <Maximize2 className="w-4 h-4" />
               )}
             </button>
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => setShowLegendOnScreen((v) => !v)}
+              title={
+                showLegendOnScreen
+                  ? 'Ocultar legenda na tela (PDF mantém legenda completa)'
+                  : 'Mostrar legenda sobreposta na tela'
+              }
+              aria-label={
+                showLegendOnScreen
+                  ? 'Ocultar legenda na tela'
+                  : 'Mostrar legenda na tela'
+              }
+              aria-pressed={showLegendOnScreen}
+              className={`absolute top-2 right-2 z-20 px-2 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 shadow-lg backdrop-blur-sm transition ${
+                showLegendOnScreen
+                  ? 'border-amber-400 bg-amber-500/25 text-amber-200'
+                  : 'border-slate-600/80 bg-slate-900/75 hover:bg-slate-800/90 text-slate-200'
+              }`}
+            >
+              {showLegendOnScreen ? (
+                <EyeOff className="w-3.5 h-3.5" />
+              ) : (
+                <Eye className="w-3.5 h-3.5" />
+              )}
+              <span>Legenda</span>
+            </button>
+            {showLegendOnScreen && !isExportingBoard && (
+              <aside
+                aria-label="Legenda do Croqui"
+                onPointerDown={(e) => e.stopPropagation()}
+                onWheel={(e) => e.stopPropagation()}
+                className={`absolute top-11 right-2 z-20 w-56 max-h-[calc(100%-3.25rem)] overflow-y-auto havoc-scroll rounded-xl border p-2.5 shadow-xl backdrop-blur-sm space-y-2 text-[10px] leading-snug ${
+                  isLightPaper
+                    ? 'bg-white/75 border-slate-300/80 text-slate-900'
+                    : 'bg-slate-950/60 border-slate-700/70 text-slate-100'
+                }`}
+              >
+                <div className="border-b border-slate-600/40 pb-1.5">
+                  <div className="text-[11px] font-black text-amber-400">
+                    CROQUI CEMIG — ND 3.2
+                  </div>
+                  <div className="font-semibold truncate opacity-85">
+                    {project.name}
+                  </div>
+                  <div className="opacity-70 truncate">
+                    {(() => {
+                      const mun = resolveProjectMunicipality(project);
+                      return mun
+                        ? `${mun} • UTM ${project.utmZone}${project.utmHemisphere}`
+                        : `SIRGAS 2000 UTM ${project.utmZone}${project.utmHemisphere}`;
+                    })()}
+                  </div>
+                </div>
+
+                <div className="space-y-1 border-b border-slate-600/40 pb-1.5">
+                  <div className="text-[9.5px] font-black uppercase tracking-wider opacity-80">
+                    Convenção de Cores
+                  </div>
+                  <div className="flex items-center gap-1.5 font-bold text-red-400">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#EF4444] shrink-0" />
+                    <span>Implantar ({counts.IMPLANTAR})</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 font-bold text-blue-400">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#2563EB] shrink-0" />
+                    <span>Existente ({counts.EXISTENTE})</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 font-bold text-green-400">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#16A34A] shrink-0" />
+                    <span>Retirar ({counts.RETIRAR})</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 font-bold text-amber-400">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#F59E0B] shrink-0" />
+                    <span>Deslocar ({counts.DESLOCAR})</span>
+                  </div>
+                </div>
+
+                <div className="space-y-1 border-b border-slate-600/40 pb-1.5">
+                  <div className="text-[9.5px] font-black uppercase tracking-wider opacity-80">
+                    Simbologia CEMIG
+                  </div>
+                  {(
+                    [
+                      ['MADEIRA', 'Madeira'],
+                      ['DT_EXISTENTE', 'DT Existente'],
+                      ['CIRCULAR_EXISTENTE', 'Circular Existente'],
+                      ['REMOVER_EXISTENTE', 'Remover Existente'],
+                      ['POSTE_NOVO', 'Postes Novos'],
+                      ['ARVORE', 'Árvores (Podas)'],
+                    ] as const
+                  ).map(([symKind, label]) => (
+                    <div key={symKind} className="flex items-center gap-1.5">
+                      <svg viewBox="-14 -12 28 24" className="w-5 h-4 shrink-0 overflow-visible">
+                        <CroquiSymbol kind={symKind} scale={0.5} />
+                      </svg>
+                      <span className="opacity-90">{label}</span>
+                    </div>
+                  ))}
+                  <div className="flex items-center gap-1.5">
+                    <svg viewBox="-16 -8 32 16" className="w-5 h-3.5 shrink-0 overflow-visible">
+                      <FenceLegendPreview fenceType="FAF" color={CAD_COLORS.BLUE} />
+                    </svg>
+                    <span className="opacity-90">Cerca FAF</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <svg viewBox="-16 -8 32 16" className="w-5 h-3.5 shrink-0 overflow-visible">
+                      <FenceLegendPreview fenceType="FAL" color={CAD_COLORS.BLUE} />
+                    </svg>
+                    <span className="opacity-90">Cerca FAL</span>
+                  </div>
+                </div>
+
+                <div className="space-y-0.5 border-b border-slate-600/40 pb-1.5">
+                  <div className="text-[9.5px] font-black uppercase tracking-wider opacity-80">
+                    Resumo da Rede
+                  </div>
+                  <div>Postes: <strong>{points.length} un</strong></div>
+                  <div>
+                    Vãos: <strong>{spans.length}</strong> ({counts.TOTAL_SPAN_M.toFixed(1)} m)
+                  </div>
+                  <div>Cercas: <strong>{fences.length} un</strong></div>
+                  <div className="text-emerald-400 font-bold">Podas: {prunings.length} un</div>
+                  <div>Notas/Cotas: <strong>{annotations.length}</strong></div>
+                </div>
+
+                <div className="text-[9px] opacity-75">
+                  <div className="font-bold truncate">
+                    Resp.:{' '}
+                    {project.surveyor?.fullName ||
+                      project.responsibleEngineer ||
+                      'Topógrafo'}
+                  </div>
+                  <div className="truncate">
+                    {project.surveyor?.registryNumber ||
+                      project.crea ||
+                      'SIRGAS 2000'}
+                  </div>
+                </div>
+              </aside>
+            )}
             <svg
               ref={svgRef}
               viewBox={`0 0 ${W} ${H}`}
@@ -9968,22 +10113,24 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
             )}
           </g>
 
-          {/* Right Panel: Automatic CEMIG Legend & Sheet Block (Memoized) */}
-          <CroquiTitleblockPanel
-            drawW={DRAW_W}
-            legendW={LEGEND_W}
-            boardH={H}
-            isLightPaper={isLightPaper}
-            textMain={textMain}
-            project={project}
-            basemapMode={basemapMode}
-            counts={counts}
-            points={points}
-            spansCount={spans.length}
-            fencesCount={fences.length}
-            pruningsCount={prunings.length}
-            annotationsCount={annotations.length}
-          />
+          {/* Right Panel: Automatic CEMIG Legend & Sheet Block (Fixa e opaca no PDF/exportação) */}
+          {isExportingBoard && (
+            <CroquiTitleblockPanel
+              drawW={DRAW_W}
+              legendW={LEGEND_W}
+              boardH={H}
+              isLightPaper={isLightPaper}
+              textMain={textMain}
+              project={project}
+              basemapMode={basemapMode}
+              counts={counts}
+              points={points}
+              spansCount={spans.length}
+              fencesCount={fences.length}
+              pruningsCount={prunings.length}
+              annotationsCount={annotations.length}
+            />
+          )}
         </svg>
           </div>
         </div>
@@ -10883,15 +11030,17 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   })}
                 </g>
               </g>
-              <CroquiMirrorTitleblockPanel
-                drawW={DRAW_W}
-                legendW={LEGEND_W}
-                boardH={H}
-                projectName={project.name}
-                pointsCount={points.length}
-                spansCount={spans.length}
-                vectorDrawingsCount={vectorDrawings.length}
-              />
+              {isExportingBoard && (
+                <CroquiMirrorTitleblockPanel
+                  drawW={DRAW_W}
+                  legendW={LEGEND_W}
+                  boardH={H}
+                  projectName={project.name}
+                  pointsCount={points.length}
+                  spansCount={spans.length}
+                  vectorDrawingsCount={vectorDrawings.length}
+                />
+              )}
             </svg>
           </div>
         )}
