@@ -1,4 +1,5 @@
 import type { Project, WeatherSnapshot } from '../types/models';
+import { resolveProjectMunicipality } from './reverseGeocode';
 
 export const WEATHER_CONDITION_PRESETS = [
   'Céu Limpo / Ensolarado',
@@ -17,13 +18,13 @@ export function resolveEffectiveWeather(
 }
 
 export function formatWeatherReportSummary(
-  project: Pick<Project, 'municipality' | 'weatherReport'>,
+  project: Pick<Project, 'municipality' | 'autoDetectedCity' | 'weatherReport'>,
   explicitWeather?: WeatherSnapshot,
 ): string {
   const w = resolveEffectiveWeather(project, explicitWeather);
   const region =
     (w?.regionLabel && w.regionLabel.trim()) ||
-    project.municipality ||
+    resolveProjectMunicipality(project) ||
     'Região não informada';
   if (!w) {
     return `Município: ${region}`;

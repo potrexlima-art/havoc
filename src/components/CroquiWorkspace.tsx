@@ -221,6 +221,7 @@ import {
   POLE_TYPE_LABELS,
   validateAllPoleAngles,
 } from '../lib/deflectionAndSummary';
+import { resolveProjectMunicipality } from '../lib/reverseGeocode';
 import {
   extractSpanReplicationTemplate,
   resolveSpanEndpoints,
@@ -1242,9 +1243,13 @@ const CroquiTitleblockPanel = memo<CroquiTitleblockPanelProps>(({
       <text x={12} y={42} fontSize={9} fill={textMain} opacity={0.8}>
         {project.name.slice(0, 26)}
       </text>
-      <text x={12} y={54} fontSize={8.5} fill={textMain} opacity={0.65}>
-        SIRGAS 2000 UTM {project.utmZone}
-        {project.utmHemisphere}
+      <text x={12} y={54} fontSize={8.2} fill={textMain} opacity={0.68}>
+        {(() => {
+          const mun = resolveProjectMunicipality(project);
+          return mun
+            ? `${mun.slice(0, 18)} • UTM ${project.utmZone}${project.utmHemisphere}`
+            : `SIRGAS 2000 UTM ${project.utmZone}${project.utmHemisphere}`;
+        })()}
       </text>
       <text x={12} y={66} fontSize={8} fill="#0284C7">
         Fundo:{' '}

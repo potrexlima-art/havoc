@@ -43,6 +43,11 @@ import {
   type GpsFixSample,
 } from './lib/geolocation';
 import {
+  isPlaceholderMunicipality,
+  isValidGpsCoord,
+  reverseGeocodeCity,
+} from './lib/reverseGeocode';
+import {
   isAppInteracting,
   runOrDeferAfterInteraction,
 } from './lib/interactionGuard';
@@ -228,6 +233,7 @@ export function App() {
   const [quickVoiceOpen, setQuickVoiceOpen] = useState(false);
   const [quickVoiceListening, setQuickVoiceListening] = useState(false);
   const [quickVoiceText, setQuickVoiceText] = useState('');
+  const autoCityInFlightRef = useRef<Set<string>>(new Set());
   const [quickVoiceAnswer, setQuickVoiceAnswer] = useState('');
   const [pendingImportPkg, setPendingImportPkg] = useState<{
     inspected: InspectedHavocArchive;
@@ -1802,6 +1808,89 @@ export function App() {
     }
   };
 
+  const autoFillProjectCityFromCoords = useCallback(
+    async (projectId: string, lat: number, lng: number) => {
+      if (!projectId || !isValidGpsCoord(lat, lng)) return;
+      if (autoCityInFlightRef.current.has(projectId)) return;
+      const current = await db.projects.get(projectId);
+      if (
+        !current ||
+        current.municipalityManuallyEdited ||
+        (current.municipality?.trim() &&
+          !isPlaceholderMunicipality(current.municipality))
+      ) {
+        return;
+      }
+      autoCityInFlightRef.current.add(projectId);
+      try {
+        const res = await reverseGeocodeCity(lat, lng);
+        if (!res?.formatted) return;
+        const latest = await db.projects.get(projectId);
+        if (
+          !latest ||
+          latest.municipalityManuallyEdited ||
+          (latest.municipality?.trim() &&
+            !isPlaceholderMunicipality(latest.municipality))
+        ) {
+          return;
+        }
+        const updated: Project = {
+          ...latest,
+          municipality: res.formatted,
+          autoDetectedCity: res.formatted,
+          updatedAt: new Date().toISOString(),
+        };
+        await db.projects.put(updated);
+        persistIsolatedServiceSnapshot(updated);
+        setProjects((prev) =>
+          prev.map((p) => (p.id === updated.id ? updated : p)),
+        );
+      } catch {
+        // Silent fallback when offline
+      } finally {
+        autoCityInFlightRef.current.delete(projectId);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!activeProject || activeProject.municipalityManuallyEdited) return;
+    if (
+      activeProject.municipality?.trim() &&
+      !isPlaceholderMunicipality(activeProject.municipality)
+    ) {
+      return;
+    }
+    const firstPt = points.find((pt) => isValidGpsCoord(pt.lat, pt.lng));
+    const live = getLiveTelemetry();
+    const targetLat = firstPt
+      ? firstPt.lat
+      : isValidGpsCoord(live.lat, live.lng)
+        ? live.lat
+        : activeProject.centerLat;
+    const targetLng = firstPt
+      ? firstPt.lng
+      : isValidGpsCoord(live.lat, live.lng)
+        ? live.lng
+        : activeProject.centerLng;
+    if (isValidGpsCoord(targetLat, targetLng)) {
+      void autoFillProjectCityFromCoords(
+        activeProject.id,
+        targetLat,
+        targetLng,
+      );
+    }
+  }, [
+    activeProject?.id,
+    activeProject?.municipality,
+    activeProject?.municipalityManuallyEdited,
+    activeProject?.centerLat,
+    activeProject?.centerLng,
+    points,
+    autoFillProjectCityFromCoords,
+  ]);
+
   const handleCreateProject = async (name: string, municipality: string) => {
     if (syncRoleRef.current === 'CLIENT') {
       showToast('Controlado pelo Host da sessão');
@@ -1832,6 +1921,9 @@ export function App() {
     if (syncRoleRef.current === 'HOST') {
       await broadcastHostServiceChanged(proj);
     }
+    if (isPlaceholderMunicipality(proj.municipality)) {
+      void autoFillProjectCityFromCoords(proj.id, proj.centerLat, proj.centerLng);
+    }
     showToast(`Projeto "${name}" criado com área 100% limpa!`);
   };
 
@@ -1840,6 +1932,8 @@ export function App() {
     serviceOrder: string;
     serviceModality?: ServiceModality;
     municipality: string;
+    municipalityManuallyEdited?: boolean;
+    autoDetectedCity?: string;
     concessionaire: string;
     utmZone: number;
     responsibleName: string;
@@ -1871,6 +1965,8 @@ export function App() {
       serviceOrder: input.serviceOrder,
       serviceModality: input.serviceModality ?? 'DISTRIBUICAO_CEMIG',
       municipality: input.municipality,
+      municipalityManuallyEdited: input.municipalityManuallyEdited,
+      autoDetectedCity: input.autoDetectedCity,
       concessionaire: input.concessionaire || 'CEMIG-D',
       utmZone: input.utmZone || utm.zone,
       centerLat: t.lat,
@@ -1887,6 +1983,12 @@ export function App() {
     await saveFullServiceSnapshotToDisk(proj.id);
     if (syncRoleRef.current === 'HOST') {
       await broadcastHostServiceChanged(proj);
+    }
+    if (
+      !proj.municipalityManuallyEdited &&
+      isPlaceholderMunicipality(proj.municipality)
+    ) {
+      void autoFillProjectCityFromCoords(proj.id, proj.centerLat, proj.centerLng);
     }
     showToast(`Novo serviço "${proj.name}" iniciado com área 100% limpa!`);
   };
@@ -1916,6 +2018,8 @@ export function App() {
       serviceOrder: string;
       serviceModality?: ServiceModality;
       municipality: string;
+      municipalityManuallyEdited?: boolean;
+      autoDetectedCity?: string;
       concessionaire: string;
       utmZone: number;
       responsibleName: string;
@@ -1937,6 +2041,9 @@ export function App() {
       serviceOrder: patch.serviceOrder || undefined,
       serviceModality: patch.serviceModality ?? proj.serviceModality ?? 'DISTRIBUICAO_CEMIG',
       municipality: patch.municipality,
+      municipalityManuallyEdited:
+        patch.municipalityManuallyEdited ?? proj.municipalityManuallyEdited,
+      autoDetectedCity: patch.autoDetectedCity ?? proj.autoDetectedCity,
       concessionaire: patch.concessionaire || 'CEMIG-D',
       utmZone: patch.utmZone,
       responsibleEngineer: patch.responsibleName || proj.responsibleEngineer,
@@ -2662,6 +2769,11 @@ export function App() {
       ).catch(() => 0);
     }
     emitLocalDelta('POINT_UPSERT', finalPoint, finalPoint.projectId);
+    void autoFillProjectCityFromCoords(
+      finalPoint.projectId,
+      finalPoint.lat,
+      finalPoint.lng,
+    );
     showToast(
       restampedCount > 0
         ? `Ponto ${finalPoint.code} e marca d'água de ${restampedCount} foto(s) atualizados`

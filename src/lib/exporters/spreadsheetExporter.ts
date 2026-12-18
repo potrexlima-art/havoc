@@ -11,6 +11,7 @@ import {
 } from '../remoCemigFormatting';
 import { formatFixQualityLabel } from '../manualCapture';
 import { resolveSpanBtTopology, resolveSpanCables } from '../spanCables';
+import { resolveProjectMunicipality } from '../reverseGeocode';
 import { collectPoleRamaisEntries } from './ramaisReportPdfExporter';
 import { buildMaterialSummary, type ExportBundle } from './types';
 
@@ -111,7 +112,7 @@ export function generateXlsxUint8Array(bundle: ExportBundle): Uint8Array {
     {
       Projeto: bundle.project.name,
       OS_Numero: bundle.project.serviceOrder ?? '-',
-      Municipio: bundle.project.municipality,
+      Municipio: resolveProjectMunicipality(bundle.project) || '-',
       Concessionaria: bundle.project.concessionaire,
       Alimentador: bundle.project.feeder ?? '-',
       Datum: `${bundle.project.datum} UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`,

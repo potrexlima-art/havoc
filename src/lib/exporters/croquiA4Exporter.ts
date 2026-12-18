@@ -4,6 +4,7 @@ import {
   HAVOC_AUTHORSHIP_FOOTER,
   HAVOC_CEMIG_HEADER_TITLE,
 } from '../remoCemigFormatting';
+import { resolveProjectMunicipality } from '../reverseGeocode';
 import {
   CROQUI_AUTOFIT_MIN_PAD_PX,
   CROQUI_AUTOFIT_PADDING_RATIO,
@@ -403,7 +404,7 @@ export async function renderCroquiSvgToA4CanvasPng(
       ctx.fillStyle = '#0F172A';
       ctx.font = `bold ${Math.round(2.7 * pxPerMm)}px sans-serif`;
       ctx.fillText(
-        `SERVIÇO / OBRA: ${options.project.name}  |  OS: ${osDisplay}  |  MUNICÍPIO: ${options.project.municipality}`,
+        `SERVIÇO / OBRA: ${options.project.name}  |  OS: ${osDisplay}  |  MUNICÍPIO: ${resolveProjectMunicipality(options.project) || '-'}`,
         sx + padPx,
         sy + headerH + Math.round(4.2 * pxPerMm),
         maxTextW,
@@ -521,7 +522,7 @@ export function generateCroquiA4PdfBlob(
     doc.setFontSize(9);
     const infoY = m + 12 + titleLines.length * 5.2 + 2;
     const infoLines = doc.splitTextToSize(
-      `Município: ${options.project.municipality} | Concessionária: ${options.project.concessionaire} | Datum: ${options.project.datum} UTM ${options.project.utmZone}${options.project.utmHemisphere}`,
+      `Município: ${resolveProjectMunicipality(options.project) || '-'} | Concessionária: ${options.project.concessionaire} | Datum: ${options.project.datum} UTM ${options.project.utmZone}${options.project.utmHemisphere}`,
       maxW,
     ) as string[];
     infoLines.forEach((ln, lIdx) => {
@@ -608,7 +609,7 @@ export function generateMultiSheetCroquiPdfBlob(
       doc.setFontSize(8.5);
       const infoY = m + 12 + titleLines.length * 4.8 + 2;
       const infoLines = doc.splitTextToSize(
-        `Município: ${pg.options.project.municipality} | Concessionária: ${pg.options.project.concessionaire} | Datum: ${pg.options.project.datum} UTM ${pg.options.project.utmZone}${pg.options.project.utmHemisphere}`,
+        `Município: ${resolveProjectMunicipality(pg.options.project) || '-'} | Concessionária: ${pg.options.project.concessionaire} | Datum: ${pg.options.project.datum} UTM ${pg.options.project.utmZone}${pg.options.project.utmHemisphere}`,
         maxW,
       ) as string[];
       infoLines.forEach((ln, lIdx) => {

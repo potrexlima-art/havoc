@@ -46,6 +46,7 @@ import {
 } from '../remoCemigFormatting';
 import { drawFenceSegmentPdf } from './pdfFenceRenderer';
 import { buildTileUrl } from '../satelliteProviders';
+import { resolveProjectMunicipality } from '../reverseGeocode';
 import {
   planDynamicA4CorridorSheets,
   type AutoSheetFormatRule,
@@ -3641,7 +3642,7 @@ function renderCroquiPdfPages(
       doc.setFont('helvetica', 'normal');
       drawFittedCellText(
         doc,
-        `MUN.: ${bundle.project.municipality || '-'}  |  ${formatWeatherReportSummary(bundle.project, bundle.weather)}`,
+        `MUN.: ${resolveProjectMunicipality(bundle.project) || '-'}  |  ${formatWeatherReportSummary(bundle.project, bundle.weather)}`,
         r1x3 + padX,
         yRow1 + 3.4,
         drawX + drawW - r1x3 - padX * 2,

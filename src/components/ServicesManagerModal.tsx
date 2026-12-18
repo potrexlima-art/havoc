@@ -5,9 +5,11 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Crosshair,
   Download,
   Edit3,
   FolderPlus,
+  Loader2,
   Trash2,
   Upload,
   X,
@@ -17,6 +19,11 @@ import {
   getAllProjectSummaries,
   type ProjectSummary,
 } from '../db/projectService';
+import { getLiveTelemetry } from '../lib/telemetryStore';
+import {
+  isValidGpsCoord,
+  reverseGeocodeCity,
+} from '../lib/reverseGeocode';
 
 interface ServicesManagerModalProps {
   isOpen: boolean;
@@ -30,6 +37,8 @@ interface ServicesManagerModalProps {
     name: string;
     serviceOrder: string;
     municipality: string;
+    municipalityManuallyEdited?: boolean;
+    autoDetectedCity?: string;
     concessionaire: string;
     utmZone: number;
     responsibleName: string;
@@ -41,6 +50,8 @@ interface ServicesManagerModalProps {
       name: string;
       serviceOrder: string;
       municipality: string;
+      municipalityManuallyEdited?: boolean;
+      autoDetectedCity?: string;
       concessionaire: string;
       utmZone: number;
       responsibleName: string;
@@ -78,7 +89,12 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
 
   const [name, setName] = useState('');
   const [serviceOrder, setServiceOrder] = useState('');
-  const [municipality, setMunicipality] = useState('Belo Horizonte - MG');
+  const [municipality, setMunicipality] = useState('');
+  const [municipalityManuallyEdited, setMunicipalityManuallyEdited] = useState(false);
+  const [autoDetectedCity, setAutoDetectedCity] = useState('');
+  const [detectingCity, setDetectingCity] = useState(false);
+  const [cityDetectHint, setCityDetectHint] = useState('');
+  const municipalityManualRef = useRef(false);
   const [concessionaire, setConcessionaire] = useState('CEMIG-D');
   const [utmZone, setUtmZone] = useState(23);
   const [responsibleName, setResponsibleName] = useState(
@@ -100,16 +116,59 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
 
   if (!isOpen) return null;
 
+  const detectCityFromGps = async (manualTrigger: boolean) => {
+    const t = getLiveTelemetry();
+    const lat = isValidGpsCoord(t.lat, t.lng)
+      ? t.lat
+      : editingProj?.centerLat ?? 0;
+    const lng = isValidGpsCoord(t.lat, t.lng)
+      ? t.lng
+      : editingProj?.centerLng ?? 0;
+    if (!isValidGpsCoord(lat, lng)) {
+      if (manualTrigger) {
+        setCityDetectHint('Sem sinal GPS válido — digite manualmente.');
+      }
+      return;
+    }
+    setDetectingCity(true);
+    if (manualTrigger) setCityDetectHint('');
+    try {
+      const res = await reverseGeocodeCity(lat, lng);
+      if (!res?.formatted) {
+        if (manualTrigger) {
+          setCityDetectHint('Offline/sem resposta — digite manualmente.');
+        }
+        return;
+      }
+      if (manualTrigger || !municipalityManualRef.current) {
+        setMunicipality(res.formatted);
+        setAutoDetectedCity(res.formatted);
+        setMunicipalityManuallyEdited(false);
+        municipalityManualRef.current = false;
+        if (manualTrigger) {
+          setCityDetectHint(`Detectado: ${res.formatted}`);
+        }
+      }
+    } finally {
+      setDetectingCity(false);
+    }
+  };
+
   const startCreate = () => {
     setEditingProj(null);
     setName('');
     setServiceOrder('');
-    setMunicipality('Belo Horizonte - MG');
+    setMunicipality('');
+    setMunicipalityManuallyEdited(false);
+    setAutoDetectedCity('');
+    setCityDetectHint('');
+    municipalityManualRef.current = false;
     setConcessionaire('CEMIG-D');
     setUtmZone(23);
     setResponsibleName(defaultSurveyor?.fullName ?? '');
     setServiceModality('DISTRIBUICAO_CEMIG');
     setShowCreateForm(true);
+    void detectCityFromGps(false);
   };
 
   const startEdit = (proj: Project) => {
@@ -117,7 +176,11 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
     setEditingProj(proj);
     setName(proj.name);
     setServiceOrder(proj.serviceOrder ?? '');
-    setMunicipality(proj.municipality);
+    setMunicipality(proj.municipality || proj.autoDetectedCity || '');
+    setMunicipalityManuallyEdited(Boolean(proj.municipalityManuallyEdited));
+    setAutoDetectedCity(proj.autoDetectedCity ?? '');
+    setCityDetectHint('');
+    municipalityManualRef.current = Boolean(proj.municipalityManuallyEdited);
     setConcessionaire(proj.concessionaire);
     setUtmZone(proj.utmZone);
     setResponsibleName(
@@ -132,7 +195,9 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
     const payload = {
       name: name.trim(),
       serviceOrder: serviceOrder.trim(),
-      municipality: municipality.trim() || 'Minas Gerais',
+      municipality: municipality.trim(),
+      municipalityManuallyEdited,
+      autoDetectedCity: autoDetectedCity || undefined,
       concessionaire: concessionaire.trim() || 'CEMIG-D',
       utmZone,
       responsibleName: responsibleName.trim(),
@@ -284,15 +349,42 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] font-semibold opacity-75">
-                    Município
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-semibold opacity-75">
+                      Município / UF
+                    </label>
+                    <button
+                      type="button"
+                      disabled={detectingCity}
+                      onClick={() => void detectCityFromGps(true)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-sky-500/50 bg-sky-500/15 text-sky-300 text-[10px] font-bold hover:bg-sky-500/25 disabled:opacity-50"
+                      title="Detectar cidade e UF automaticamente pela posição GPS atual"
+                    >
+                      {detectingCity ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Crosshair className="w-3 h-3" />
+                      )}
+                      Detectar pelo GPS
+                    </button>
+                  </div>
                   <input
                     type="text"
                     value={municipality}
-                    onChange={(e) => setMunicipality(e.target.value)}
+                    placeholder="Detectado via GPS ou digite Cidade - UF"
+                    onChange={(e) => {
+                      setMunicipality(e.target.value);
+                      setMunicipalityManuallyEdited(true);
+                      municipalityManualRef.current = true;
+                      setCityDetectHint('');
+                    }}
                     className={`mt-1 w-full rounded-lg border px-2.5 py-2 ${inputBg}`}
                   />
+                  {cityDetectHint && (
+                    <div className="mt-0.5 text-[10px] text-sky-400">
+                      {cityDetectHint}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="text-[11px] font-semibold opacity-75">

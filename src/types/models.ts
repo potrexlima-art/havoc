@@ -242,6 +242,8 @@ export interface Project {
   serviceModality?: ServiceModality;
   kmlOverlay?: KmlOverlayData;
   municipality: string;
+  municipalityManuallyEdited?: boolean;
+  autoDetectedCity?: string;
   concessionaire: string;
   feeder?: string;
   responsibleEngineer?: string;

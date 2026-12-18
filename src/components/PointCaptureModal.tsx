@@ -104,6 +104,12 @@ import {
   readFileAsDataUrl,
 } from '../lib/photoAttachments';
 import {
+  getCachedReverseGeocodeCity,
+  isPlaceholderMunicipality,
+  resolveProjectMunicipality,
+  reverseGeocodeCity,
+} from '../lib/reverseGeocode';
+import {
   parseVoiceCroquiCommand,
   type ParsedVoiceCommand,
 } from '../lib/voiceParser';
@@ -815,6 +821,34 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     initialVoiceDraft?.humanSummary ?? '',
   );
   const [saving, setSaving] = useState(false);
+  const [detectedCity, setDetectedCity] = useState<string>(
+    () => getCachedReverseGeocodeCity(coordLat, coordLng)?.formatted ?? '',
+  );
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (
+      project.municipalityManuallyEdited ||
+      !isPlaceholderMunicipality(project.municipality)
+    ) {
+      return;
+    }
+    let cancelled = false;
+    void reverseGeocodeCity(coordLat, coordLng).then((res) => {
+      if (!cancelled && res?.formatted) {
+        setDetectedCity(res.formatted);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isOpen,
+    coordLat,
+    coordLng,
+    project.municipality,
+    project.municipalityManuallyEdited,
+  ]);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -850,7 +884,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     azimuthDeg: existingPoint?.azimuthDeg ?? telemetry.headingDeg,
     capturedAt: new Date().toISOString(),
     notes,
-    municipality: project.municipality,
+    municipality: resolveProjectMunicipality(project) || detectedCity || undefined,
     technicianName:
       surveyorProfile?.fullName ||
       project.surveyor?.fullName ||

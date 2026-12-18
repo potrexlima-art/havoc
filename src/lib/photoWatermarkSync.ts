@@ -14,6 +14,7 @@ import {
   readPhotoDataUrlFromDisk,
 } from './nativeCameraService';
 import { formatPhotoSequenceLabel } from './photoAttachments';
+import { resolveProjectMunicipality } from './reverseGeocode';
 import { DEFAULT_JPEG_QUALITY, renderWatermarkedPhoto } from './watermark';
 
 /**
@@ -81,7 +82,8 @@ export async function syncPointPhotosWatermark(params: {
       azimuthDeg: point.azimuthDeg ?? prevMeta?.azimuthDeg ?? 0,
       capturedAt: prevMeta?.capturedAt || ph.createdAt,
       notes: point.notes ?? prevMeta?.notes ?? '',
-      municipality: project.municipality ?? prevMeta?.municipality,
+      municipality:
+        resolveProjectMunicipality(project) || prevMeta?.municipality || undefined,
       technicianName: technicianName ?? prevMeta?.technicianName,
       photoLabel: formatPhotoSequenceLabel(point.code, idx, photos.length),
       caption: ph.caption ?? prevMeta?.caption,

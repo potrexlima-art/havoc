@@ -1,8 +1,9 @@
-import React, { memo, useState } from 'react';
+import React, { memo, useEffect, useRef, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
   Compass,
+  Crosshair,
   FolderPlus,
   Navigation,
   Radio,
@@ -14,7 +15,8 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import type { LiveTelemetry, Project } from '../types/models';
-import { useLiveTelemetry } from '../lib/telemetryStore';
+import { getLiveTelemetry, useLiveTelemetry } from '../lib/telemetryStore';
+import { isValidGpsCoord, reverseGeocodeCity } from '../lib/reverseGeocode';
 
 interface TopTelemetryBarProps {
   projects: Project[];
@@ -131,7 +133,30 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
   const isClientControlledByHost = syncRole === 'CLIENT';
   const [showNewProj, setShowNewProj] = useState(false);
   const [projName, setProjName] = useState('');
-  const [projCity, setProjCity] = useState('Belo Horizonte - MG');
+  const [projCity, setProjCity] = useState('');
+  const [detectingCity, setDetectingCity] = useState(false);
+  const projCityManualRef = useRef(false);
+
+  const runQuickDetectCity = async (force = false) => {
+    const t = getLiveTelemetry();
+    if (!isValidGpsCoord(t.lat, t.lng)) return;
+    setDetectingCity(true);
+    try {
+      const res = await reverseGeocodeCity(t.lat, t.lng);
+      if (res?.formatted && (force || !projCityManualRef.current)) {
+        setProjCity(res.formatted);
+        if (force) projCityManualRef.current = false;
+      }
+    } finally {
+      setDetectingCity(false);
+    }
+  };
+
+  useEffect(() => {
+    if (showNewProj && !projCity.trim() && !projCityManualRef.current) {
+      void runQuickDetectCity(false);
+    }
+  }, [showNewProj]);
 
   const bgClass = sunlightMode
     ? 'bg-white border-slate-300 text-slate-900'
@@ -320,8 +345,10 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
           onSubmit={(e) => {
             e.preventDefault();
             if (!projName.trim()) return;
-            onCreateProject(projName.trim(), projCity.trim() || 'Minas Gerais');
+            onCreateProject(projName.trim(), projCity.trim());
             setProjName('');
+            setProjCity('');
+            projCityManualRef.current = false;
             setShowNewProj(false);
           }}
           className={`mt-2 p-2.5 rounded-xl border flex flex-col sm:flex-row gap-2 ${subBg}`}
@@ -334,13 +361,27 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
             className="flex-1 rounded-lg px-2.5 py-1.5 text-xs bg-slate-950/60 border border-slate-700 text-inherit focus:outline-none focus:border-amber-500"
             required
           />
-          <input
-            type="text"
-            value={projCity}
-            onChange={(e) => setProjCity(e.target.value)}
-            placeholder="Município - MG"
-            className="sm:w-44 rounded-lg px-2.5 py-1.5 text-xs bg-slate-950/60 border border-slate-700 text-inherit focus:outline-none focus:border-amber-500"
-          />
+          <div className="flex items-center gap-1 sm:w-52">
+            <input
+              type="text"
+              value={projCity}
+              onChange={(e) => {
+                setProjCity(e.target.value);
+                projCityManualRef.current = true;
+              }}
+              placeholder="Município - UF (auto GPS)"
+              className="flex-1 min-w-0 rounded-lg px-2.5 py-1.5 text-xs bg-slate-950/60 border border-slate-700 text-inherit focus:outline-none focus:border-amber-500"
+            />
+            <button
+              type="button"
+              disabled={detectingCity}
+              onClick={() => void runQuickDetectCity(true)}
+              title="Detectar cidade pelo GPS"
+              className="p-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25 disabled:opacity-50"
+            >
+              <Crosshair className={`w-3.5 h-3.5 ${detectingCity ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
           <div className="flex gap-1.5">
             <button
               type="submit"

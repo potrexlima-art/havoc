@@ -72,6 +72,7 @@ import {
   formatCableForReport,
   isCableToBeDefined,
 } from '../lib/spanCables';
+import { resolveProjectMunicipality, reverseGeocodeCity } from '../lib/reverseGeocode';
 import { analyzeTreePhoto } from '../lib/cemigRag';
 import {
   PRUNING_JPEG_QUALITY,
@@ -429,7 +430,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
   const [weatherRegionInput, setWeatherRegionInput] = useState<string>(
     project.weatherReport?.regionLabel ??
       settings.cachedWeather?.regionLabel ??
-      project.municipality,
+      resolveProjectMunicipality(project),
   );
   const [weatherTempInput, setWeatherTempInput] = useState<string>(
     String(
@@ -513,7 +514,8 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
       const rawSnap = await fetchFieldWeather(liveT.lat, liveT.lng);
       const snap: WeatherSnapshot = {
         ...rawSnap,
-        regionLabel: weatherRegionInput.trim() || project.municipality,
+        regionLabel:
+          weatherRegionInput.trim() || resolveProjectMunicipality(project),
       };
       setWeather(snap);
       setWeatherTempInput(String(snap.temperatureC));
@@ -538,7 +540,8 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
     const liveT = getLiveTelemetry();
     const manualSnap: WeatherSnapshot = {
       fetchedAt: new Date().toISOString(),
-      regionLabel: weatherRegionInput.trim() || project.municipality,
+      regionLabel:
+        weatherRegionInput.trim() || resolveProjectMunicipality(project),
       lat: base?.lat ?? liveT.lat,
       lng: base?.lng ?? liveT.lng,
       temperatureC: Number.isFinite(tempNum) ? tempNum : 25,
@@ -1411,7 +1414,22 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <div>
-                    <label className="text-[10px] opacity-75">Município / Região</label>
+                    <div className="flex items-center justify-between">
+                      <label className="text-[10px] opacity-75">Município / Região</label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const t = getLiveTelemetry();
+                          void reverseGeocodeCity(t.lat, t.lng).then((res) => {
+                            if (res?.formatted) setWeatherRegionInput(res.formatted);
+                          });
+                        }}
+                        className="text-[9px] font-bold text-sky-400 hover:underline"
+                        title="Detectar cidade pelo GPS"
+                      >
+                        Detectar GPS
+                      </button>
+                    </div>
                     <input
                       type="text"
                       value={weatherRegionInput}

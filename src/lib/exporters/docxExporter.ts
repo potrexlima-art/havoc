@@ -11,6 +11,7 @@ import {
   WidthType,
 } from 'docx';
 import { resolveSpanCables } from '../spanCables';
+import { resolveProjectMunicipality } from '../reverseGeocode';
 import {
   buildMaterialSummary,
   dataUrlToUint8Array,
@@ -57,7 +58,7 @@ export async function generateDocxBlob(
     new Paragraph({
       children: [
         new TextRun({ text: 'Município / Concessionária: ', bold: true }),
-        new TextRun(`${bundle.project.municipality} — ${bundle.project.concessionaire}`),
+        new TextRun(`${resolveProjectMunicipality(bundle.project) || '-'} — ${bundle.project.concessionaire}`),
       ],
     }),
     new Paragraph({

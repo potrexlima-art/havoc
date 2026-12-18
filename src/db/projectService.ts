@@ -1,5 +1,6 @@
 import { db } from './database';
 import { getElectronAPI } from '../utils/nativePlatform';
+import { isPlaceholderMunicipality } from '../lib/reverseGeocode';
 import type {
   ChatMessage,
   ClearanceRecord,
@@ -108,6 +109,8 @@ export interface CreateServiceProjectInput {
   serviceOrder?: string;
   serviceModality?: ServiceModality;
   municipality: string;
+  municipalityManuallyEdited?: boolean;
+  autoDetectedCity?: string;
   concessionaire?: string;
   utmZone?: number;
   centerLat?: number;
@@ -128,7 +131,13 @@ export async function createNewProject(
     serviceOrder: input.serviceOrder?.trim() || undefined,
     serviceStatus: 'em_andamento',
     serviceModality: input.serviceModality ?? 'DISTRIBUICAO_CEMIG',
-    municipality: input.municipality.trim() || 'Minas Gerais',
+    municipality:
+      input.municipality.trim() || input.autoDetectedCity?.trim() || '',
+    municipalityManuallyEdited:
+      input.municipalityManuallyEdited ??
+      (Boolean(input.municipality.trim()) &&
+        !isPlaceholderMunicipality(input.municipality)),
+    autoDetectedCity: input.autoDetectedCity?.trim() || undefined,
     concessionaire: input.concessionaire?.trim() || 'CEMIG-D',
     utmZone: input.utmZone ?? 23,
     utmHemisphere: 'S',
