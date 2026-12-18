@@ -15,6 +15,10 @@ import {
   type SurveyPoint,
 } from '../types/models';
 import { formatFixQualityLabel } from '../lib/manualCapture';
+import {
+  formatPointBtStructureLabel,
+  formatPointMtStructureLabel,
+} from '../lib/remoCemigFormatting';
 
 interface PointsPanelProps {
   points: SurveyPoint[];
@@ -74,7 +78,9 @@ const PointCardItem = memo<{
           </div>
           <p className="text-xs font-semibold mt-1">
             {pt.poleType} {pt.poleHeightM ?? '-'}/{pt.poleLoadDaN ?? '-'} daN •{' '}
-            MT: {pt.structureMt ?? '-'} • BT: {pt.structureBt ?? '-'}
+            {[formatPointMtStructureLabel(pt), formatPointBtStructureLabel(pt)]
+              .filter(Boolean)
+              .join(' • ') || 'Sem estrutura'}
           </p>
           {pt.luminaireType && (
             <p className="text-[11px] text-amber-400 font-medium">

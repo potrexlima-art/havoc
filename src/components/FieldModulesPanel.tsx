@@ -66,6 +66,12 @@ import {
   fetchFieldWeather,
 } from '../lib/weather';
 import { latLngToUtm } from '../lib/coords';
+import {
+  CABLE_TBD_OPTION_LABEL,
+  CABLE_TBD_VALUE,
+  formatCableForReport,
+  isCableToBeDefined,
+} from '../lib/spanCables';
 import { analyzeTreePhoto } from '../lib/cemigRag';
 import {
   PRUNING_JPEG_QUALITY,
@@ -971,7 +977,9 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
         pointId: targetPointId,
         quantity: effectiveQty,
         phase: dropPhase,
-        cableGauge: dropGauge || '16 mm² Multiplexado Al',
+        cableGauge: isCableToBeDefined(dropGauge)
+          ? CABLE_TBD_VALUE
+          : dropGauge || '16 mm² Multiplexado Al',
         meterNumber: meterNum || 'S/N',
         installationNumber: instNum || 'S/N',
         compliant,
@@ -2054,13 +2062,36 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
 
                   {/* Cabo, Metragem, Condição */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <input
-                      type="text"
-                      value={dropGauge}
-                      onChange={(e) => setDropGauge(e.target.value)}
-                      placeholder="Cabo (ex.: 16 mm² Multiplexado Al)"
-                      className="rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1.5"
-                    />
+                    <div className="flex flex-col gap-1">
+                      <input
+                        type="text"
+                        value={
+                          isCableToBeDefined(dropGauge)
+                            ? CABLE_TBD_OPTION_LABEL
+                            : dropGauge
+                        }
+                        onChange={(e) =>
+                          setDropGauge(
+                            isCableToBeDefined(e.target.value)
+                              ? CABLE_TBD_VALUE
+                              : e.target.value,
+                          )
+                        }
+                        placeholder="Cabo (ex.: 16 mm² Multiplexado Al)"
+                        className="rounded-lg border border-slate-700 bg-slate-950/60 px-2.5 py-1.5"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setDropGauge(CABLE_TBD_VALUE)}
+                        className={`self-start px-2 py-0.5 rounded border text-[10px] font-bold ${
+                          isCableToBeDefined(dropGauge)
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                            : 'border-slate-700 text-slate-300 hover:border-amber-400'
+                        }`}
+                      >
+                        {CABLE_TBD_OPTION_LABEL} ({formatCableForReport(CABLE_TBD_VALUE)})
+                      </button>
+                    </div>
                     <input
                       type="number"
                       step="0.5"

@@ -7,7 +7,7 @@ import type {
   Project,
   SurveyPoint,
 } from '../types/models';
-import { resolveSpanCables } from './spanCables';
+import { formatCableForReport, resolveSpanCables } from './spanCables';
 
 export const HAVOC_CEMIG_HEADER_TITLE =
   'CROQUI GEORREFERENCIADO — PADRÃO TÉCNICO CEMIG (ND-2.1 / ND-2.2 / ND-2.7 / ND-2.9 / ND-3.1 / ND-3.2 / ND-5.1 / ND-5.2)';
@@ -15,16 +15,40 @@ export const HAVOC_CEMIG_HEADER_TITLE =
 export const HAVOC_AUTHORSHIP_FOOTER =
   'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda';
 
+export const NO_STRUCTURE_VALUE = 'NAO_EXISTE';
+export const NO_STRUCTURE_LABEL = 'Não existe estrutura';
+
+export function isNoStructureValue(raw?: string): boolean {
+  if (!raw) return true;
+  const norm = raw
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  return (
+    !norm ||
+    norm === '-' ||
+    norm === '—' ||
+    norm === 'NAO_EXISTE' ||
+    norm === 'NAO EXISTE' ||
+    norm === 'NAO EXISTE ESTRUTURA' ||
+    norm === 'SEM ESTRUTURA' ||
+    norm === 'NENHUMA' ||
+    norm === 'NULL' ||
+    norm === 'UNDEFINED'
+  );
+}
+
 /**
  * Divide uma string de estrutura composta (`CE3 + CE4`, `SI-1 / SI-3`, `S1, S3`)
  * sem quebrar o hífen interno de códigos como `SI-1`..`SI-4` ou `BECO-ANCORAGEM`.
  */
 export function splitStructureCodes(raw?: string): string[] {
-  if (!raw) return [];
-  return raw
+  if (isNoStructureValue(raw)) return [];
+  return raw!
     .split(/[+/,;]+/)
     .map((s) => s.trim())
-    .filter((s) => Boolean(s) && s !== '-');
+    .filter((s) => Boolean(s) && !isNoStructureValue(s));
 }
 
 export function getPointMtStructures(
@@ -596,6 +620,7 @@ export function buildRoadClearanceRows(
         ? pt.physicalCondition.replace(/_/g, ' ')
         : undefined,
       pt.status === 'RETIRAR' ? resolveRemovalAnnotation(pt) : undefined,
+      pt.plannedCable ? `Cabo: ${formatCableForReport(pt.plannedCable)}` : undefined,
       pt.notes ? pt.notes : undefined,
     ].filter(Boolean);
 
@@ -676,33 +701,39 @@ export function buildCroquiPoleBlockLines(
   const spec = formatRemoPoleSpec(pt);
   const mtLabel = formatPointMtStructureLabel(pt);
   const btLabel = formatPointBtStructureLabel(pt);
-  const combinedSub = `${mtLabel || '-'} ${btLabel}`.trim();
-  const combinedImplantar = `${mtLabel || 'N1'} ${btLabel}`.trim();
+  const combinedStruct = [mtLabel, btLabel].filter(Boolean).join(' ');
 
   const lines: CroquiPoleBlockLine[] = [
     {
       text: spec ? `${pt.code} • ${spec}` : pt.code,
       role: 'TITLE',
     },
-    {
-      text:
-        pt.status === 'IMPLANTAR'
-          ? `E=${pt.easting.toFixed(1)} N=${pt.northing.toFixed(1)}`
-          : combinedSub,
-      role: 'SUBTITLE',
-    },
   ];
 
   if (pt.status === 'IMPLANTAR') {
     lines.push({
-      text: combinedImplantar,
-      role: 'IMPLANTAR_STRUCT',
+      text: `E=${pt.easting.toFixed(1)} N=${pt.northing.toFixed(1)}`,
+      role: 'SUBTITLE',
     });
-  } else if (pt.status === 'RETIRAR') {
-    lines.push({
-      text: resolveRemovalAnnotation(pt).slice(0, 22),
-      role: 'REMOVAL',
-    });
+    if (combinedStruct) {
+      lines.push({
+        text: combinedStruct,
+        role: 'IMPLANTAR_STRUCT',
+      });
+    }
+  } else {
+    if (combinedStruct) {
+      lines.push({
+        text: combinedStruct,
+        role: 'SUBTITLE',
+      });
+    }
+    if (pt.status === 'RETIRAR') {
+      lines.push({
+        text: resolveRemovalAnnotation(pt).slice(0, 22),
+        role: 'REMOVAL',
+      });
+    }
   }
 
   if (pt.status === 'DESLOCAR') {

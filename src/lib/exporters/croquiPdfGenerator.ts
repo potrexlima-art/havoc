@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import type {
   CroquiGridStyle,
+  CroquiTextAlign,
   FenceRecord,
   IpSupportType,
   PoleStatus,
@@ -43,6 +44,7 @@ import {
   isDeadEndStructure,
   resolvePointGuyingAnchors,
 } from '../remoCemigFormatting';
+import { drawFenceSegmentPdf } from './pdfFenceRenderer';
 import { buildTileUrl } from '../satelliteProviders';
 import {
   planDynamicA4CorridorSheets,
@@ -404,6 +406,8 @@ function drawRotatedSpanLabelPdf(
   fillOpacity: number,
   strokeRgb: [number, number, number],
   withBox = true,
+  align: CroquiTextAlign = 'center',
+  textColorRgb?: [number, number, number],
 ): void {
   if (withBox) {
     const hw = boxW / 2;
@@ -449,7 +453,14 @@ function drawRotatedSpanLabelPdf(
   doc.setFontSize(fontPt);
   const textW = doc.getTextWidth(text);
   const capH = fontPt * 0.352778 * 0.7;
-  const textStart = rotPt(cx, cy, -textW / 2, capH / 2, angleRad);
+  const padX = 1.4;
+  const localX =
+    align === 'left'
+      ? -boxW / 2 + padX
+      : align === 'right'
+        ? boxW / 2 - padX - textW
+        : -textW / 2;
+  const textStart = rotPt(cx, cy, localX, capH / 2, angleRad);
   const pdfAngleDeg = -((angleRad * 180) / Math.PI);
 
   if (!withBox) {
@@ -466,8 +477,108 @@ function drawRotatedSpanLabelPdf(
     }
   }
 
-  doc.setTextColor(...strokeRgb);
+  doc.setTextColor(...(textColorRgb ?? strokeRgb));
   doc.text(text, textStart.x, textStart.y, { angle: pdfAngleDeg });
+}
+
+function drawRotatedMultiLineBoxPdf(
+  doc: jsPDF,
+  cx: number,
+  cy: number,
+  boxW: number,
+  boxH: number,
+  padX: number,
+  padY: number,
+  lineStep: number,
+  lines: Array<{
+    text: string;
+    fontPt: number;
+    bold: boolean;
+    colorRgb: [number, number, number];
+  }>,
+  rotationDeg: number,
+  align: CroquiTextAlign,
+  fillRgb: [number, number, number],
+  fillOpacity: number,
+  strokeRgb: [number, number, number],
+  strokeWidth = 0.28,
+): void {
+  const angleRad = (rotationDeg * Math.PI) / 180;
+  if (Math.abs(rotationDeg) < 0.05) {
+    const x = cx - boxW / 2;
+    const y = cy - boxH / 2;
+    drawRoundedBoxFillStrokePdf(
+      doc,
+      x,
+      y,
+      boxW,
+      boxH,
+      0.65,
+      fillRgb,
+      fillOpacity,
+      strokeRgb,
+      strokeWidth,
+    );
+    lines.forEach((ln, li) => {
+      doc.setFont('helvetica', ln.bold ? 'bold' : 'normal');
+      doc.setFontSize(ln.fontPt);
+      doc.setTextColor(...ln.colorRgb);
+      const tw = doc.getTextWidth(ln.text);
+      const tx =
+        align === 'center'
+          ? x + (boxW - tw) / 2
+          : align === 'right'
+            ? x + boxW - padX - tw
+            : x + padX;
+      doc.text(ln.text, tx, y + padY + 1.85 + li * lineStep);
+    });
+    return;
+  }
+
+  const hw = boxW / 2;
+  const hh = boxH / 2;
+  const r = Math.min(0.65, hw * 0.25, hh * 0.35);
+  const corners: Array<{ cx: number; cy: number; start: number; end: number }> = [
+    { cx: hw - r, cy: -hh + r, start: -Math.PI / 2, end: 0 },
+    { cx: hw - r, cy: hh - r, start: 0, end: Math.PI / 2 },
+    { cx: -hw + r, cy: hh - r, start: Math.PI / 2, end: Math.PI },
+    { cx: -hw + r, cy: -hh + r, start: Math.PI, end: 1.5 * Math.PI },
+  ];
+  const polyPts: Array<{ x: number; y: number }> = [];
+  for (const corner of corners) {
+    for (let s = 0; s < 4; s++) {
+      const a = corner.start + ((corner.end - corner.start) * s) / 3;
+      polyPts.push(rotPt(cx, cy, corner.cx + Math.cos(a) * r, corner.cy + Math.sin(a) * r, angleRad));
+    }
+  }
+  const relDeltas: Array<[number, number]> = [];
+  for (let i = 1; i < polyPts.length; i++) {
+    relDeltas.push([polyPts[i].x - polyPts[i - 1].x, polyPts[i].y - polyPts[i - 1].y]);
+  }
+  const hasAlpha = fillOpacity < 1 ? setPdfOpacity(doc, fillOpacity) : false;
+  doc.setFillColor(...fillRgb);
+  doc.lines(relDeltas, polyPts[0].x, polyPts[0].y, [1, 1], 'F', true);
+  if (hasAlpha) setPdfOpacity(doc, 1.0);
+  doc.setDrawColor(...strokeRgb);
+  doc.setLineWidth(strokeWidth);
+  doc.lines(relDeltas, polyPts[0].x, polyPts[0].y, [1, 1], 'S', true);
+
+  const pdfAngleDeg = -rotationDeg;
+  lines.forEach((ln, li) => {
+    doc.setFont('helvetica', ln.bold ? 'bold' : 'normal');
+    doc.setFontSize(ln.fontPt);
+    doc.setTextColor(...ln.colorRgb);
+    const tw = doc.getTextWidth(ln.text);
+    const localX =
+      align === 'center'
+        ? -tw / 2
+        : align === 'right'
+          ? hw - padX - tw
+          : -hw + padX;
+    const localY = -hh + padY + 1.85 + li * lineStep;
+    const p = rotPt(cx, cy, localX, localY, angleRad);
+    doc.text(ln.text, p.x, p.y, { angle: pdfAngleDeg });
+  });
 }
 
 // ============================================================================
@@ -1878,15 +1989,16 @@ function renderCroquiPdfPages(
     for (const fn of bundle.fences ?? []) {
       const geom = computeFenceGeometryUtm(fn, ptMap);
       if (!geom) continue;
-      if (isSatMode) {
-        doc.setDrawColor(14, 165, 233);
-      } else {
-        doc.setDrawColor(29, 78, 216);
-      }
-      doc.setLineWidth(0.36);
-      if (typeof doc.setLineDashPattern === 'function') {
-        doc.setLineDashPattern(fn.fenceType === 'FAF' ? [2.6, 1.1] : [], 0);
-      }
+      const fenceRgb: [number, number, number] =
+        fn.status === 'IMPLANTAR'
+          ? [239, 68, 68]
+          : fn.status === 'RETIRAR'
+            ? [34, 197, 94]
+            : fn.status === 'DESLOCAR'
+              ? [245, 158, 11]
+              : isSatMode
+                ? [14, 165, 233]
+                : [29, 78, 216];
 
       let bestSegLen = -1;
       let bestMidX = 0;
@@ -1907,7 +2019,16 @@ function renderCroquiPdfPages(
           drawY + drawH,
         );
         if (!seg) continue;
-        doc.line(seg[0], seg[1], seg[2], seg[3]);
+        drawFenceSegmentPdf(
+          doc,
+          seg[0],
+          seg[1],
+          seg[2],
+          seg[3],
+          fn.fenceType,
+          fenceRgb,
+          { lineWidth: 0.36, spacingMm: 8.5, xHalfArmMm: 0.95, endTicks: true },
+        );
         const segLen = Math.hypot(seg[2] - seg[0], seg[3] - seg[1]);
         if (segLen > bestSegLen) {
           bestSegLen = segLen;
@@ -1920,9 +2041,6 @@ function renderCroquiPdfPages(
             bestUpNy = rawNy <= 0 ? rawNy : -rawNy;
           }
         }
-      }
-      if (typeof doc.setLineDashPattern === 'function') {
-        doc.setLineDashPattern([], 0);
       }
       if (bestSegLen >= 0) {
         visibleFenceLabels.push({
@@ -2296,14 +2414,19 @@ function renderCroquiPdfPages(
       const upNy = -Math.cos(angleRad);
 
       const spOff = resolveLabelWorldOffset(labelOffsets[`span:${sp.id}`]);
+      const effAngleRad =
+        typeof spOff.rotation === 'number'
+          ? (spOff.rotation * Math.PI) / 180
+          : angleRad;
+      const spanAlign: CroquiTextAlign = spOff.align ?? 'center';
       const fontPt = Number(Math.max(5.0, Math.min(6.8, 5.6 * labelScale)).toFixed(1));
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(fontPt);
       const boxW = Math.max(12, doc.getTextWidth(spanTxt) + 3.2);
       const boxH = Math.max(3.6, fontPt * 0.352778 * 1.75);
 
-      const absCos = Math.abs(Math.cos(angleRad));
-      const absSin = Math.abs(Math.sin(angleRad));
+      const absCos = Math.abs(Math.cos(effAngleRad));
+      const absSin = Math.abs(Math.sin(effAngleRad));
       const halfW = (boxW / 2) * absCos + (boxH / 2) * absSin;
       const halfH = (boxW / 2) * absSin + (boxH / 2) * absCos;
 
@@ -2406,11 +2529,12 @@ function renderCroquiPdfPages(
           trackH,
           mtLabel,
           mtFontPt,
-          angleRad,
+          effAngleRad,
           boxFill,
           boxFillOpacity,
           spanColorRgb,
           sp.status === 'IMPLANTAR',
+          spanAlign,
         );
         drawRotatedSpanLabelPdf(
           doc,
@@ -2420,11 +2544,12 @@ function renderCroquiPdfPages(
           trackH,
           btLabel,
           mtFontPt,
-          angleRad,
+          effAngleRad,
           boxFill,
           boxFillOpacity,
           spanColorRgb,
           sp.status === 'IMPLANTAR',
+          spanAlign,
         );
       } else {
         drawRotatedSpanLabelPdf(
@@ -2435,16 +2560,17 @@ function renderCroquiPdfPages(
           boxH,
           spanTxt,
           fontPt,
-          angleRad,
+          effAngleRad,
           boxFill,
           boxFillOpacity,
           spanColorRgb,
           sp.status === 'IMPLANTAR',
+          spanAlign,
         );
       }
     }
 
-    // Ligações de Contraposte
+    // Ligações de Contraposte (com escrita movível, alinhamento e rotação)
     for (const pt of bundle.points) {
       if (!pt.isCounterPole || !pt.counterPoleTargetId) continue;
       const mainPt = ptMap.get(pt.counterPoleTargetId);
@@ -2462,14 +2588,44 @@ function renderCroquiPdfPages(
       if (typeof doc.setLineDashPattern === 'function') doc.setLineDashPattern([], 0);
       const mx = (seg[0] + seg[2]) / 2;
       const my = (seg[1] + seg[3]) / 2;
+      const cpText = `CONTRAPOSTE ${mainPt.code} - ${formatCounterPoleTieLabel(pt.counterPoleTieType)}`;
+      const cpOff = resolveLabelWorldOffset(labelOffsets[`counterpole:${pt.id}`]);
+      const cpFontPt = Number(Math.max(4.6, Math.min(6.4, 4.8 * labelScale)).toFixed(1));
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(4.8);
-      doc.setTextColor(...cpRgb);
-      doc.text(
-        `CONTRAPOSTE ${mainPt.code} - ${formatCounterPoleTieLabel(pt.counterPoleTieType)}`,
-        mx,
-        my - 1.2,
-        { align: 'center' },
+      doc.setFontSize(cpFontPt);
+      const cpW = Math.max(18, doc.getTextWidth(cpText) + 3.0);
+      const cpH = 3.2;
+      const cpMidE = (pt.easting + mainPt.easting) / 2;
+      const cpMidN = (pt.northing + mainPt.northing) / 2;
+      let cpCx = mx;
+      let cpCy = my - 1.4;
+      if (cpOff.isManuallyPositioned || cpOff.hasCustomOffset) {
+        const mPos = toMm(cpMidE + cpOff.worldOffsetX, cpMidN + cpOff.worldOffsetY);
+        cpCx = Math.max(drawX + cpW / 2 + 1, Math.min(drawX + drawW - cpW / 2 - 1, mPos.x));
+        cpCy = Math.max(drawY + cpH / 2 + 1, Math.min(drawY + drawH - cpH / 2 - 1, mPos.y));
+        if (Math.hypot(cpCx - mx, cpCy - my) > 2.5) {
+          doc.setDrawColor(...cpRgb);
+          doc.setLineWidth(0.2);
+          if (typeof doc.setLineDashPattern === 'function') doc.setLineDashPattern([0.8, 0.65], 0);
+          doc.line(mx, my, cpCx, cpCy);
+          if (typeof doc.setLineDashPattern === 'function') doc.setLineDashPattern([], 0);
+        }
+      }
+      const cpRotRad = ((cpOff.rotation ?? 0) * Math.PI) / 180;
+      drawRotatedSpanLabelPdf(
+        doc,
+        cpCx,
+        cpCy,
+        cpW,
+        cpH,
+        cpText,
+        cpFontPt,
+        cpRotRad,
+        boxFill,
+        boxFillOpacity,
+        cpRgb,
+        false,
+        cpOff.align ?? 'center',
       );
     }
 
@@ -2718,43 +2874,50 @@ function renderCroquiPdfPages(
         doc.setLineDashPattern([], 0);
       }
 
-      drawRoundedBoxFillStrokePdf(
-        doc,
-        lblX,
-        lblY,
-        boxW,
-        boxH,
-        0.65,
-        boxFill,
-        boxFillOpacity,
-        ptRgb,
-        0.28,
-      );
-
       const greenRgb = hexToRgb(CAD_COLORS.GREEN);
       const orangeRgb = hexToRgb(CAD_COLORS.ORANGE);
-      blockLines.forEach((ln, li) => {
-        const fs =
+      const poleStyleOff = resolveLabelWorldOffset(labelOffsets[`pole:${pt.id}`]);
+      const styledPoleLines = blockLines.map((ln) => {
+        const fontPt =
           ln.role === 'TITLE'
             ? titleFontPt
             : ln.role === 'SUBTITLE'
               ? subFontPt
               : extraFontPt;
-        doc.setFont('helvetica', ln.role === 'NOTE' ? 'normal' : 'bold');
-        doc.setFontSize(fs);
-        if (ln.role === 'TITLE' || ln.role === 'IMPLANTAR_STRUCT') {
-          doc.setTextColor(...ptRgb);
-        } else if (ln.role === 'SUBTITLE') {
-          doc.setTextColor(...poleSubTxt);
-        } else if (ln.role === 'DISPLACE') {
-          doc.setTextColor(...orangeRgb);
-        } else if (ln.role === 'REMOVAL') {
-          doc.setTextColor(...greenRgb);
-        } else {
-          doc.setTextColor(...poleNoteTxt);
-        }
-        doc.text(ln.text, lblX + padX, lblY + padY + 1.85 + li * lineStep);
+        const colorRgb: [number, number, number] =
+          ln.role === 'TITLE' || ln.role === 'IMPLANTAR_STRUCT'
+            ? ptRgb
+            : ln.role === 'SUBTITLE'
+              ? poleSubTxt
+              : ln.role === 'DISPLACE'
+                ? orangeRgb
+                : ln.role === 'REMOVAL'
+                  ? greenRgb
+                  : poleNoteTxt;
+        return {
+          text: ln.text,
+          fontPt,
+          bold: ln.role !== 'NOTE',
+          colorRgb,
+        };
       });
+      drawRotatedMultiLineBoxPdf(
+        doc,
+        lblX + boxW / 2,
+        lblY + boxH / 2,
+        boxW,
+        boxH,
+        padX,
+        padY,
+        lineStep,
+        styledPoleLines,
+        poleStyleOff.rotation ?? 0,
+        poleStyleOff.align ?? 'left',
+        boxFill,
+        boxFillOpacity,
+        ptRgb,
+        0.28,
+      );
 
       // 2.10. Rótulo da Luminária IP (`IP NOVA:` em destaque vermelho + `IP EX:` limpo em azul discreto)
       const lumInfo = formatCroquiLuminaireTag(pt);
@@ -2829,33 +2992,37 @@ function renderCroquiPdfPages(
             doc.setLineDashPattern([], 0);
           }
 
-          drawRoundedBoxFillStrokePdf(
+          drawRotatedSpanLabelPdf(
             doc,
-            ipX,
-            ipY,
+            ipX + ipW / 2,
+            ipY + ipH / 2,
             ipW,
             ipH,
-            0.65,
+            lumInfo.text,
+            ipFontPt,
+            ((ipOff.rotation ?? 0) * Math.PI) / 180,
             boxFill,
             isSatMode ? 0.90 : 1.0,
             lumRgb,
-            0.26,
+            true,
+            ipOff.align ?? 'center',
           );
-          doc.setTextColor(...lumRgb);
-          doc.text(lumInfo.text, ipX + ipW / 2, ipY + 2.4, { align: 'center' });
         } else {
-          // Luminária existente/demais: texto discreto sem caixa pesada com halo de contraste
-          doc.setTextColor(...boxFill);
-          for (const [hx, hy] of [
-            [-0.2, 0],
-            [0.2, 0],
-            [0, -0.2],
-            [0, 0.2],
-          ] as const) {
-            doc.text(lumInfo.text, ipX + ipW / 2 + hx, ipY + 2.4 + hy, { align: 'center' });
-          }
-          doc.setTextColor(...lumRgb);
-          doc.text(lumInfo.text, ipX + ipW / 2, ipY + 2.4, { align: 'center' });
+          drawRotatedSpanLabelPdf(
+            doc,
+            ipX + ipW / 2,
+            ipY + ipH / 2,
+            ipW,
+            ipH,
+            lumInfo.text,
+            ipFontPt,
+            ((ipOff.rotation ?? 0) * Math.PI) / 180,
+            boxFill,
+            1.0,
+            lumRgb,
+            false,
+            ipOff.align ?? 'center',
+          );
         }
       }
     }
@@ -3034,18 +3201,26 @@ function renderCroquiPdfPages(
       doc.setLineWidth(0.26);
       doc.line(c.x, c.y, pdNearX, pdNearY);
 
-      doc.setFillColor(...boxFill);
-      doc.setDrawColor(22, 163, 74);
-      doc.setLineWidth(0.32);
-      doc.roundedRect(pdPos.x, pdPos.y, pdW, pdH, 0.6, 0.6, 'FD');
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(5.6);
-      doc.setTextColor(22, 163, 74);
-      doc.text(pdLine1, pdPos.x + 1.9, pdPos.y + 2.8);
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(5.1);
-      doc.setTextColor(...txtMain);
-      doc.text(pdLine2, pdPos.x + 1.9, pdPos.y + 5.6);
+      drawRotatedMultiLineBoxPdf(
+        doc,
+        pdPos.x + pdW / 2,
+        pdPos.y + pdH / 2,
+        pdW,
+        pdH,
+        1.9,
+        0.95,
+        2.8,
+        [
+          { text: pdLine1, fontPt: 5.6, bold: true, colorRgb: [22, 163, 74] },
+          { text: pdLine2, fontPt: 5.1, bold: false, colorRgb: txtMain },
+        ],
+        pdOff.rotation ?? 0,
+        pdOff.align ?? 'left',
+        boxFill,
+        1.0,
+        [22, 163, 74],
+        0.32,
+      );
     }
 
     // ========================================================================
@@ -3132,12 +3307,21 @@ function renderCroquiPdfPages(
       doc.setLineWidth(0.25);
       doc.line(anchorMm.x, anchorMm.y, afNearX, afNearY);
 
-      doc.setFillColor(...boxFill);
-      doc.setDrawColor(...afRgb);
-      doc.setLineWidth(0.32);
-      doc.roundedRect(afX, afY, afW, afH, 0.6, 0.6, 'FD');
-      doc.setTextColor(...afRgb);
-      doc.text(afTxt, afX + afW / 2, afY + 2.85, { align: 'center' });
+      drawRotatedSpanLabelPdf(
+        doc,
+        afX + afW / 2,
+        afY + afH / 2,
+        afW,
+        afH,
+        afTxt,
+        5.4,
+        ((clOff.rotation ?? 0) * Math.PI) / 180,
+        boxFill,
+        1.0,
+        afRgb,
+        true,
+        clOff.align ?? 'center',
+      );
     }
 
     // Textos livres na janela da folha (respeitando manualOffsetUtmX/Y)
@@ -3165,12 +3349,22 @@ function renderCroquiPdfPages(
       const annH = 4.0;
       const ax = Math.max(drawX + 1, Math.min(drawX + drawW - annW - 1, c.x - 1));
       const ay = Math.max(drawY + 1, Math.min(drawY + drawH - annH - 1, c.y - annH + 1));
-      doc.setFillColor(...boxFill);
-      doc.setDrawColor(245, 158, 11);
-      doc.setLineWidth(0.28);
-      doc.roundedRect(ax, ay, annW, annH, 0.6, 0.6, 'FD');
-      doc.setTextColor(...txtMain);
-      doc.text(ann.text, ax + 1.8, ay + 2.8);
+      drawRotatedSpanLabelPdf(
+        doc,
+        ax + annW / 2,
+        ay + annH / 2,
+        annW,
+        annH,
+        ann.text,
+        6.2,
+        ((annOff.rotation ?? 0) * Math.PI) / 180,
+        boxFill,
+        1.0,
+        [245, 158, 11],
+        true,
+        annOff.align ?? 'left',
+        txtMain,
+      );
     }
 
     // Etiquetas técnicas das cercas (tipo + extensão calculada em metros) sem cobrir postes
@@ -3213,18 +3407,25 @@ function renderCroquiPdfPages(
         by = placed.y;
       }
 
-      if (isSatMode) {
-        doc.setFillColor(15, 23, 42);
-        doc.setDrawColor(56, 189, 248);
-        doc.setTextColor(255, 255, 255);
-      } else {
-        doc.setFillColor(255, 255, 255);
-        doc.setDrawColor(30, 58, 138);
-        doc.setTextColor(30, 58, 138);
-      }
-      doc.setLineWidth(0.28);
-      doc.roundedRect(bx, by, bw, bh, 0.55, 0.55, 'FD');
-      doc.text(labelTxt, bx + bw / 2, by + bh * 0.72, { align: 'center' });
+      const fenceTextRgb: [number, number, number] = isSatMode ? [255, 255, 255] : [30, 58, 138];
+      const fenceBorderRgb: [number, number, number] = isSatMode ? [56, 189, 248] : [30, 58, 138];
+      const fenceFillRgb: [number, number, number] = isSatMode ? [15, 23, 42] : [255, 255, 255];
+      drawRotatedSpanLabelPdf(
+        doc,
+        bx + bw / 2,
+        by + bh / 2,
+        bw,
+        bh,
+        labelTxt,
+        fontPt,
+        ((fenceOff.rotation ?? 0) * Math.PI) / 180,
+        fenceFillRgb,
+        1.0,
+        fenceBorderRgb,
+        true,
+        fenceOff.align ?? 'center',
+        fenceTextRgb,
+      );
     }
 
     // Linhas de Corte Técnico (Match Lines perpendiculares ao vão + etiqueta deslocada fora dos postes)

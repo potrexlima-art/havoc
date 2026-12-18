@@ -8,6 +8,9 @@ import {
   formatPointMtStructureLabel,
   formatRemoPoleSpec,
 } from '../remoCemigFormatting';
+import { formatCableForReport, formatSpanFullCableSummary } from '../spanCables';
+import { computeFenceGeometryUtm } from '../../components/CroquiSymbols';
+import { drawFenceSegmentPdf } from './pdfFenceRenderer';
 import { CROSSING_TYPES, formatIpSupportLabel } from '../cemigNormsCatalog';
 import {
   PAVEMENT_CUT_LABELS,
@@ -460,22 +463,55 @@ export function generateTechnicalQuantitativePdfBlob(bundle: ExportBundle): Blob
     }
 
     for (const fn of bundle.fences ?? []) {
-      const a = ovPtMap.get(fn.fromPointId);
-      const b = ovPtMap.get(fn.toPointId);
-      if (!a || !b) continue;
-      const pa = toOv(a.easting, a.northing);
-      const pb = toOv(b.easting, b.northing);
-      doc.setDrawColor(180, 83, 9);
-      doc.setLineWidth(0.32);
-      doc.line(pa.x, pa.y, pb.x, pb.y);
-      const fLabel = `${fn.wireCount}${fn.fenceType} (${fn.lengthM.toFixed(1)}m)`;
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(5.0);
-      doc.setTextColor(146, 64, 14);
+      const geom = computeFenceGeometryUtm(fn, ovPtMap);
+      if (!geom || geom.vertices.length < 2) continue;
+      let bestLen = -1;
+      let bestMidX = 0;
+      let bestMidY = 0;
+      let bestNx = 0;
+      let bestNy = -1;
+      for (let i = 0; i < geom.vertices.length - 1; i++) {
+        const pa = toOv(geom.vertices[i].easting, geom.vertices[i].northing);
+        const pb = toOv(geom.vertices[i + 1].easting, geom.vertices[i + 1].northing);
+        drawFenceSegmentPdf(
+          doc,
+          pa.x,
+          pa.y,
+          pb.x,
+          pb.y,
+          fn.fenceType,
+          [180, 83, 9],
+          { lineWidth: 0.28, spacingMm: 6.0, xHalfArmMm: 0.65, endTicks: false },
+        );
+        const segLen = Math.hypot(pb.x - pa.x, pb.y - pa.y);
+        if (segLen > bestLen) {
+          bestLen = segLen;
+          bestMidX = (pa.x + pb.x) / 2;
+          bestMidY = (pa.y + pb.y) / 2;
+          if (segLen > 0.2) {
+            const rx = -(pb.y - pa.y) / segLen;
+            const ry = (pb.x - pa.x) / segLen;
+            bestNx = ry <= 0 ? rx : -rx;
+            bestNy = ry <= 0 ? ry : -ry;
+          }
+        }
+      }
+      const fLabel = `${fn.wireCount}${fn.fenceType} (${geom.totalLengthM.toFixed(1)}m)`;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(4.8);
       const fw = doc.getTextWidth(fLabel);
-      const fx = Math.max(bx + 2, Math.min(bx + bw - fw - 2, (pa.x + pb.x) / 2 - fw / 2));
-      const fy = Math.max(by + 4, Math.min(by + bh - 6, (pa.y + pb.y) / 2 - 1.0));
-      doc.text(fLabel, fx, fy);
+      const pillW = fw + 2.0;
+      const pillH = 2.8;
+      const rawCx = bestMidX + bestNx * 2.4;
+      const rawCy = bestMidY + bestNy * 2.4;
+      const fx = Math.max(bx + 1.5, Math.min(bx + bw - pillW - 1.5, rawCx - pillW / 2));
+      const fy = Math.max(by + 1.5, Math.min(by + bh - pillH - 1.5, rawCy - pillH / 2));
+      doc.setFillColor(255, 255, 255);
+      doc.setDrawColor(180, 83, 9);
+      doc.setLineWidth(0.18);
+      doc.roundedRect(fx, fy, pillW, pillH, 0.5, 0.5, 'FD');
+      doc.setTextColor(146, 64, 14);
+      doc.text(fLabel, fx + pillW / 2, fy + 2.0, { align: 'center' });
     }
 
     for (const sp of bundle.spans) {
@@ -608,6 +644,9 @@ export function generateTechnicalQuantitativePdfBlob(bundle: ExportBundle): Blob
     if (pt.ipSupportType) {
       obsParts.push(`Suporte IP: ${formatIpSupportLabel(pt.ipSupportType)}`);
     }
+    if (pt.plannedCable) {
+      obsParts.push(`Cabo: ${formatCableForReport(pt.plannedCable)}`);
+    }
     if (pt.notes?.trim()) {
       obsParts.push(`Obs: ${pt.notes.trim()}`);
     }
@@ -617,9 +656,13 @@ export function generateTechnicalQuantitativePdfBlob(bundle: ExportBundle): Blob
         ? `${pt.poleHeightM}m/${pt.poleLoadDaN}daN`
         : `${pt.poleHeightM}m`
       : '-';
-    const mtLbl = formatPointMtStructureLabel(pt) || '-';
-    const btLbl = formatPointBtStructureLabel(pt) || '-';
-    const line = `${pt.code} | ${POLE_TYPE_LABELS[pt.poleType] ?? pt.poleType} (${specTxt}) | ${pt.status} | Est: ${mtLbl}/${btLbl} | E:${pt.easting.toFixed(1)} N:${pt.northing.toFixed(1)} Z:${pt.elevation.toFixed(1)}m${defl ? ` | Defl: ${defl.deflectionDeg.toFixed(1)}°` : ''}`;
+    const structCombined = [
+      formatPointMtStructureLabel(pt),
+      formatPointBtStructureLabel(pt),
+    ]
+      .filter(Boolean)
+      .join('/');
+    const line = `${pt.code} | ${POLE_TYPE_LABELS[pt.poleType] ?? pt.poleType} (${specTxt}) | ${pt.status}${structCombined ? ` | Est: ${structCombined}` : ''} | E:${pt.easting.toFixed(1)} N:${pt.northing.toFixed(1)} Z:${pt.elevation.toFixed(1)}m${defl ? ` | Defl: ${defl.deflectionDeg.toFixed(1)}°` : ''}`;
     doc.setFont('helvetica', 'normal');
     const lineWrapped = doc.splitTextToSize(line, 188) as string[];
     const obsTxt = obsParts.length > 0 ? `   ↳ ${obsParts.join(' | ')}` : '';
@@ -661,7 +704,7 @@ export function generateTechnicalQuantitativePdfBlob(bundle: ExportBundle): Blob
     const crossStr = crossObj
       ? ` | Trav: ${crossObj.label}${sp.lowestCableHeightM ? ` (${sp.lowestCableHeightM}m)` : ''}`
       : '';
-    const spanTxt = `${a} -> ${b} | ${effLen.toFixed(2)}m${sp.manualLengthM ? ' (Campo)' : ''} | ${inst}${cut} | ${sp.networkType} | ${sp.cableType}${crossStr}`;
+    const spanTxt = `${a} -> ${b} | ${effLen.toFixed(2)}m${sp.manualLengthM ? ' (Campo)' : ''} | ${inst}${cut} | ${sp.networkType} | ${formatSpanFullCableSummary(sp)}${crossStr}`;
     doc.setFont('helvetica', 'normal');
     const spanLines = doc.splitTextToSize(spanTxt, 188) as string[];
     ensureSpace(spanLines.length * 3.8 + 1.2);

@@ -3,6 +3,10 @@ import autoTable from 'jspdf-autotable';
 import { latLngToUtm, utmDistanceM, utmToLatLng } from './coords';
 import { formatWeatherReportSummary } from './weather';
 import {
+  formatPointBtStructureLabel,
+  formatPointMtStructureLabel,
+} from './remoCemigFormatting';
+import {
   drawFittedSingleLineText,
   drawPageFooterLine,
   getLastAutoTableY,
@@ -614,7 +618,7 @@ export function generateTransmissionCrossingPdfBlob(
       head: [['Poste Adjacente', 'Estrutura', 'Altura/Esforço', 'Este (E)', 'Norte (N)', 'Cota Z']],
       body: linked.map((pt) => [
         pt.code,
-        `${pt.structureMt ?? '-'} / ${pt.structureBt ?? '-'}`,
+        [formatPointMtStructureLabel(pt), formatPointBtStructureLabel(pt)].filter(Boolean).join(' / ') || '—',
         `${pt.poleHeightM ?? '-'}/${pt.poleLoadDaN ?? '-'}`,
         pt.easting.toFixed(2),
         pt.northing.toFixed(2),

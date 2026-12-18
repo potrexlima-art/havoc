@@ -74,13 +74,40 @@ export const CEMIG_MT_CABLE_PRESETS = [
   'Sem MT',
 ] as const;
 
+export const CABLE_TBD_VALUE = 'A_DEFINIR';
+export const CABLE_TBD_OPTION_LABEL = 'A ser definido pelo projetista';
+export const CABLE_TBD_REPORT_LABEL = 'A definir';
+
+export function isCableToBeDefined(value?: string): boolean {
+  if (!value) return false;
+  const norm = value
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  return (
+    norm === 'A_DEFINIR' ||
+    norm === 'A DEFINIR' ||
+    norm === 'A SER DEFINIDO PELO PROJETISTA' ||
+    norm === 'A DEFINIR PELO PROJETISTA'
+  );
+}
+
 function isNoCable(value?: string): boolean {
   if (!value) return true;
+  if (isCableToBeDefined(value)) return false;
   const v = value.trim().toLowerCase();
   return !v || v === 'sem bt' || v === 'sem mt' || v === 'nenhum' || v === '-';
 }
 
+export function formatCableForReport(value?: string): string {
+  if (isCableToBeDefined(value)) return CABLE_TBD_REPORT_LABEL;
+  if (isNoCable(value)) return '';
+  return value!.trim();
+}
+
 function shortenCableForCroqui(raw: string): string {
+  if (isCableToBeDefined(raw)) return CABLE_TBD_REPORT_LABEL;
   return raw
     .replace(/\s*AWG\s*/gi, ' ')
     .replace(/\s*MCM\s*/gi, ' ')
@@ -98,11 +125,13 @@ export function buildCombinedCableType(
   cableBt?: string,
 ): string {
   const parts: string[] = [];
-  if (networkType !== 'BT' && networkType !== 'IP' && !isNoCable(cableMt)) {
-    parts.push(`MT: ${cableMt!.trim()}`);
+  const fmtMt = formatCableForReport(cableMt);
+  const fmtBt = formatCableForReport(cableBt);
+  if (networkType !== 'BT' && networkType !== 'IP' && fmtMt) {
+    parts.push(`MT: ${fmtMt}`);
   }
-  if (networkType !== 'MT' && !isNoCable(cableBt)) {
-    parts.push(`BT: ${cableBt!.trim()}`);
+  if (networkType !== 'MT' && fmtBt) {
+    parts.push(`BT: ${fmtBt}`);
   }
   if (parts.length > 0) return parts.join(' | ');
   if (networkType === 'IP') return 'Rede Exclusiva IP';
@@ -133,8 +162,8 @@ export function resolveSpanCables(span: NetworkSpan): {
   }
 
   return {
-    mt: isNoCable(mt) || span.networkType === 'BT' || span.networkType === 'IP' ? '' : mt,
-    bt: isNoCable(bt) || span.networkType === 'MT' ? '' : bt,
+    mt: span.networkType === 'BT' || span.networkType === 'IP' ? '' : formatCableForReport(mt),
+    bt: span.networkType === 'MT' ? '' : formatCableForReport(bt),
   };
 }
 
@@ -181,7 +210,10 @@ export function formatSpanCroquiLabel(span: NetworkSpan): string {
     parts.push(`${btPrefix}: ${shortBt}`);
   }
   if (!mt && !bt) {
-    parts.push(span.networkType === 'IP' ? 'IP' : span.cableType || span.networkType);
+    const fallbackCable = isCableToBeDefined(span.cableType)
+      ? CABLE_TBD_REPORT_LABEL
+      : span.cableType || span.networkType;
+    parts.push(span.networkType === 'IP' ? 'IP' : fallbackCable);
   }
   return parts.join(' | ');
 }
@@ -290,6 +322,10 @@ export function formatSpanFullCableSummary(span: NetworkSpan): string {
         : 'BT';
     parts.push(`${btPrefix}: ${bt}`);
   }
-  if (parts.length === 0) return span.cableType || span.networkType;
+  if (parts.length === 0) {
+    return isCableToBeDefined(span.cableType)
+      ? CABLE_TBD_REPORT_LABEL
+      : span.cableType || span.networkType;
+  }
   return parts.join(' | ');
 }

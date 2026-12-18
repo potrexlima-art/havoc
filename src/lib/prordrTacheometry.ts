@@ -1,3 +1,7 @@
+import {
+  formatPointBtStructureLabel,
+  formatPointMtStructureLabel,
+} from './remoCemigFormatting';
 import type {
   PrordrSightKind,
   PrordrTacheometricRow,
@@ -380,7 +384,11 @@ function pointToRef(pt: SurveyPoint): ReverseSightPointRef {
     easting: pt.easting,
     northing: pt.northing,
     elevationM: pt.elevation,
-    description: [pt.poleType !== 'PONTO_TOPOGRAFICO' ? 'Poste' : 'Topog.', pt.structureMt, pt.structureBt]
+    description: [
+      pt.poleType !== 'PONTO_TOPOGRAFICO' ? 'Poste' : 'Topog.',
+      formatPointMtStructureLabel(pt),
+      formatPointBtStructureLabel(pt),
+    ]
       .filter(Boolean)
       .join(' '),
   };

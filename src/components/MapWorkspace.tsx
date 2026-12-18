@@ -82,6 +82,8 @@ import {
   resolveSpanEndpoints,
 } from '../lib/fieldReplication';
 import {
+  CABLE_TBD_OPTION_LABEL,
+  CABLE_TBD_VALUE,
   CEMIG_BT_CABLE_PRESETS,
   CEMIG_MT_CABLE_PRESETS,
   buildCombinedCableType,
@@ -2106,6 +2108,36 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
               <option value="BT">BT</option>
               <option value="IP">IP</option>
             </select>
+            {pullSpanNet !== 'BT' && pullSpanNet !== 'IP' && (
+              <select
+                value={pullSpanCableMt}
+                onChange={(e) => setPullSpanCableMt(e.target.value)}
+                className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] max-w-[140px]"
+                title="Cabo MT"
+              >
+                <option value={CABLE_TBD_VALUE}>MT: {CABLE_TBD_OPTION_LABEL}</option>
+                {CEMIG_MT_CABLE_PRESETS.map((c) => (
+                  <option key={c} value={c}>
+                    MT: {c}
+                  </option>
+                ))}
+              </select>
+            )}
+            {pullSpanNet !== 'MT' && (
+              <select
+                value={pullSpanCableBt}
+                onChange={(e) => setPullSpanCableBt(e.target.value)}
+                className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] max-w-[140px]"
+                title="Cabo BT"
+              >
+                <option value={CABLE_TBD_VALUE}>BT: {CABLE_TBD_OPTION_LABEL}</option>
+                {CEMIG_BT_CABLE_PRESETS.map((c) => (
+                  <option key={c} value={c}>
+                    BT: {c}
+                  </option>
+                ))}
+              </select>
+            )}
             <button
               type="button"
               onClick={() => setPullOpenEndMode((v) => !v)}

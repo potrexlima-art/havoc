@@ -65,14 +65,25 @@ import {
 } from '../lib/cemigNormsCatalog';
 import {
   LUMINAIRE_ARM_OPTIONS,
+  NO_STRUCTURE_LABEL,
+  NO_STRUCTURE_VALUE,
   formatCleanLuminaireBalloon,
   formatCroquiLuminaireTag,
   formatLuminaireArmFullLabel,
   formatPointBtStructureLabel,
   formatPointMtStructureLabel,
+  isNoStructureValue,
   resolveLuminaireArmCode,
   resolvePointGuyingAnchors,
 } from '../lib/remoCemigFormatting';
+import {
+  CABLE_TBD_OPTION_LABEL,
+  CABLE_TBD_VALUE,
+  CEMIG_BT_CABLE_PRESETS,
+  CEMIG_MT_CABLE_PRESETS,
+  formatCableForReport,
+  isCableToBeDefined,
+} from '../lib/spanCables';
 import { latLngToUtm, utmDistanceM, utmToLatLng } from '../lib/coords';
 import {
   computeVertexDeflections,
@@ -338,10 +349,11 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     existingPoint?.buildingClearance ?? createDefaultBuildingClearance(),
   );
   const [structureMt, setStructureMt] = useState(
-    existingPoint?.structureMt ??
-      initialVoiceDraft?.structureMt ??
-      initialTemplate?.structureMt ??
-      'N1',
+    existingPoint
+      ? existingPoint.structureMt ?? ''
+      : initialVoiceDraft?.structureMt ??
+          initialTemplate?.structureMt ??
+          'N1',
   );
   const [structureMtSecondary, setStructureMtSecondary] = useState(
     existingPoint?.structureMtSecondary ??
@@ -349,15 +361,19 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       '',
   );
   const [structureBt, setStructureBt] = useState(
-    existingPoint?.structureBt ??
-      initialVoiceDraft?.structureBt ??
-      initialTemplate?.structureBt ??
-      'SI-1',
+    existingPoint
+      ? existingPoint.structureBt ?? ''
+      : initialVoiceDraft?.structureBt ??
+          initialTemplate?.structureBt ??
+          'SI-1',
   );
   const [structureBtSecondary, setStructureBtSecondary] = useState(
     existingPoint?.structureBtSecondary ??
       initialTemplate?.structureBtSecondary ??
       '',
+  );
+  const [plannedCable, setPlannedCable] = useState(
+    existingPoint?.plannedCable ?? '',
   );
   const [transformerKva, setTransformerKva] = useState<string>(
     existingPoint?.transformerKva
@@ -660,10 +676,22 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       p.id === pointId
         ? {
             ...p,
-            structureMt: structureMt.trim() || undefined,
-            structureMtSecondary: structureMtSecondary.trim() || undefined,
-            structureBt: structureBt.trim() || undefined,
-            structureBtSecondary: structureBtSecondary.trim() || undefined,
+            structureMt: isNoStructureValue(structureMt)
+              ? structureMt.trim()
+                ? NO_STRUCTURE_VALUE
+                : undefined
+              : structureMt.trim(),
+            structureMtSecondary: isNoStructureValue(structureMtSecondary)
+              ? undefined
+              : structureMtSecondary.trim(),
+            structureBt: isNoStructureValue(structureBt)
+              ? structureBt.trim()
+                ? NO_STRUCTURE_VALUE
+                : undefined
+              : structureBt.trim(),
+            structureBtSecondary: isNoStructureValue(structureBtSecondary)
+              ? undefined
+              : structureBtSecondary.trim(),
             guyingAnchors,
           }
         : p,
@@ -1017,10 +1045,27 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       ipLuminaireQty: luminaireType.trim() ? ipLuminaireQty : undefined,
       inspectionTags: inspectionTags.length > 0 ? inspectionTags : undefined,
       heightLoadLegible,
-      structureMt: structureMt.trim() || undefined,
-      structureMtSecondary: structureMtSecondary.trim() || undefined,
-      structureBt: structureBt.trim() || undefined,
-      structureBtSecondary: structureBtSecondary.trim() || undefined,
+      structureMt: isNoStructureValue(structureMt)
+        ? structureMt.trim()
+          ? NO_STRUCTURE_VALUE
+          : undefined
+        : structureMt.trim(),
+      structureMtSecondary: isNoStructureValue(structureMtSecondary)
+        ? undefined
+        : structureMtSecondary.trim(),
+      structureBt: isNoStructureValue(structureBt)
+        ? structureBt.trim()
+          ? NO_STRUCTURE_VALUE
+          : undefined
+        : structureBt.trim(),
+      structureBtSecondary: isNoStructureValue(structureBtSecondary)
+        ? undefined
+        : structureBtSecondary.trim(),
+      plannedCable: plannedCable.trim()
+        ? isCableToBeDefined(plannedCable)
+          ? CABLE_TBD_VALUE
+          : plannedCable.trim()
+        : undefined,
       structureConfig,
       physicalCondition,
       crossarmCondition,
@@ -1317,7 +1362,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     const meta = buildWatermarkMeta(photos.length, photos.length + 1);
     const { dataUrl, thumbnailDataUrl } = generateSimulatedPolePhoto(
       meta,
-      `${code} • ${poleType}${poleHeightM ? ` ${poleHeightM}m` : ''}${poleLoadDaN ? `/${poleLoadDaN}daN` : ''} • ${structureMt || 'BT'}`,
+      `${code} • ${poleType}${poleHeightM ? ` ${poleHeightM}m` : ''}${poleLoadDaN ? `/${poleLoadDaN}daN` : ''}${!isNoStructureValue(structureMt) ? ` • ${structureMt}` : ''}`,
     );
     const newPhoto: FieldPhoto = {
       id: `ph-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -2162,19 +2207,55 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                   Estrutura MT (ND 2.1 / 2.2 / 2.7 / 2.9 / 3.2)
                 </label>
                 <HybridComboInput
-                  value={structureMt}
-                  onChange={setStructureMt}
+                  value={
+                    structureMt === NO_STRUCTURE_VALUE
+                      ? NO_STRUCTURE_LABEL
+                      : structureMt
+                  }
+                  onChange={(v) => {
+                    if (isNoStructureValue(v)) {
+                      setStructureMt(v.trim() ? NO_STRUCTURE_VALUE : '');
+                      setStructureMtSecondary('');
+                    } else {
+                      setStructureMt(v);
+                    }
+                  }}
                   placeholder="CE1, CEN3, CEN4, BJ, BECO, U1..U4..."
-                  options={searchCemigStructures(structureSearch, structureCategoryFilter)
-                    .filter((item) => item.category !== 'BT')
-                    .map((item) => ({
-                      value: item.code,
-                      label: `${item.code} (${item.norm})`,
-                      description: item.description,
-                    }))}
+                  options={[
+                    {
+                      value: NO_STRUCTURE_VALUE,
+                      label: NO_STRUCTURE_LABEL,
+                      description:
+                        'Sem estrutura MT neste poste (omitido no croqui e relatórios)',
+                    },
+                    ...searchCemigStructures(
+                      structureSearch,
+                      structureCategoryFilter,
+                    )
+                      .filter((item) => item.category !== 'BT')
+                      .map((item) => ({
+                        value: item.code,
+                        label: `${item.code} (${item.norm})`,
+                        description: item.description,
+                      })),
+                  ]}
                   className="mt-1"
                 />
                 <div className="flex items-center gap-1 mt-1 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStructureMt(NO_STRUCTURE_VALUE);
+                      setStructureMtSecondary('');
+                    }}
+                    className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${
+                      isNoStructureValue(structureMt)
+                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                        : 'border-slate-700 text-slate-300 hover:border-amber-400'
+                    }`}
+                  >
+                    {NO_STRUCTURE_LABEL}
+                  </button>
                   {(
                     [
                       ['ALL', 'Todas'],
@@ -2253,7 +2334,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                         {formatPointMtStructureLabel({
                           structureMt,
                           structureMtSecondary,
-                        }) || '-'}
+                        }) || 'omitido no croqui'}
                       </b>
                     </div>
                   )}
@@ -2265,12 +2346,40 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 </label>
                 <input
                   type="text"
-                  value={structureBt}
-                  onChange={(e) => setStructureBt(e.target.value)}
+                  value={
+                    structureBt === NO_STRUCTURE_VALUE
+                      ? NO_STRUCTURE_LABEL
+                      : structureBt
+                  }
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (isNoStructureValue(v)) {
+                      setStructureBt(v.trim() ? NO_STRUCTURE_VALUE : '');
+                      if (v.trim()) setStructureBtSecondary('');
+                    } else {
+                      setStructureBt(v);
+                    }
+                  }}
                   placeholder="SI-1..SI-4 (Conv.) ou S1..S4"
                   className={`mt-1 w-full rounded-lg border px-2.5 py-1.5 text-xs ${inputBg}`}
                 />
                 <div className="mt-1 space-y-1">
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStructureBt(NO_STRUCTURE_VALUE);
+                        setStructureBtSecondary('');
+                      }}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                        isNoStructureValue(structureBt)
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-slate-700 opacity-80 hover:opacity-100'
+                      }`}
+                    >
+                      {NO_STRUCTURE_LABEL}
+                    </button>
+                  </div>
                   <div className="text-[9px] font-bold uppercase text-cyan-300/90">
                     Convencional BT (Roldana):
                   </div>
@@ -2360,8 +2469,50 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                         {formatPointBtStructureLabel({
                           structureBt,
                           structureBtSecondary,
-                        }) || '-'}
+                        }) || 'omitido no croqui'}
                       </b>
+                    </div>
+                  )}
+                </div>
+                <div className="mt-2 pt-1.5 border-t border-slate-700/60">
+                  <HybridComboInput
+                    label="Cabo de Rede Previsto (Opcional)"
+                    value={
+                      isCableToBeDefined(plannedCable)
+                        ? CABLE_TBD_OPTION_LABEL
+                        : plannedCable
+                    }
+                    onChange={(v) =>
+                      setPlannedCable(
+                        isCableToBeDefined(v) ? CABLE_TBD_VALUE : v,
+                      )
+                    }
+                    placeholder="Ex: 3#1/0 AWG CAA ou A ser definido..."
+                    options={[
+                      {
+                        value: CABLE_TBD_VALUE,
+                        label: CABLE_TBD_OPTION_LABEL,
+                        description:
+                          'Exibe "A definir" na descrição e tabelas do relatório PDF',
+                      },
+                      ...CEMIG_MT_CABLE_PRESETS.filter((c) => c !== 'Sem MT').map(
+                        (c) => ({
+                          value: c,
+                          label: `MT: ${c}`,
+                        }),
+                      ),
+                      ...CEMIG_BT_CABLE_PRESETS.filter((c) => c !== 'Sem BT').map(
+                        (c) => ({
+                          value: c,
+                          label: `BT: ${c}`,
+                        }),
+                      ),
+                    ]}
+                    inputClassName="py-1 text-[11px]"
+                  />
+                  {plannedCable.trim() && (
+                    <div className="mt-0.5 text-[10px] font-mono text-amber-300">
+                      Relatório: <b>{formatCableForReport(plannedCable) || '—'}</b>
                     </div>
                   )}
                 </div>

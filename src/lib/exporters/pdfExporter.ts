@@ -3,9 +3,13 @@ import autoTable from 'jspdf-autotable';
 import { getFencePhotos, getPruningPhotos } from '../photoAttachments';
 import {
   buildRoadClearanceRows,
+  formatPointBtStructureLabel,
+  formatPointMtStructureLabel,
   formatRemoPoleSpec,
 } from '../remoCemigFormatting';
-import { resolveSpanCables } from '../spanCables';
+import { formatCableForReport, resolveSpanCables } from '../spanCables';
+import { computeFenceGeometryUtm } from '../../components/CroquiSymbols';
+import { drawFenceSegmentPdf } from './pdfFenceRenderer';
 import { formatWeatherReportSummary } from '../weather';
 import {
   createPdfFlow,
@@ -173,28 +177,55 @@ function drawFullExtentOverviewPdf(
   }
 
   for (const fn of bundle.fences ?? []) {
-    const a = ptMap.get(fn.fromPointId);
-    const b = ptMap.get(fn.toPointId);
-    if (!a || !b) continue;
-    const pa = toPt(a.easting, a.northing);
-    const pb = toPt(b.easting, b.northing);
-    doc.setDrawColor(180, 83, 9);
-    doc.setLineWidth(0.32);
-    if (typeof doc.setLineDashPattern === 'function') {
-      doc.setLineDashPattern([1.6, 1.0], 0);
+    const geom = computeFenceGeometryUtm(fn, ptMap);
+    if (!geom || geom.vertices.length < 2) continue;
+    let bestLen = -1;
+    let bestMidX = 0;
+    let bestMidY = 0;
+    let bestNx = 0;
+    let bestNy = -1;
+    for (let i = 0; i < geom.vertices.length - 1; i++) {
+      const pa = toPt(geom.vertices[i].easting, geom.vertices[i].northing);
+      const pb = toPt(geom.vertices[i + 1].easting, geom.vertices[i + 1].northing);
+      drawFenceSegmentPdf(
+        doc,
+        pa.px,
+        pa.py,
+        pb.px,
+        pb.py,
+        fn.fenceType,
+        [180, 83, 9],
+        { lineWidth: 0.28, spacingMm: 6.0, xHalfArmMm: 0.65, endTicks: false },
+      );
+      const segLen = Math.hypot(pb.px - pa.px, pb.py - pa.py);
+      if (segLen > bestLen) {
+        bestLen = segLen;
+        bestMidX = (pa.px + pb.px) / 2;
+        bestMidY = (pa.py + pb.py) / 2;
+        if (segLen > 0.2) {
+          const rx = -(pb.py - pa.py) / segLen;
+          const ry = (pb.px - pa.px) / segLen;
+          bestNx = ry <= 0 ? rx : -rx;
+          bestNy = ry <= 0 ? ry : -ry;
+        }
+      }
     }
-    doc.line(pa.px, pa.py, pb.px, pb.py);
-    if (typeof doc.setLineDashPattern === 'function') {
-      doc.setLineDashPattern([], 0);
-    }
-    const fLabel = `${fn.wireCount}${fn.fenceType} (${fn.lengthM.toFixed(1)}m)`;
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(5.0);
-    doc.setTextColor(146, 64, 14);
+    const fLabel = `${fn.wireCount}${fn.fenceType} (${geom.totalLengthM.toFixed(1)}m)`;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(4.8);
     const fw = doc.getTextWidth(fLabel);
-    const fx = Math.max(x + 2, Math.min(x + w - fw - 2, (pa.px + pb.px) / 2 - fw / 2));
-    const fy = Math.max(y + 4, Math.min(y + h - 6, (pa.py + pb.py) / 2 - 1.2));
-    doc.text(fLabel, fx, fy);
+    const pillW = fw + 2.0;
+    const pillH = 2.8;
+    const rawCx = bestMidX + bestNx * 2.4;
+    const rawCy = bestMidY + bestNy * 2.4;
+    const fx = Math.max(x + 1.5, Math.min(x + w - pillW - 1.5, rawCx - pillW / 2));
+    const fy = Math.max(y + 1.5, Math.min(y + h - pillH - 1.5, rawCy - pillH / 2));
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(180, 83, 9);
+    doc.setLineWidth(0.18);
+    doc.roundedRect(fx, fy, pillW, pillH, 0.5, 0.5, 'FD');
+    doc.setTextColor(146, 64, 14);
+    doc.text(fLabel, fx + pillW / 2, fy + 2.0, { align: 'center' });
   }
 
   for (const sp of bundle.spans) {
@@ -535,6 +566,9 @@ export function generatePdfBlob(
           `Ramal: ${ladoLbl}${pt.serviceDrop.distanciaMeters ? ` ${pt.serviceDrop.distanciaMeters}m` : ''} (${condLbl})`,
         );
       }
+      if (pt.plannedCable) {
+        obsParts.push(`Cabo: ${formatCableForReport(pt.plannedCable)}`);
+      }
       if (pt.notes?.trim()) {
         obsParts.push(pt.notes.trim());
       }
@@ -542,7 +576,9 @@ export function generatePdfBlob(
         pt.code,
         pt.status,
         `${pt.poleType === 'DUPLO_T' ? 'DT' : 'CIRC'} ${pt.poleHeightM ?? '-'}/${pt.poleLoadDaN ?? '-'}`,
-        `${pt.structureMt ?? '-'} / ${pt.structureBt ?? '-'}`,
+        [formatPointMtStructureLabel(pt), formatPointBtStructureLabel(pt)]
+          .filter(Boolean)
+          .join(' / ') || '—',
         `${pt.luminaireType ?? '-'}${pt.transformerKva ? ` | ${pt.transformerKva}kVA` : ''}`,
         pt.easting.toFixed(2),
         pt.northing.toFixed(2),

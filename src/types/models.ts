@@ -151,6 +151,8 @@ export interface SurveyorProfile {
   signatureDataUrl?: string;
 }
 
+export type CroquiTextAlign = 'left' | 'center' | 'right';
+
 export interface LabelOffsetEntry {
   /** Deslocamento manual absoluto em metros UTM relativo ao ponto/vão âncora */
   manualOffsetUtmX?: number;
@@ -162,6 +164,10 @@ export interface LabelOffsetEntry {
   worldOffsetY?: number;
   customOffsetUtmX?: number;
   customOffsetUtmY?: number;
+  /** Alinhamento manual do texto do bloco/etiqueta */
+  align?: CroquiTextAlign;
+  /** Rotação manual em graus do bloco/etiqueta */
+  rotation?: number;
   /** Travado contra reposicionamento automático após arraste manual */
   isManuallyPositioned?: boolean;
   /** @deprecated Legacy pixel/UTM aliases kept for backwards compatibility */
@@ -349,6 +355,7 @@ export interface SurveyPoint {
   structureMtSecondary?: string; // 2ª estrutura MT no mesmo poste (ex.: CE4 em CE3 + CE4)
   structureBt?: string; // e.g. SI-1, SI-2, SI-3, SI-4, S1..S4
   structureBtSecondary?: string; // 2ª estrutura BT no mesmo poste (ex.: SI-3 em SI-1 + SI-3 ou S3 em S1 + S3)
+  plannedCable?: string; // Cabo opcional definido na implantação/edição do poste (ex.: A_DEFINIR ou cabo CEMIG)
   structureConfig?: StructureConfig; // Bloco 2: Passante ou Encabeçada
   physicalCondition?: PolePhysicalCondition; // Condição física do poste
   crossarmCondition?: CrossarmCondition; // Condição da cruzeta

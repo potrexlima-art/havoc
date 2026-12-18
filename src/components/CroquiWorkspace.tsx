@@ -2,6 +2,9 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   Building2,
   Camera,
   ClipboardList,
@@ -27,6 +30,7 @@ import {
   Redo2,
   RefreshCw,
   Repeat,
+  RotateCcw,
   RotateCw,
   Ruler,
   Satellite,
@@ -48,6 +52,7 @@ import {
   type CemigBlockKind,
   type ClearanceRecord,
   type CroquiAnnotation,
+  type CroquiTextAlign,
   type CroquiBasemapMode,
   type CroquiGridStyle,
   type CroquiLayerVisibility,
@@ -158,6 +163,7 @@ import {
 } from '../lib/cemigCadGeometry';
 import {
   collectProjectLuminaireLegend,
+  buildCroquiPoleBlockLines,
   formatCleanLuminaireBalloon,
   formatCounterPoleTieLabel,
   formatCroquiLuminaireTag,
@@ -193,6 +199,8 @@ import {
   exportTextFileNativeOrWeb,
 } from '../lib/exporters/exportFileHelper';
 import {
+  CABLE_TBD_OPTION_LABEL,
+  CABLE_TBD_VALUE,
   CEMIG_BT_CABLE_PRESETS,
   CEMIG_BT_CONVENTIONAL_CABLES,
   CEMIG_BT_MULTIPLEXED_CABLES,
@@ -202,6 +210,7 @@ import {
   computeDeduplicatedSpanLabelModes,
   formatParallelMtBtTrackLabels,
   formatSpanCroquiLabel,
+  isCableToBeDefined,
   resolveSpanBtTopology,
   resolveSpanCables,
 } from '../lib/spanCables';
@@ -1767,6 +1776,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     type: 'MANUAL' | 'POLE';
     id: string;
   } | null>(null);
+  const [selectedLabelKey, setSelectedLabelKey] = useState<string | null>(null);
+  const [selectedLabelTitle, setSelectedLabelTitle] = useState<string>('');
   const [draggingBlockPos, setDraggingBlockPos] = useState<{
     id: string;
     easting: number;
@@ -2857,8 +2868,16 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     setEditSpanNet(sp.networkType);
     setEditSpanStyle(sp.spanStyle ?? '');
     setEditSpanLabelMode(sp.labelMode ?? 'FULL');
-    setEditSpanMt(resolved.mt || (sp.networkType === 'BT' ? 'Sem MT' : CEMIG_MT_CABLE_PRESETS[0]));
-    setEditSpanBt(resolved.bt || (sp.networkType === 'MT' ? 'Sem BT' : CEMIG_BT_CABLE_PRESETS[0]));
+    setEditSpanMt(
+      sp.cableMt && isCableToBeDefined(sp.cableMt)
+        ? CABLE_TBD_VALUE
+        : resolved.mt || (sp.networkType === 'BT' ? 'Sem MT' : CEMIG_MT_CABLE_PRESETS[0]),
+    );
+    setEditSpanBt(
+      sp.cableBt && isCableToBeDefined(sp.cableBt)
+        ? CABLE_TBD_VALUE
+        : resolved.bt || (sp.networkType === 'MT' ? 'Sem BT' : CEMIG_BT_CABLE_PRESETS[0]),
+    );
     setEditSpanBtTopology(resolveSpanBtTopology(sp) ?? 'MULTIPLEXADA');
     setEditSpanManualLen(
       sp.manualLengthM !== undefined && sp.manualLengthM > 0
@@ -3204,6 +3223,54 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
 
   const resetAllLabelOffsets = () => {
     onUpdateProjectCroquiSettings?.({ labelOffsets: {} });
+  };
+
+  const getLabelStyle = (key: string): { align?: CroquiTextAlign; rotation?: number } => {
+    const entry = labelOffsets[key];
+    return {
+      align:
+        entry?.align === 'left' || entry?.align === 'center' || entry?.align === 'right'
+          ? entry.align
+          : undefined,
+      rotation:
+        typeof entry?.rotation === 'number' && Number.isFinite(entry.rotation)
+          ? entry.rotation
+          : undefined,
+    };
+  };
+
+  const updateLabelStyle = (
+    key: string,
+    patch: { align?: CroquiTextAlign; rotation?: number | undefined },
+  ) => {
+    const prevEntry = latestLabelOffsetsRef.current[key] ?? {};
+    const nextEntry: LabelOffsetEntry = {
+      ...prevEntry,
+      ...patch,
+    };
+    if (patch.rotation === undefined && 'rotation' in patch) {
+      delete nextEntry.rotation;
+    }
+    const nextOffsets: Record<string, LabelOffsetEntry> = {
+      ...latestLabelOffsetsRef.current,
+      [key]: nextEntry,
+    };
+    latestLabelOffsetsRef.current = nextOffsets;
+    onUpdateProjectCroquiSettings?.({ labelOffsets: nextOffsets });
+  };
+
+  const resetSingleLabelOffset = (key: string) => {
+    const nextOffsets = { ...latestLabelOffsetsRef.current };
+    delete nextOffsets[key];
+    latestLabelOffsetsRef.current = nextOffsets;
+    onUpdateProjectCroquiSettings?.({ labelOffsets: nextOffsets });
+  };
+
+  const selectLabelForEdit = (key: string, title: string) => {
+    if (tool !== 'SELECT' || !onUpdateProjectCroquiSettings) return;
+    setSelectedBlock(null);
+    setSelectedLabelKey(key);
+    setSelectedLabelTitle(title);
   };
 
   const startLabelDrag = (
@@ -4488,9 +4555,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                 project.utmHemisphere,
               )
             : null;
+        const prevEntry = latestLabelOffsetsRef.current[activeLbl.key] ?? {};
         const nextOffsets: Record<string, LabelOffsetEntry> = {
           ...latestLabelOffsetsRef.current,
           [activeLbl.key]: {
+            ...prevEntry,
             manualOffsetUtmX: finalOffset.worldOffsetX,
             manualOffsetUtmY: finalOffset.worldOffsetY,
             worldOffsetX: finalOffset.worldOffsetX,
@@ -5235,6 +5304,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs"
                   title="Cabo MT"
                 >
+                  <option value={CABLE_TBD_VALUE}>MT: {CABLE_TBD_OPTION_LABEL}</option>
                   {CEMIG_MT_CABLE_PRESETS.map((c) => (
                     <option key={c} value={c}>
                       MT: {c}
@@ -5295,6 +5365,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                     className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs"
                     title="Cabo BT"
                   >
+                    <option value={CABLE_TBD_VALUE}>BT: {CABLE_TBD_OPTION_LABEL}</option>
                     <optgroup label="BT Multiplexada">
                       {CEMIG_BT_MULTIPLEXED_CABLES.map((c) => (
                         <option key={c} value={c}>
@@ -6390,6 +6461,136 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
           );
         })()}
 
+      {/* Floating Label Inspector Bar (Alinhamento + Rotação + Reset) */}
+      {selectedLabelKey && onUpdateProjectCroquiSettings && (() => {
+        const lblStyle = getLabelStyle(selectedLabelKey);
+        const curAlign: CroquiTextAlign =
+          lblStyle.align ??
+          (selectedLabelKey.startsWith('pole:') || selectedLabelKey.startsWith('ann:')
+            ? 'left'
+            : 'center');
+        const curRot = Math.round(lblStyle.rotation ?? 0);
+        const annMatch = selectedLabelKey.startsWith('ann:')
+          ? annotations.find((a) => a.id === selectedLabelKey.slice(4))
+          : undefined;
+        const fenceMatch = selectedLabelKey.startsWith('fence:')
+          ? fences.find((f) => f.id === selectedLabelKey.slice(6))
+          : undefined;
+        return (
+          <div className="px-3 py-1.5 border-b border-sky-500/40 bg-slate-900/95 text-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-black text-sky-400">
+                Rótulo: {selectedLabelTitle || selectedLabelKey}
+              </span>
+              <div className="flex items-center gap-0.5 border-l border-slate-700 pl-2">
+                <span className="text-[10px] text-slate-400 font-bold mr-1">Alinhar:</span>
+                {(
+                  [
+                    ['left', AlignLeft, 'Esq.'],
+                    ['center', AlignCenter, 'Centro'],
+                    ['right', AlignRight, 'Dir.'],
+                  ] as const
+                ).map(([al, Icon, lbl]) => (
+                  <button
+                    key={al}
+                    type="button"
+                    onClick={() => updateLabelStyle(selectedLabelKey, { align: al })}
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-bold flex items-center gap-1 ${
+                      curAlign === al
+                        ? 'bg-sky-500 text-slate-950 border-sky-300'
+                        : 'border-slate-700 text-slate-300 hover:border-sky-400'
+                    }`}
+                  >
+                    <Icon className="w-3 h-3" />
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5 border-l border-slate-700 pl-2">
+                <span className="text-[10px] text-slate-400 font-bold">Rotação:</span>
+                <input
+                  type="range"
+                  min={-180}
+                  max={180}
+                  value={curRot}
+                  onChange={(e) =>
+                    updateLabelStyle(selectedLabelKey, {
+                      rotation: Number(e.target.value),
+                    })
+                  }
+                  className="w-24 accent-sky-400"
+                />
+                <input
+                  type="number"
+                  min={-180}
+                  max={180}
+                  step={1}
+                  value={curRot}
+                  onChange={(e) =>
+                    updateLabelStyle(selectedLabelKey, {
+                      rotation: Math.max(-180, Math.min(180, Number(e.target.value) || 0)),
+                    })
+                  }
+                  className="w-12 px-1 py-0.5 rounded border border-slate-700 bg-slate-950 font-mono text-[10px] text-center"
+                />
+                <span className="font-mono text-[10px] text-slate-400">°</span>
+                {([-90, -15, 0, 15, 90] as const).map((step) => (
+                  <button
+                    key={step}
+                    type="button"
+                    onClick={() =>
+                      updateLabelStyle(selectedLabelKey, {
+                        rotation: step === 0 ? 0 : Math.max(-180, Math.min(180, curRot + step)),
+                      })
+                    }
+                    className="px-1.5 py-0.5 rounded border border-slate-700 bg-slate-950 font-mono text-[10px] hover:border-sky-400"
+                  >
+                    {step === 0 ? '0°' : step > 0 ? `+${step}°` : `${step}°`}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {annMatch && onUpdateAnnotation && (
+                <button
+                  type="button"
+                  onClick={() => setEditingAnnotation(annMatch)}
+                  className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/60 text-amber-300 font-bold text-[10px]"
+                >
+                  Editar Texto
+                </button>
+              )}
+              {fenceMatch && (
+                <button
+                  type="button"
+                  onClick={() => setEditingFence(fenceMatch)}
+                  className="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/60 text-cyan-300 font-bold text-[10px]"
+                >
+                  Editar Cerca
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => resetSingleLabelOffset(selectedLabelKey)}
+                className="px-2 py-0.5 rounded border border-slate-700 text-slate-300 hover:border-amber-400 font-bold text-[10px] flex items-center gap-1"
+                title="Restaurar posição, alinhamento e rotação padrão deste rótulo"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Resetar
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedLabelKey(null)}
+                className="p-1 rounded border border-slate-700"
+                title="Fechar barra do rótulo"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Interactive Georeferenced SVG Croqui Sheet */}
       <div
         data-croqui-interacting={isInteracting ? 'true' : 'false'}
@@ -7394,9 +7595,18 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       <circle cx={baseLx} cy={baseLy} r={2} fill={color} />
                     </g>
                   )}
+                  {(() => {
+                    const spanStyle = getLabelStyle(`span:${sp.id}`);
+                    const effSpanRot =
+                      typeof spanStyle.rotation === 'number'
+                        ? spanStyle.rotation
+                        : angle;
+                    const spanAlign: CroquiTextAlign = spanStyle.align ?? 'center';
+                    const isLabelSelected = selectedLabelKey === `span:${sp.id}`;
+                    return (
                   <g data-drag-target={`label-span:${sp.id}`}>
                     <g
-                      transform={`translate(${lx},${ly}) rotate(${angle}) scale(${infoBlockScale})`}
+                      transform={`translate(${lx},${ly}) rotate(${effSpanRot}) scale(${infoBlockScale})`}
                       onPointerDown={(ev) =>
                         startLabelDrag(
                           ev,
@@ -7408,7 +7618,14 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         )
                       }
                       onClick={(ev) => {
-                        if (justDraggedLabelRef.current) ev.stopPropagation();
+                        if (justDraggedLabelRef.current) {
+                          ev.stopPropagation();
+                          return;
+                        }
+                        if (tool === 'SELECT' && onUpdateProjectCroquiSettings) {
+                          ev.stopPropagation();
+                          selectLabelForEdit(`span:${sp.id}`, `Vão ${sp.lengthM.toFixed(1)}m`);
+                        }
                       }}
                       className={
                         tool === 'SELECT' && onUpdateProjectCroquiSettings
@@ -7438,18 +7655,36 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                               : isSatView
                                 ? 'rgba(9, 13, 24, 0.92)'
                                 : 'rgba(255, 255, 255, 0.96)';
+                          const tx =
+                            spanAlign === 'left'
+                              ? -dualW / 2 + 6
+                              : spanAlign === 'right'
+                                ? dualW / 2 - 6
+                                : 0;
+                          const tAnc =
+                            spanAlign === 'left'
+                              ? 'start'
+                              : spanAlign === 'right'
+                                ? 'end'
+                                : 'middle';
                           return (
                             <>
-                              {sp.status === 'IMPLANTAR' || isEditingThis ? (
+                              {sp.status === 'IMPLANTAR' || isEditingThis || isLabelSelected ? (
                                 <rect
                                   x={-dualW / 2}
                                   y={-17}
                                   width={dualW}
                                   height={34}
                                   rx={4}
-                                  fill={isSatView ? 'rgba(9, 13, 24, 0.90)' : 'rgba(255, 255, 255, 0.96)'}
-                                  stroke={isEditingThis ? '#F59E0B' : color}
-                                  strokeWidth={isEditingThis ? 1.8 : 1.2}
+                                  fill={
+                                    sp.status === 'IMPLANTAR' || isEditingThis
+                                      ? isSatView
+                                        ? 'rgba(9, 13, 24, 0.90)'
+                                        : 'rgba(255, 255, 255, 0.96)'
+                                      : 'transparent'
+                                  }
+                                  stroke={isLabelSelected ? '#38BDF8' : isEditingThis ? '#F59E0B' : color}
+                                  strokeWidth={isLabelSelected || isEditingThis ? 1.8 : 1.2}
                                 />
                               ) : (
                                 <rect
@@ -7463,9 +7698,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                                 />
                               )}
                               <text
-                                x={0}
+                                x={tx}
                                 y={mtY}
-                                textAnchor="middle"
+                                textAnchor={tAnc}
                                 fontSize={9.6}
                                 fontWeight="800"
                                 fill={color}
@@ -7477,9 +7712,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                                 {mtLabel}
                               </text>
                               <text
-                                x={0}
+                                x={tx}
                                 y={btY}
-                                textAnchor="middle"
+                                textAnchor={tAnc}
                                 fontSize={9.2}
                                 fontWeight="700"
                                 fill={color}
@@ -7494,18 +7729,36 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           );
                         }
 
+                        const sTx =
+                          spanAlign === 'left'
+                            ? -boxW / 2 + 6
+                            : spanAlign === 'right'
+                              ? boxW / 2 - 6
+                              : 0;
+                        const sAnc =
+                          spanAlign === 'left'
+                            ? 'start'
+                            : spanAlign === 'right'
+                              ? 'end'
+                              : 'middle';
                         return (
                           <>
-                            {sp.status === 'IMPLANTAR' || isEditingThis ? (
+                            {sp.status === 'IMPLANTAR' || isEditingThis || isLabelSelected ? (
                               <rect
                                 x={-boxW / 2}
                                 y={-10}
                                 width={boxW}
                                 height={20}
                                 rx={4}
-                                fill={isSatView ? 'rgba(9, 13, 24, 0.90)' : 'rgba(255, 255, 255, 0.96)'}
-                                stroke={isEditingThis ? '#F59E0B' : color}
-                                strokeWidth={isEditingThis ? 1.8 : 1.2}
+                                fill={
+                                  sp.status === 'IMPLANTAR' || isEditingThis
+                                    ? isSatView
+                                      ? 'rgba(9, 13, 24, 0.90)'
+                                      : 'rgba(255, 255, 255, 0.96)'
+                                    : 'transparent'
+                                }
+                                stroke={isLabelSelected ? '#38BDF8' : isEditingThis ? '#F59E0B' : color}
+                                strokeWidth={isLabelSelected || isEditingThis ? 1.8 : 1.2}
                               />
                             ) : (
                               <rect
@@ -7519,9 +7772,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                               />
                             )}
                             <text
-                              x={0}
+                              x={sTx}
                               y={3.5}
-                              textAnchor="middle"
+                              textAnchor={sAnc}
                               fontSize={10.5}
                               fontWeight="800"
                               fill={color}
@@ -7543,6 +7796,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       })()}
                     </g>
                   </g>
+                    );
+                  })()}
                 </g>
               );
             })}
@@ -7689,9 +7944,30 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           opacity={0.75}
                         />
                       )}
+                      {(() => {
+                        const fnStyle = getLabelStyle(fenceLblKey);
+                        const effFenceRot =
+                          typeof fnStyle.rotation === 'number'
+                            ? fnStyle.rotation
+                            : readableAngle;
+                        const fnAlign: CroquiTextAlign = fnStyle.align ?? 'center';
+                        const isFnSelected = selectedLabelKey === fenceLblKey;
+                        const fnTx =
+                          fnAlign === 'left'
+                            ? -boxW / 2 + 5
+                            : fnAlign === 'right'
+                              ? boxW / 2 - 5
+                              : 0;
+                        const fnAnc =
+                          fnAlign === 'left'
+                            ? 'start'
+                            : fnAlign === 'right'
+                              ? 'end'
+                              : 'middle';
+                        return (
                       <g data-drag-target={`label-${fenceLblKey}`}>
                         <g
-                          transform={`translate(${fenceLblPos.x},${fenceLblPos.y}) rotate(${readableAngle}) scale(${infoBlockScale})`}
+                          transform={`translate(${fenceLblPos.x},${fenceLblPos.y}) rotate(${effFenceRot}) scale(${infoBlockScale})`}
                           onPointerDown={(ev) =>
                             startLabelDrag(
                               ev,
@@ -7708,6 +7984,14 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                               return;
                             }
                             if (isDrawingOrPlacingTool) return;
+                            ev.stopPropagation();
+                            if (tool === 'SELECT' && onUpdateProjectCroquiSettings) {
+                              selectLabelForEdit(fenceLblKey, fenceText);
+                            } else {
+                              setEditingFence(fn);
+                            }
+                          }}
+                          onDoubleClick={(ev) => {
                             ev.stopPropagation();
                             setEditingFence(fn);
                           }}
@@ -7728,13 +8012,13 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                                 ? 'rgba(15, 23, 42, 0.94)'
                                 : 'rgba(255, 255, 255, 0.96)'
                             }
-                            stroke={isSatView ? '#38BDF8' : '#1E3A8A'}
-                            strokeWidth={0.95}
+                            stroke={isFnSelected ? '#F59E0B' : isSatView ? '#38BDF8' : '#1E3A8A'}
+                            strokeWidth={isFnSelected ? 1.6 : 0.95}
                           />
                           <text
-                            x={0}
+                            x={fnTx}
                             y={2.7}
-                            textAnchor="middle"
+                            textAnchor={fnAnc}
                             fontSize={7.8}
                             fontWeight="800"
                             fill={isSatView ? '#FFFFFF' : '#1E3A8A'}
@@ -7743,6 +8027,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           </text>
                         </g>
                       </g>
+                        );
+                      })()}
                     </g>
                   );
                 });
@@ -7782,7 +8068,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               </g>
             )}
 
-            {/* Ligações de Contraposte + Ramais de Ligação (ND-5.1 / ND-5.2) */}
+            {/* Ligações de Contraposte (escrita movível, alinhamento e rotação) */}
             {points.map((pt) => {
               if (!pt.isCounterPole || !pt.counterPoleTargetId) return null;
               const mainPt = pointMap.get(pt.counterPoleTargetId);
@@ -7793,6 +8079,29 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               const my = (pA.y + pB.y) / 2;
               const col = resolveCadStatusColor(pt.status);
               const tieLbl = formatCounterPoleTieLabel(pt.counterPoleTieType);
+              const cpKey = `counterpole:${pt.id}`;
+              const cpMidE = (pt.easting + mainPt.easting) / 2;
+              const cpMidN = (pt.northing + mainPt.northing) / 2;
+              const cpLbl = resolveLabelPosition(cpMidE, cpMidN, 0, -7, cpKey);
+              const cpStyle = getLabelStyle(cpKey);
+              const cpAlign: CroquiTextAlign = cpStyle.align ?? 'center';
+              const cpRot = cpStyle.rotation ?? 0;
+              const cpText = `CONTRAPOSTE ${mainPt.code} - ${tieLbl}`;
+              const cpBoxW = Math.max(76, cpText.length * 4.8 + 12);
+              const cpBoxH = 14;
+              const isCpSelected = selectedLabelKey === cpKey;
+              const cpTx =
+                cpAlign === 'left'
+                  ? -cpBoxW / 2 + 5
+                  : cpAlign === 'right'
+                    ? cpBoxW / 2 - 5
+                    : 0;
+              const cpAnc =
+                cpAlign === 'left'
+                  ? 'start'
+                  : cpAlign === 'right'
+                    ? 'end'
+                    : 'middle';
               return (
                 <g key={`cp-link-${pt.id}`}>
                   <line
@@ -7804,19 +8113,72 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                     strokeWidth={1.8}
                     strokeDasharray="6 3"
                   />
-                  <text
-                    x={mx}
-                    y={my - 5}
-                    textAnchor="middle"
-                    fontSize={7.4}
-                    fontWeight="900"
-                    fill={col}
-                    stroke={!isSatView ? '#FFFFFF' : '#0F172A'}
-                    strokeWidth={2.4}
-                    paintOrder="stroke"
-                  >
-                    {`CONTRAPOSTE ${mainPt.code} - ${tieLbl}`}
-                  </text>
+                  {cpLbl.hasCustomOffset && Math.hypot(cpLbl.dx, cpLbl.dy) > 12 && (
+                    <line
+                      x1={mx}
+                      y1={my}
+                      x2={cpLbl.x}
+                      y2={cpLbl.y}
+                      stroke={col}
+                      strokeWidth={0.9}
+                      strokeDasharray="2 2"
+                      opacity={0.8}
+                      pointerEvents="none"
+                    />
+                  )}
+                  <g data-drag-target={`label-${cpKey}`}>
+                    <g
+                      transform={`translate(${cpLbl.x},${cpLbl.y}) rotate(${cpRot}) scale(${infoBlockScale})`}
+                      onPointerDown={(ev) =>
+                        startLabelDrag(ev, cpKey, 0, -7, cpMidE, cpMidN)
+                      }
+                      onClick={(ev) => {
+                        if (justDraggedLabelRef.current) {
+                          ev.stopPropagation();
+                          return;
+                        }
+                        if (tool === 'SELECT' && onUpdateProjectCroquiSettings) {
+                          ev.stopPropagation();
+                          selectLabelForEdit(cpKey, `Contraposte ${pt.code}`);
+                        }
+                      }}
+                      className={
+                        tool === 'SELECT' && onUpdateProjectCroquiSettings
+                          ? 'cursor-grab active:cursor-grabbing'
+                          : undefined
+                      }
+                    >
+                      <rect
+                        x={-cpBoxW / 2}
+                        y={-cpBoxH / 2}
+                        width={cpBoxW}
+                        height={cpBoxH}
+                        rx={3}
+                        fill={
+                          isCpSelected
+                            ? isSatView
+                              ? 'rgba(15, 23, 42, 0.85)'
+                              : 'rgba(255, 255, 255, 0.90)'
+                            : 'transparent'
+                        }
+                        stroke={isCpSelected ? '#38BDF8' : 'none'}
+                        strokeWidth={isCpSelected ? 1.2 : 0}
+                      />
+                      <text
+                        x={cpTx}
+                        y={2.5}
+                        textAnchor={cpAnc}
+                        fontSize={7.4}
+                        fontWeight="900"
+                        fill={col}
+                        stroke={!isSatView ? '#FFFFFF' : '#0F172A'}
+                        strokeWidth={2.4}
+                        paintOrder="stroke"
+                      >
+                        {cpText}
+                      </text>
+                    </g>
+                  </g>
                 </g>
               );
             })}
@@ -7884,6 +8246,22 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               const annFont = Math.max(11, ann.fontSize ?? 12);
               const annBoxW = Math.max(64, ann.text.length * (annFont * 0.62) + 16);
               const annBoxH = annFont + 10;
+              const annStyle = getLabelStyle(`ann:${ann.id}`);
+              const annAlign: CroquiTextAlign = annStyle.align ?? 'left';
+              const annRot = annStyle.rotation ?? 0;
+              const isAnnSelected = selectedLabelKey === `ann:${ann.id}`;
+              const annTx =
+                annAlign === 'center'
+                  ? -4 + annBoxW / 2
+                  : annAlign === 'right'
+                    ? -4 + annBoxW - 6
+                    : 4;
+              const annAnc =
+                annAlign === 'center'
+                  ? 'middle'
+                  : annAlign === 'right'
+                    ? 'end'
+                    : 'start';
               return (
                 <g key={ann.id} data-drag-target={`label-ann:${ann.id}`}>
                   {annLbl.hasCustomOffset && Math.hypot(annLbl.dx, annLbl.dy) > 5 && (
@@ -7900,7 +8278,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                     />
                   )}
                   <g
-                    transform={`translate(${annLbl.x},${annLbl.y}) scale(${infoBlockScale})`}
+                    transform={`translate(${annLbl.x},${annLbl.y}) rotate(${annRot}, ${-4 + annBoxW / 2}, ${-annFont - 2 + annBoxH / 2}) scale(${infoBlockScale})`}
                     onPointerDown={(ev) =>
                       startLabelDrag(ev, `ann:${ann.id}`, 0, 0, ann.lat, ann.lng)
                     }
@@ -7909,6 +8287,14 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         ev.stopPropagation();
                         return;
                       }
+                      ev.stopPropagation();
+                      if (tool === 'SELECT' && onUpdateProjectCroquiSettings) {
+                        selectLabelForEdit(`ann:${ann.id}`, ann.text.slice(0, 22));
+                      } else if (onUpdateAnnotation) {
+                        setEditingAnnotation(ann);
+                      }
+                    }}
+                    onDoubleClick={(ev) => {
                       ev.stopPropagation();
                       if (onUpdateAnnotation) setEditingAnnotation(ann);
                     }}
@@ -7927,12 +8313,13 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       height={annBoxH}
                       rx={4}
                       fill={isSatView ? 'rgba(9, 13, 24, 0.88)' : 'rgba(255, 255, 255, 0.94)'}
-                      stroke={ann.colorHex || '#F59E0B'}
-                      strokeWidth={1.2}
+                      stroke={isAnnSelected ? '#38BDF8' : ann.colorHex || '#F59E0B'}
+                      strokeWidth={isAnnSelected ? 1.8 : 1.2}
                     />
                     <text
-                      x={4}
+                      x={annTx}
                       y={2}
+                      textAnchor={annAnc}
                       fontSize={annFont}
                       fontWeight="800"
                       fill={ann.colorHex || '#F59E0B'}
@@ -8292,8 +8679,30 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       opacity={hasCustomOffset ? 0.92 : 0.7}
                       pointerEvents="none"
                     />
+                    {(() => {
+                      const poleStyle = getLabelStyle(`pole:${pt.id}`);
+                      const poleAlign: CroquiTextAlign = poleStyle.align ?? 'left';
+                      const poleRot = poleStyle.rotation ?? 0;
+                      const isPoleLblSelected = selectedLabelKey === `pole:${pt.id}`;
+                      const blockLines = buildCroquiPoleBlockLines(pt);
+                      const longest = Math.max(10, ...blockLines.map((l) => l.text.length));
+                      const boxW = Math.max(76, Math.min(118, longest * 5.0 + 10));
+                      const boxH = 5.5 + blockLines.length * 8.8;
+                      const textX =
+                        poleAlign === 'center'
+                          ? boxW / 2
+                          : poleAlign === 'right'
+                            ? boxW - 4
+                            : 4;
+                      const textAnc =
+                        poleAlign === 'center'
+                          ? 'middle'
+                          : poleAlign === 'right'
+                            ? 'end'
+                            : 'start';
+                      return (
                     <g
-                      transform={`translate(${lx},${ly}) scale(${infoBlockScale})`}
+                      transform={`translate(${lx},${ly}) rotate(${poleRot}, ${boxW / 2}, ${boxH / 2}) scale(${infoBlockScale})`}
                       onPointerDown={(ev) =>
                         startLabelDrag(
                           ev,
@@ -8305,7 +8714,14 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         )
                       }
                       onClick={(ev) => {
-                        if (justDraggedLabelRef.current) ev.stopPropagation();
+                        if (justDraggedLabelRef.current) {
+                          ev.stopPropagation();
+                          return;
+                        }
+                        if (tool === 'SELECT' && onUpdateProjectCroquiSettings) {
+                          ev.stopPropagation();
+                          selectLabelForEdit(`pole:${pt.id}`, pt.code);
+                        }
                       }}
                       className={
                         tool === 'SELECT' && onUpdateProjectCroquiSettings
@@ -8313,91 +8729,52 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           : undefined
                       }
                     >
-                      {(() => {
-                        const dispLine =
-                          pt.status === 'DESLOCAR'
-                            ? `DESLOCAR${pt.displacementTargetCode ? ` → ${pt.displacementTargetCode}` : ''}${pt.displacementDistanceM ? ` (${pt.displacementDistanceM.toFixed(1).replace('.', ',')}m)` : ''}`
-                            : '';
-                        const noteLine = pt.notes?.trim() ? pt.notes.trim() : '';
-                        const extraLines: string[] = [];
-                        const mtLbl = formatPointMtStructureLabel(pt);
-                        const btLbl = formatPointBtStructureLabel(pt);
-                        if (pt.status === 'IMPLANTAR') {
-                          extraLines.push(`${mtLbl || 'N1'} ${btLbl}`.trim());
-                        } else if (pt.status === 'RETIRAR') {
-                          extraLines.push(resolveRemovalAnnotation(pt).slice(0, 22));
-                        }
-                        if (dispLine) extraLines.push(dispLine.slice(0, 24));
-                        if (noteLine) extraLines.push(`Obs: ${noteLine.slice(0, 22)}`);
-                        const poleSpec = formatRemoPoleSpec(pt);
-                        const line0 = poleSpec ? `${pt.code} • ${poleSpec}` : pt.code;
-                        const line1 =
-                          pt.status === 'IMPLANTAR'
-                            ? `E=${pt.easting.toFixed(1)} N=${pt.northing.toFixed(1)}`
-                            : `${mtLbl || '-'} ${btLbl}`.trim();
-                        const longest = Math.max(
-                          line0.length,
-                          line1.length,
-                          ...extraLines.map((l) => l.length),
-                        );
-                        const boxW = Math.max(76, Math.min(118, longest * 5.0 + 10));
-                        const boxH = 22.5 + extraLines.length * 8.8;
-                        return (
-                          <>
-                            <rect
-                              x={0}
-                              y={0}
-                              width={boxW}
-                              height={boxH}
-                              rx={3}
-                              fill={isSatView ? 'rgba(9, 13, 24, 0.90)' : 'rgba(255, 255, 255, 0.96)'}
-                              stroke={color}
-                              strokeWidth={1.0}
-                            />
-                            <text
-                              x={4}
-                              y={10}
-                              fontSize={8.8}
-                              fontWeight="800"
-                              fill={color}
-                            >
-                              {line0}
-                            </text>
-                            <text
-                              x={4}
-                              y={19.2}
-                              fontSize={7.6}
-                              fontWeight="700"
-                              fill={isSatView ? '#F1F5F9' : textMain}
-                            >
-                              {line1}
-                            </text>
-                            {extraLines.map((ln, li) => (
-                              <text
-                                key={`el-${li}`}
-                                x={4}
-                                y={28 + li * 8.8}
-                                fontSize={7.2}
-                                fontWeight={ln.startsWith('Obs:') ? '600' : '800'}
-                                fill={
-                                  ln.startsWith('DESLOCAR')
-                                    ? CAD_COLORS.ORANGE
-                                    : ln.startsWith('Obs:')
-                                      ? isSatView
-                                        ? '#CBD5E1'
-                                        : '#334155'
-                                      : pt.status === 'RETIRAR'
-                                        ? CAD_COLORS.GREEN
-                                        : color
-                                }
-                              >
-                                {ln}
-                              </text>
-                            ))}
-                          </>
-                        );
-                      })()}
+                      <rect
+                        x={0}
+                        y={0}
+                        width={boxW}
+                        height={boxH}
+                        rx={3}
+                        fill={isSatView ? 'rgba(9, 13, 24, 0.90)' : 'rgba(255, 255, 255, 0.96)'}
+                        stroke={isPoleLblSelected ? '#38BDF8' : color}
+                        strokeWidth={isPoleLblSelected ? 1.6 : 1.0}
+                      />
+                      {blockLines.map((ln, li) => (
+                        <text
+                          key={`pl-${li}`}
+                          x={textX}
+                          y={10 + li * 8.8}
+                          textAnchor={textAnc}
+                          fontSize={
+                            ln.role === 'TITLE'
+                              ? 8.8
+                              : ln.role === 'SUBTITLE'
+                                ? 7.6
+                                : 7.2
+                          }
+                          fontWeight={ln.role === 'NOTE' ? '600' : '800'}
+                          fill={
+                            ln.role === 'TITLE' || ln.role === 'IMPLANTAR_STRUCT'
+                              ? color
+                              : ln.role === 'SUBTITLE'
+                                ? isSatView
+                                  ? '#F1F5F9'
+                                  : textMain
+                                : ln.role === 'DISPLACE'
+                                  ? CAD_COLORS.ORANGE
+                                  : ln.role === 'REMOVAL'
+                                    ? CAD_COLORS.GREEN
+                                    : isSatView
+                                      ? '#CBD5E1'
+                                      : '#334155'
+                          }
+                        >
+                          {ln.text}
+                        </text>
+                      ))}
                     </g>
+                      );
+                    })()}
                   </g>
 
                   {/* Draggable Curb / Road Alignment Clearance Callout (curb:<pointId>) */}
@@ -8489,6 +8866,22 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                     const ix = lumLbl.dx;
                     const iy = lumLbl.dy;
                     const pillW = Math.max(48, Math.min(150, lumInfo.text.length * 5.0 + 10));
+                    const ipStyle = getLabelStyle(`ip:${pt.id}`);
+                    const ipAlign: CroquiTextAlign = ipStyle.align ?? 'center';
+                    const ipRot = ipStyle.rotation ?? 0;
+                    const isIpSelected = selectedLabelKey === `ip:${pt.id}`;
+                    const ipTx =
+                      ipAlign === 'left'
+                        ? 4
+                        : ipAlign === 'right'
+                          ? pillW - 4
+                          : pillW / 2;
+                    const ipAnc =
+                      ipAlign === 'left'
+                        ? 'start'
+                        : ipAlign === 'right'
+                          ? 'end'
+                          : 'middle';
                     return (
                       <g data-drag-target={`label-ip:${pt.id}`}>
                         {isNewIp && (
@@ -8505,12 +8898,19 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           />
                         )}
                         <g
-                          transform={`translate(${ix},${iy}) scale(${infoBlockScale})`}
+                          transform={`translate(${ix},${iy}) rotate(${ipRot}, ${pillW / 2}, 7.5) scale(${infoBlockScale})`}
                           onPointerDown={(ev) =>
                             startLabelDrag(ev, `ip:${pt.id}`, -32, -24, effE, effN)
                           }
                           onClick={(ev) => {
-                            if (justDraggedLabelRef.current) ev.stopPropagation();
+                            if (justDraggedLabelRef.current) {
+                              ev.stopPropagation();
+                              return;
+                            }
+                            if (tool === 'SELECT' && onUpdateProjectCroquiSettings) {
+                              ev.stopPropagation();
+                              selectLabelForEdit(`ip:${pt.id}`, `IP ${pt.code}`);
+                            }
                           }}
                           className={
                             tool === 'SELECT' && onUpdateProjectCroquiSettings
@@ -8531,13 +8931,13 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                                   : '#FFFFFF'
                                 : 'transparent'
                             }
-                            stroke={isNewIp ? lumColor : 'none'}
-                            strokeWidth={isNewIp ? 1.0 : 0}
+                            stroke={isIpSelected ? '#38BDF8' : isNewIp ? lumColor : 'none'}
+                            strokeWidth={isIpSelected ? 1.5 : isNewIp ? 1.0 : 0}
                           />
                           <text
-                            x={pillW / 2}
+                            x={ipTx}
                             y={10.5}
-                            textAnchor="middle"
+                            textAnchor={ipAnc}
                             fontSize={isNewIp ? 7.8 : 7.4}
                             fontWeight={isNewIp ? '900' : '800'}
                             fill={lumColor}
@@ -9739,8 +10139,6 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   const lumLbl = lumInfo
                     ? resolveLabelPosition(pt.easting, pt.northing, -32, -24, `ip:${pt.id}`)
                     : null;
-                  const mPoleSpec = formatRemoPoleSpec(pt);
-                  const mPoleLine0 = mPoleSpec ? `${pt.code} • ${mPoleSpec}` : pt.code;
                   return (
                     <g key={`m-pt-${pt.id}`} transform={`translate(${x},${y})`}>
                       <g transform={effectiveSymbolScale !== 1 ? `scale(${effectiveSymbolScale})` : undefined}>
@@ -9797,8 +10195,29 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           opacity={poleLbl.hasCustomOffset ? 0.92 : 0.7}
                           pointerEvents="none"
                         />
+                        {(() => {
+                          const mPoleLines = buildCroquiPoleBlockLines(pt);
+                          const mLongest = Math.max(10, ...mPoleLines.map((l) => l.text.length));
+                          const mBoxW = Math.max(76, Math.min(118, mLongest * 5.0 + 10));
+                          const mBoxH = 5.5 + mPoleLines.length * 8.8;
+                          const mPoleStyle = getLabelStyle(`pole:${pt.id}`);
+                          const mPoleAlign: CroquiTextAlign = mPoleStyle.align ?? 'left';
+                          const mPoleRot = mPoleStyle.rotation ?? 0;
+                          const mTextX =
+                            mPoleAlign === 'center'
+                              ? mBoxW / 2
+                              : mPoleAlign === 'right'
+                                ? mBoxW - 4
+                                : 4;
+                          const mTextAnc =
+                            mPoleAlign === 'center'
+                              ? 'middle'
+                              : mPoleAlign === 'right'
+                                ? 'end'
+                                : 'start';
+                          return (
                         <g
-                          transform={`translate(${lx},${ly}) scale(${infoBlockScale})`}
+                          transform={`translate(${lx},${ly}) rotate(${mPoleRot}, ${mBoxW / 2}, ${mBoxH / 2}) scale(${infoBlockScale})`}
                           onPointerDown={(ev) =>
                             startLabelDrag(
                               ev,
@@ -9818,32 +10237,45 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           <rect
                             x={0}
                             y={0}
-                            width={pt.status === 'IMPLANTAR' || pt.status === 'RETIRAR' ? 104 : 88}
-                            height={pt.status === 'IMPLANTAR' || pt.status === 'RETIRAR' ? 31 : 22.5}
+                            width={mBoxW}
+                            height={mBoxH}
                             rx={3}
                             fill="rgba(255,255,255,0.96)"
                             stroke={col}
                             strokeWidth={1.0}
                           />
-                          <text x={4} y={10} fontSize={8.8} fontWeight="800" fill={col}>
-                            {mPoleLine0}
-                          </text>
-                          <text x={4} y={19.2} fontSize={7.6} fontWeight="700" fill="#0F172A">
-                            {pt.status === 'IMPLANTAR'
-                              ? `E=${pt.easting.toFixed(1)} N=${pt.northing.toFixed(1)}`
-                              : `${formatPointMtStructureLabel(pt) || '-'} ${formatPointBtStructureLabel(pt)}`.trim()}
-                          </text>
-                          {pt.status === 'IMPLANTAR' && (
-                            <text x={4} y={28} fontSize={7.4} fontWeight="800" fill={col}>
-                              {`${formatPointMtStructureLabel(pt) || 'N1'} ${formatPointBtStructureLabel(pt)}`.trim()}
+                          {mPoleLines.map((ln, li) => (
+                            <text
+                              key={`mpl-${li}`}
+                              x={mTextX}
+                              y={10 + li * 8.8}
+                              textAnchor={mTextAnc}
+                              fontSize={
+                                ln.role === 'TITLE'
+                                  ? 8.8
+                                  : ln.role === 'SUBTITLE'
+                                    ? 7.6
+                                    : 7.2
+                              }
+                              fontWeight={ln.role === 'NOTE' ? '600' : '800'}
+                              fill={
+                                ln.role === 'TITLE' || ln.role === 'IMPLANTAR_STRUCT'
+                                  ? col
+                                  : ln.role === 'SUBTITLE'
+                                    ? '#0F172A'
+                                    : ln.role === 'DISPLACE'
+                                      ? CAD_COLORS.ORANGE
+                                      : ln.role === 'REMOVAL'
+                                        ? CAD_COLORS.GREEN
+                                        : '#334155'
+                              }
+                            >
+                              {ln.text}
                             </text>
-                          )}
-                          {pt.status === 'RETIRAR' && (
-                            <text x={4} y={28} fontSize={7.2} fontWeight="800" fill={CAD_COLORS.GREEN}>
-                              {resolveRemovalAnnotation(pt).slice(0, 20)}
-                            </text>
-                          )}
+                          ))}
                         </g>
+                          );
+                        })()}
                       </g>
                       {lumInfo && lumLbl && (() => {
                         const isNewIp = lumInfo.status === 'IMPLANTAR';
@@ -10573,9 +11005,22 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               {editSpanNet !== 'BT' && editSpanNet !== 'IP' && (
                 <HybridComboInput
                   label="Cabo MT (Média Tensão)"
-                  value={editSpanMt}
-                  onChange={setEditSpanMt}
-                  options={[...CEMIG_MT_CABLE_PRESETS]}
+                  value={
+                    isCableToBeDefined(editSpanMt)
+                      ? CABLE_TBD_OPTION_LABEL
+                      : editSpanMt
+                  }
+                  onChange={(v) =>
+                    setEditSpanMt(isCableToBeDefined(v) ? CABLE_TBD_VALUE : v)
+                  }
+                  options={[
+                    {
+                      value: CABLE_TBD_VALUE,
+                      label: CABLE_TBD_OPTION_LABEL,
+                      description: 'Exibe "A definir" nos relatórios e croqui',
+                    },
+                    ...CEMIG_MT_CABLE_PRESETS,
+                  ]}
                   placeholder="Digite ou escolha cabo MT..."
                 />
               )}
@@ -10631,15 +11076,26 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           ? 'Cabo BT Convencional (Roldana / CA / Nu)'
                           : 'Cabo BT (Baixa Tensão)'
                     }
-                    value={editSpanBt}
-                    onChange={setEditSpanBt}
-                    options={
-                      editSpanInstallType === 'SUBTERRANEO'
+                    value={
+                      isCableToBeDefined(editSpanBt)
+                        ? CABLE_TBD_OPTION_LABEL
+                        : editSpanBt
+                    }
+                    onChange={(v) =>
+                      setEditSpanBt(isCableToBeDefined(v) ? CABLE_TBD_VALUE : v)
+                    }
+                    options={[
+                      {
+                        value: CABLE_TBD_VALUE,
+                        label: CABLE_TBD_OPTION_LABEL,
+                        description: 'Exibe "A definir" nos relatórios e croqui',
+                      },
+                      ...(editSpanInstallType === 'SUBTERRANEO'
                         ? [...CEMIG_SUBTERRANEAN_CABLES]
                         : editSpanBtTopology === 'CONVENCIONAL'
                           ? [...CEMIG_BT_CONVENTIONAL_CABLES, ...CEMIG_BT_MULTIPLEXED_CABLES]
-                          : [...CEMIG_BT_CABLE_PRESETS]
-                    }
+                          : [...CEMIG_BT_CABLE_PRESETS]),
+                    ]}
                     placeholder="Digite ou escolha cabo..."
                   />
                 </div>

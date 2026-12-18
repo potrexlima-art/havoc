@@ -1,4 +1,4 @@
-import type { LabelOffsetEntry } from '../types/models';
+import type { CroquiTextAlign, LabelOffsetEntry } from '../types/models';
 import { latLngToUtm, utmToLatLng } from './coords';
 import { latLngToMercatorM, mercatorMToLatLng } from './satelliteProviders';
 import type { SheetArticulationFrame } from './sheetPagination';
@@ -240,6 +240,9 @@ export function resolveLabelWorldOffset(
   worldOffsetY: number;
   hasCustomOffset: boolean;
   isManuallyPositioned: boolean;
+  align: CroquiTextAlign | undefined;
+  rotation: number | undefined;
+  hasCustomStyle: boolean;
 } {
   if (!entry) {
     return {
@@ -247,6 +250,9 @@ export function resolveLabelWorldOffset(
       worldOffsetY: 0,
       hasCustomOffset: false,
       isManuallyPositioned: false,
+      align: undefined,
+      rotation: undefined,
+      hasCustomStyle: false,
     };
   }
   const wx =
@@ -275,7 +281,24 @@ export function resolveLabelWorldOffset(
     isManuallyPositioned ||
     Math.hypot(wx, wy) > 0.05 ||
     Math.hypot(entry.dx ?? 0, entry.dy ?? 0) > 1;
-  return { worldOffsetX: wx, worldOffsetY: wy, hasCustomOffset, isManuallyPositioned };
+  const align: CroquiTextAlign | undefined =
+    entry.align === 'left' || entry.align === 'center' || entry.align === 'right'
+      ? entry.align
+      : undefined;
+  const rotation =
+    typeof entry.rotation === 'number' && Number.isFinite(entry.rotation)
+      ? entry.rotation
+      : undefined;
+  const hasCustomStyle = Boolean(align || rotation !== undefined);
+  return {
+    worldOffsetX: wx,
+    worldOffsetY: wy,
+    hasCustomOffset,
+    isManuallyPositioned,
+    align,
+    rotation,
+    hasCustomStyle,
+  };
 }
 
 /**
