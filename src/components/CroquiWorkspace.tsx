@@ -250,6 +250,7 @@ import {
 } from '../lib/croquiGeo';
 import { computeCroquiResponsiveBoardSize } from '../lib/croquiResponsiveLayout';
 import {
+  isEnterKey,
   isZoomInKey,
   isZoomOutKey,
   matchesShortcutKey,
@@ -3751,6 +3752,58 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       setSelectedLabelKey(null);
       setBlocksDrawerOpen(false);
       return true;
+    }
+
+    // Enter / NumpadEnter: confirmar/concluir desenho ou traçado ativo no Croqui
+    if (!hasCmd && !ev.altKey && isEnterKey(ev)) {
+      if (
+        (tool === 'DRAW_POLYLINE' ||
+          tool === 'DRAW_POLYGON' ||
+          tool === 'DRAW_FREEHAND' ||
+          tool === 'DRAW_LINE') &&
+        activeDrawPoints.length >= 2
+      ) {
+        const pts = activeDrawPoints;
+        setActiveDrawPoints([]);
+        const strokeTool =
+          tool === 'DRAW_POLYGON'
+            ? 'POLYGON'
+            : tool === 'DRAW_FREEHAND'
+              ? 'FREEHAND'
+              : tool === 'DRAW_LINE'
+                ? 'LINE'
+                : 'POLYLINE';
+        void saveVectorStroke(strokeTool, pts, tool === 'DRAW_POLYGON');
+        return true;
+      }
+
+      if (tool === 'ADD_FENCE' && fenceVertices.length >= 2) {
+        void handleFinishContinuousFence();
+        return true;
+      }
+
+      if (
+        (tool === 'ADD_SPAN' ||
+          tool === 'PULL_NETWORK' ||
+          tool === 'FREE_TRACE') &&
+        (firstPoint !== null || freeTraceAnchor !== null)
+      ) {
+        setFirstPoint(null);
+        setFreeTraceAnchor(null);
+        return true;
+      }
+
+      if (tool === 'MANUAL_CROSSHAIR') {
+        captureCroquiAt(croquiCenterInfo.easting, croquiCenterInfo.northing);
+        return true;
+      }
+
+      if (tool === 'PLACE_BLOCK') {
+        setTool('SELECT');
+        return true;
+      }
+
+      return false;
     }
 
     // Delete / Backspace: remove bloco manual selecionado

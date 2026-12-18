@@ -90,6 +90,13 @@ export function getDigitShortcutNumber(e: KeyEventLike): string | null {
   return digitMatch ? digitMatch[1] : null;
 }
 
+export function isEnterKey(e: KeyEventLike): boolean {
+  return matchesShortcutKey(e, {
+    keys: ['enter'],
+    codes: ['Enter', 'NumpadEnter'],
+  });
+}
+
 /**
  * Registers a window-level keydown listener in the capture phase (`{ capture: true }`).
  * Automatically ignores editable inputs and only prevents default / stops propagation

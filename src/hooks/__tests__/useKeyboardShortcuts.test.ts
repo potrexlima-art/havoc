@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   getDigitShortcutNumber,
   isEditableEventTarget,
+  isEnterKey,
   isHelpQuestionKey,
   isZoomInKey,
   isZoomOutKey,
@@ -39,6 +40,13 @@ describe('useKeyboardShortcuts (Normalização para tablet Android / ABNT2 / Cap
     expect(getDigitShortcutNumber({ key: 'Unidentified', code: 'Digit0' })).toBe('0');
     expect(getDigitShortcutNumber({ key: 'Unidentified', code: 'Numpad2' })).toBe('2');
     expect(getDigitShortcutNumber({ key: 'a', code: 'KeyA' })).toBeNull();
+  });
+
+  it('reconhece Enter e NumpadEnter mesmo com e.key Unidentified', () => {
+    expect(isEnterKey({ key: 'Enter', code: 'Enter' })).toBe(true);
+    expect(isEnterKey({ key: 'Unidentified', code: 'Enter' })).toBe(true);
+    expect(isEnterKey({ key: 'Unidentified', code: 'NumpadEnter' })).toBe(true);
+    expect(isEnterKey({ key: 'Escape', code: 'Escape' })).toBe(false);
   });
 
   it('bloqueia atalhos quando o foco está em campos editáveis', () => {

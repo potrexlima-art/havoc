@@ -69,6 +69,7 @@ const SHORTCUT_GROUPS: Array<{
       { keys: '+  /  -', description: 'Aumentar / diminuir zoom' },
       { keys: 'F  /  0', description: 'Enquadrar obra inteira na tela' },
       { keys: 'M  (alt. F11)', description: 'Expandir / restaurar tela cheia no tablet' },
+      { keys: 'Enter', description: 'Confirmar / Concluir desenho ou traçado ativo' },
       { keys: 'Esc  /  X', description: 'Cancelar ferramenta, desmarcar ou sair da tela cheia' },
     ],
   },
