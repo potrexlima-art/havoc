@@ -17,6 +17,8 @@ function loadImage(src: string): Promise<HTMLImageElement> {
 
 export const DEFAULT_MAX_PHOTO_DIMENSION = 4096;
 export const DEFAULT_JPEG_QUALITY = 0.96;
+export const WATERMARK_PADDING_BOTTOM_MIN_PX = 8;
+export const WATERMARK_PADDING_BOTTOM_FONT_RATIO = 0.35;
 
 function drawHavocBrandIcon(
   ctx: CanvasRenderingContext2D,
@@ -59,40 +61,30 @@ function drawTechnicalHudOverlay(
   const lineGap = Math.max(6, Math.round(baseFont * 0.42));
   const accentH = Math.max(5, Math.round(h * 0.008));
 
-  const obsLine = [meta.caption, meta.notes].filter(Boolean).join(' | ');
-  const requiredBarHeight =
-    accentH +
-    pad * 0.65 +
-    titleFont +
-    lineGap +
-    bodyFont +
-    lineGap +
-    bodyFont +
-    lineGap +
-    bodyFont +
-    (obsLine ? lineGap + smallFont : 0) +
-    pad * 0.65;
-  const requiredWithObs =
-    accentH +
-    pad * 0.65 +
-    titleFont +
-    lineGap +
-    bodyFont +
-    lineGap +
-    bodyFont +
-    lineGap +
-    bodyFont +
-    lineGap +
-    smallFont +
-    pad * 0.65;
-  const barHeight = Math.max(
-    Math.round(h * 0.22),
-    Math.round(
-      opaqueFooter
-        ? Math.max(requiredBarHeight, requiredWithObs)
-        : requiredBarHeight,
-    ),
+  const padTop = Math.max(8, Math.round(pad * 0.35));
+  const paddingBottom = Math.max(
+    WATERMARK_PADDING_BOTTOM_MIN_PX,
+    Math.round(baseFont * WATERMARK_PADDING_BOTTOM_FONT_RATIO),
   );
+  const obsLine = [meta.caption, meta.notes].filter(Boolean).join(' | ');
+  const lastFont = obsLine ? smallFont : bodyFont;
+  const descenderPad = Math.ceil(lastFont * 0.28);
+  const contentSpanToBaseline =
+    titleFont +
+    lineGap +
+    bodyFont * 0.75 +
+    (bodyFont + lineGap) * 2 +
+    (obsLine ? smallFont + lineGap : 0);
+
+  const lastBaselineY = h - paddingBottom - descenderPad;
+  const headerY = Math.max(
+    accentH + padTop,
+    Math.round(lastBaselineY - contentSpanToBaseline),
+  );
+  const compactBarHeight = h - Math.max(0, headerY - padTop - accentH);
+  const barHeight = opaqueFooter
+    ? Math.max(Math.round(h * 0.22), compactBarHeight)
+    : compactBarHeight;
   const y0 = h - barHeight;
 
   // Dark translucent footer band (or solid opaque band when re-stamping over an existing watermark)
@@ -106,7 +98,6 @@ function drawTechnicalHudOverlay(
 
   // Top row: Small HAVOC logo icon + HAVOC // City/OS + Point Badge
   const iconSize = Math.round(titleFont * 1.05);
-  const headerY = y0 + accentH + Math.round(pad * 0.45);
   drawHavocBrandIcon(ctx, pad, headerY, iconSize);
 
   const cityPrefix = meta.municipality ? `${meta.municipality} • ` : '';
@@ -337,17 +328,27 @@ function drawPruningOverlay(
   const lineGap = Math.max(6, Math.round(baseFont * 0.42));
   const accentH = Math.max(5, Math.round(h * 0.008));
 
-  const requiredBarHeight =
-    accentH +
-    pad * 0.65 +
+  const padTop = Math.max(8, Math.round(pad * 0.35));
+  const paddingBottom = Math.max(
+    WATERMARK_PADDING_BOTTOM_MIN_PX,
+    Math.round(baseFont * WATERMARK_PADDING_BOTTOM_FONT_RATIO),
+  );
+  const lastFont = meta.notes ? smallFont : bodyFont;
+  const descenderPad = Math.ceil(lastFont * 0.28);
+  const contentSpanToBaseline =
     titleFont +
     lineGap +
-    bodyFont * 3 +
-    lineGap * 3 +
-    (meta.notes ? lineGap + smallFont : 0) +
-    pad * 0.65;
-  const barHeight = Math.max(Math.round(h * 0.23), Math.round(requiredBarHeight));
-  const y0 = h - barHeight;
+    bodyFont * 0.75 +
+    (bodyFont + lineGap) * 2 +
+    (meta.notes ? smallFont + lineGap : 0);
+
+  const lastBaselineY = h - paddingBottom - descenderPad;
+  const headerY = Math.max(
+    accentH + padTop,
+    Math.round(lastBaselineY - contentSpanToBaseline),
+  );
+  const y0 = Math.max(0, headerY - padTop - accentH);
+  const barHeight = h - y0;
 
   ctx.fillStyle = 'rgba(9, 13, 24, 0.88)';
   ctx.fillRect(0, y0, w, barHeight);
@@ -363,7 +364,6 @@ function drawPruningOverlay(
   ctx.fillRect(0, y0, w, accentH);
 
   const iconSize = Math.round(titleFont * 1.05);
-  const headerY = y0 + accentH + Math.round(pad * 0.45);
   drawHavocBrandIcon(ctx, pad, headerY, iconSize);
 
   ctx.fillStyle = '#4ADE80';
