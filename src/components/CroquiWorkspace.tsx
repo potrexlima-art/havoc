@@ -376,6 +376,8 @@ const CROQUI_INTERACTION_PERF_CSS = `
 .croqui-viewport-interacting * {
   box-shadow: none !important;
   filter: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   transition: none !important;
 }
 @media (orientation: landscape) {
@@ -1784,7 +1786,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     anchorId?: string;
     centerX: number;
     centerY: number;
+    startX: number;
+    startY: number;
+    moved: boolean;
   } | null>(null);
+  const TOUCH_DRAG_THRESHOLD_PX = 7;
   const freehandRef = useRef<{
     active: boolean;
     points: VectorDrawingPoint[];
@@ -2135,27 +2141,50 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
   useEffect(() => {
     const el = svgFrameRef.current;
     if (!el) return;
-    const measure = () => {
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let rafId: number | null = null;
+
+    const measureNow = () => {
       const rect = el.getBoundingClientRect();
       const nextW = Math.round(rect.width);
       const nextH = Math.round(rect.height);
       if (nextW <= 0 || nextH <= 0) return;
       setCanvasBox((prev) =>
-        Math.abs(prev.width - nextW) >= 2 || Math.abs(prev.height - nextH) >= 2
+        prev.width === 0 ||
+        prev.height === 0 ||
+        Math.abs(prev.width - nextW) >= 6 ||
+        Math.abs(prev.height - nextH) >= 6
           ? { width: nextW, height: nextH }
           : prev,
       );
     };
-    measure();
+
+    const scheduleMeasure = () => {
+      if (debounceTimer !== null) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        if (rafId !== null) cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          measureNow();
+        });
+      }, 120);
+    };
+
+    measureNow();
     const ro =
-      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(scheduleMeasure)
+        : null;
     ro?.observe(el);
-    window.addEventListener('resize', measure);
-    window.addEventListener('orientationchange', measure);
+    window.addEventListener('resize', scheduleMeasure);
+    window.addEventListener('orientationchange', scheduleMeasure);
     return () => {
+      if (debounceTimer !== null) clearTimeout(debounceTimer);
+      if (rafId !== null) cancelAnimationFrame(rafId);
       ro?.disconnect();
-      window.removeEventListener('resize', measure);
-      window.removeEventListener('orientationchange', measure);
+      window.removeEventListener('resize', scheduleMeasure);
+      window.removeEventListener('orientationchange', scheduleMeasure);
     };
   }, [isCanvasExpanded, basemapMode]);
 
@@ -2436,7 +2465,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
           proj.visibleBounds,
           project.utmZone,
           project.utmHemisphere,
-          DRAW_W,
+          Math.min(DRAW_W, tabletRamSaverMode ? 715 : 960),
           satelliteProvider,
         );
         const loaded = await Promise.all(
@@ -4494,6 +4523,14 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     }
 
     if (blockRotateRef.current?.active) {
+      if (!blockRotateRef.current.moved) {
+        const dxRot = e.clientX - blockRotateRef.current.startX;
+        const dyRot = e.clientY - blockRotateRef.current.startY;
+        if (Math.hypot(dxRot, dyRot) < TOUCH_DRAG_THRESHOLD_PX) {
+          return;
+        }
+        blockRotateRef.current.moved = true;
+      }
       setInteractingState(true);
       const { x: svgX, y: svgY } = clientPointToSvgCoords(
         svgEl,
@@ -4527,7 +4564,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     if (blockDragRef.current?.active) {
       const dxPx = e.clientX - blockDragRef.current.startX;
       const dyPx = e.clientY - blockDragRef.current.startY;
-      if (Math.hypot(dxPx, dyPx) > 2) {
+      if (!blockDragRef.current.moved) {
+        if (Math.hypot(dxPx, dyPx) < TOUCH_DRAG_THRESHOLD_PX) {
+          return;
+        }
         blockDragRef.current.moved = true;
         setInteractingState(true);
       }
@@ -4579,7 +4619,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     if (labelDragRef.current?.active) {
       const dxPx = e.clientX - labelDragRef.current.startX;
       const dyPx = e.clientY - labelDragRef.current.startY;
-      if (Math.hypot(dxPx, dyPx) > 2) {
+      if (!labelDragRef.current.moved) {
+        if (Math.hypot(dxPx, dyPx) < TOUCH_DRAG_THRESHOLD_PX) {
+          return;
+        }
         labelDragRef.current.moved = true;
         setInteractingState(true);
       }
@@ -4638,7 +4681,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     if (poleDragRef.current?.active) {
       const dxPx = e.clientX - poleDragRef.current.startX;
       const dyPx = e.clientY - poleDragRef.current.startY;
-      if (Math.hypot(dxPx, dyPx) > 3) {
+      if (!poleDragRef.current.moved) {
+        if (Math.hypot(dxPx, dyPx) < TOUCH_DRAG_THRESHOLD_PX) {
+          return;
+        }
         poleDragRef.current.moved = true;
         setInteractingState(true);
       }
@@ -4669,7 +4715,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     if (pruningDragRef.current?.active) {
       const dxPx = e.clientX - pruningDragRef.current.startX;
       const dyPx = e.clientY - pruningDragRef.current.startY;
-      if (Math.hypot(dxPx, dyPx) > 3) {
+      if (!pruningDragRef.current.moved) {
+        if (Math.hypot(dxPx, dyPx) < TOUCH_DRAG_THRESHOLD_PX) {
+          return;
+        }
         pruningDragRef.current.moved = true;
         setInteractingState(true);
       }
@@ -4738,6 +4787,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       blockRotateRef.current = null;
       setInteractingState(false);
       if (
+        activeRot.moved &&
         rotatingPreviewDeg &&
         rotatingPreviewDeg.type === activeRot.targetType &&
         rotatingPreviewDeg.id === activeRot.targetId
@@ -6930,7 +6980,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   ? 'Restaurar barras do Croqui'
                   : 'Expandir Croqui em tela cheia'
               }
-              className="absolute top-2 left-2 z-20 p-1.5 rounded-lg border border-slate-600/80 bg-slate-900/85 hover:bg-slate-800 text-amber-400 shadow-lg backdrop-blur-sm transition"
+              className="absolute top-2 left-2 z-20 p-1.5 rounded-lg border border-slate-600/80 bg-slate-900/85 hover:bg-slate-800 text-amber-400 shadow-lg transition"
             >
               {isCanvasExpanded ? (
                 <Minimize2 className="w-4 h-4" />
@@ -6953,10 +7003,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   : 'Mostrar legenda na tela'
               }
               aria-pressed={showLegendOnScreen}
-              className={`absolute top-2 right-2 z-20 px-2 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 shadow-lg backdrop-blur-sm transition ${
+              className={`absolute top-2 right-2 z-20 px-2 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 shadow-lg transition ${
                 showLegendOnScreen
                   ? 'border-amber-400 bg-amber-500/25 text-amber-200'
-                  : 'border-slate-600/80 bg-slate-900/75 hover:bg-slate-800/90 text-slate-200'
+                  : 'border-slate-600/80 bg-slate-900/85 hover:bg-slate-800 text-slate-200'
               }`}
             >
               {showLegendOnScreen ? (
@@ -6971,10 +7021,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                 aria-label="Legenda do Croqui"
                 onPointerDown={(e) => e.stopPropagation()}
                 onWheel={(e) => e.stopPropagation()}
-                className={`absolute top-11 right-2 z-20 w-56 max-h-[calc(100%-3.25rem)] overflow-y-auto havoc-scroll rounded-xl border p-2.5 shadow-xl backdrop-blur-sm space-y-2 text-[10px] leading-snug ${
+                className={`absolute top-11 right-2 z-20 w-56 max-h-[calc(100%-3.25rem)] overflow-y-auto havoc-scroll rounded-xl border p-2.5 shadow-xl space-y-2 text-[10px] leading-snug ${
                   isLightPaper
-                    ? 'bg-white/75 border-slate-300/80 text-slate-900'
-                    : 'bg-slate-950/60 border-slate-700/70 text-slate-100'
+                    ? 'bg-white/85 border-slate-300/85 text-slate-900'
+                    : 'bg-slate-950/75 border-slate-700/80 text-slate-100'
                 }`}
               >
                 <div className="border-b border-slate-600/40 pb-1.5">
@@ -8855,6 +8905,14 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   }}
                   className={tool === 'SELECT' && onMovePoint ? 'cursor-move' : 'cursor-pointer'}
                 >
+                  <circle
+                    data-havoc-ui-only="true"
+                    cx={0}
+                    cy={0}
+                    r={Math.max(20, Math.min(34, Math.round(22 * Math.max(0.9, effectiveSymbolScale))))}
+                    fill="transparent"
+                    pointerEvents="all"
+                  />
                   {(isSelected ||
                     isDraggingThis ||
                     (selectedBlock?.type === 'POLE' && selectedBlock.id === pt.id)) && (
@@ -8864,6 +8922,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       stroke={isDraggingThis ? '#FACC15' : '#F59E0B'}
                       strokeWidth={2.3}
                       strokeDasharray={isDraggingThis ? '3 2' : '4 2'}
+                      pointerEvents="none"
                     />
                   )}
 
@@ -8890,13 +8949,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                             strokeWidth={1.3}
                             strokeDasharray="2 2"
                           />
-                          <circle
-                            cx={hx}
-                            cy={hy}
-                            r={6}
-                            fill="#F59E0B"
-                            stroke="#0F172A"
-                            strokeWidth={1.5}
+                          <g
                             className="cursor-grab active:cursor-grabbing"
                             onPointerDown={(ev) => {
                               ev.stopPropagation();
@@ -8906,9 +8959,28 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                                 targetId: pt.id,
                                 centerX: x,
                                 centerY: y,
+                                startX: ev.clientX,
+                                startY: ev.clientY,
+                                moved: false,
                               };
                             }}
-                          />
+                          >
+                            <circle
+                              cx={hx}
+                              cy={hy}
+                              r={13}
+                              fill="transparent"
+                              pointerEvents="all"
+                            />
+                            <circle
+                              cx={hx}
+                              cy={hy}
+                              r={6}
+                              fill="#F59E0B"
+                              stroke="#0F172A"
+                              strokeWidth={1.5}
+                            />
+                          </g>
                           <g transform={`translate(${hx}, ${hy - 12})`} pointerEvents="none">
                             <rect x={-16} y={-9} width={32} height={13} rx={3} fill="#0F172A" stroke="#F59E0B" strokeWidth={0.8} />
                             <text x={0} y={1} textAnchor="middle" fontSize={8} fontWeight="bold" fill="#FACC15">
@@ -8932,13 +9004,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                             const ay = Math.sin(aRad) * aDist;
                             return (
                               <g key={`guy-hdl-${anc.id}`}>
-                                <circle
-                                  cx={ax}
-                                  cy={ay}
-                                  r={5.5}
-                                  fill="#38BDF8"
-                                  stroke="#0F172A"
-                                  strokeWidth={1.4}
+                                <g
                                   className="cursor-grab active:cursor-grabbing"
                                   onPointerDown={(ev) => {
                                     ev.stopPropagation();
@@ -8949,9 +9015,28 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                                       anchorId: anc.id,
                                       centerX: x,
                                       centerY: y,
+                                      startX: ev.clientX,
+                                      startY: ev.clientY,
+                                      moved: false,
                                     };
                                   }}
-                                />
+                                >
+                                  <circle
+                                    cx={ax}
+                                    cy={ay}
+                                    r={13}
+                                    fill="transparent"
+                                    pointerEvents="all"
+                                  />
+                                  <circle
+                                    cx={ax}
+                                    cy={ay}
+                                    r={5.5}
+                                    fill="#38BDF8"
+                                    stroke="#0F172A"
+                                    strokeWidth={1.4}
+                                  />
+                                </g>
                                 <text
                                   x={ax}
                                   y={ay - 8}
@@ -9095,6 +9180,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                     <g data-drag-target={`label-pole:${pt.id}`}>
                       <g
                         transform={`translate(${lx},${ly}) scale(${infoBlockScale})`}
+                        pointerEvents={tool === 'SELECT' && onUpdateProjectCroquiSettings ? 'auto' : 'none'}
                         onPointerDown={(ev) =>
                           startLabelDrag(
                             ev,
@@ -9170,6 +9256,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       return (
                     <g
                       transform={`translate(${lx},${ly}) rotate(${poleRot}, ${boxW / 2}, ${boxH / 2}) scale(${infoBlockScale})`}
+                      pointerEvents={tool === 'SELECT' && onUpdateProjectCroquiSettings ? 'auto' : 'none'}
                       onPointerDown={(ev) =>
                         startLabelDrag(
                           ev,
@@ -9276,6 +9363,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         </g>
                         <g
                           transform={`translate(${cx},${cy}) scale(${infoBlockScale})`}
+                          pointerEvents={tool === 'SELECT' && onUpdateProjectCroquiSettings ? 'auto' : 'none'}
                           onPointerDown={(ev) =>
                             startLabelDrag(ev, `curb:${pt.id}`, 14, 22, effE, effN)
                           }
@@ -9366,6 +9454,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         )}
                         <g
                           transform={`translate(${ix},${iy}) rotate(${ipRot}, ${pillW / 2}, 7.5) scale(${infoBlockScale})`}
+                          pointerEvents={tool === 'SELECT' && onUpdateProjectCroquiSettings ? 'auto' : 'none'}
                           onPointerDown={(ev) =>
                             startLabelDrag(ev, `ip:${pt.id}`, -32, -24, effE, effN)
                           }
@@ -9660,6 +9749,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         stroke="#FACC15"
                         strokeWidth={1.6}
                         strokeDasharray="4 2"
+                        pointerEvents="none"
                       />
                       <line
                         x1={0}
@@ -9668,14 +9758,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         y2={hy}
                         stroke="#FACC15"
                         strokeWidth={1.3}
+                        pointerEvents="none"
                       />
-                      <circle
-                        cx={hx}
-                        cy={hy}
-                        r={6}
-                        fill="#F59E0B"
-                        stroke="#0F172A"
-                        strokeWidth={1.5}
+                      <g
                         className="cursor-grab active:cursor-grabbing"
                         onPointerDown={(ev) => {
                           ev.stopPropagation();
@@ -9685,9 +9770,28 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                             targetId: blk.id,
                             centerX: x,
                             centerY: y,
+                            startX: ev.clientX,
+                            startY: ev.clientY,
+                            moved: false,
                           };
                         }}
-                      />
+                      >
+                        <circle
+                          cx={hx}
+                          cy={hy}
+                          r={13}
+                          fill="transparent"
+                          pointerEvents="all"
+                        />
+                        <circle
+                          cx={hx}
+                          cy={hy}
+                          r={6}
+                          fill="#F59E0B"
+                          stroke="#0F172A"
+                          strokeWidth={1.5}
+                        />
+                      </g>
                       <g transform={`translate(${hx}, ${hy - 12})`} pointerEvents="none">
                         <rect x={-16} y={-9} width={32} height={13} rx={3} fill="#0F172A" stroke="#F59E0B" strokeWidth={0.8} />
                         <text x={0} y={1} textAnchor="middle" fontSize={8} fontWeight="bold" fill="#FACC15">
