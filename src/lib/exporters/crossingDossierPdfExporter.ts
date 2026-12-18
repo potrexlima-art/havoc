@@ -15,6 +15,12 @@ import {
   formatCombinedPoleStructures,
 } from '../remoCemigFormatting';
 import { formatWeatherReportSummary } from '../weather';
+import {
+  drawFittedSingleLineText,
+  drawPageFooterLine,
+  drawWrappedTextBlock,
+  getLastAutoTableY,
+} from './pdfLayoutHelper';
 import type { ExportBundle } from './types';
 
 export function hasAnyCrossingDossierData(bundle: ExportBundle): boolean {
@@ -31,47 +37,64 @@ function addDossierHeaderFooter(
   pageNumber: number,
 ): number {
   const w = doc.internal.pageSize.getWidth(); // 297mm A4 landscape
-  const h = doc.internal.pageSize.getHeight(); // 210mm
   const surv = bundle.project.surveyor;
   const respName =
     surv?.fullName || bundle.project.responsibleEngineer || 'Topógrafo';
   const weatherLine = formatWeatherReportSummary(bundle.project, bundle.weather);
+  const maxTextW = w - 20;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.0);
+  const titleLines = (
+    doc.splitTextToSize(`${bundle.project.name}  |  ${subtitle}`, maxTextW) as string[]
+  ).slice(0, 2);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.2);
+  const metaTxt = `${weatherLine}  |  OS: ${bundle.project.serviceOrder || '-'}  |  Resp.: ${respName}  |  SIRGAS 2000 UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`;
+  const metaLines = (doc.splitTextToSize(metaTxt, maxTextW) as string[]).slice(0, 2);
+
+  const headerH = Math.max(
+    22,
+    10 + titleLines.length * 4.2 + metaLines.length * 3.4,
+  );
 
   doc.setFillColor(15, 23, 42);
-  doc.rect(0, 0, w, 22, 'F');
+  doc.rect(0, 0, w, headerH, 'F');
   doc.setTextColor(250, 204, 21);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.6);
-  doc.text(
+  drawFittedSingleLineText(
+    doc,
     'DOSSIÊ TÉCNICO DE TRAVESSIAS E OCUPAÇÃO DE FAIXA — RODOVIA & LINHA DE TRANSMISSÃO (LT)',
+    10,
+    6.8,
+    maxTextW,
+    8.6,
+    6.0,
+  );
+  doc.setTextColor(248, 250, 252);
+  doc.setFontSize(10.0);
+  titleLines.forEach((ln, idx) => {
+    doc.text(ln, 10, 12.2 + idx * 4.2);
+  });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.2);
+  doc.setTextColor(148, 163, 184);
+  const metaY = 12.2 + titleLines.length * 4.2 + 0.3;
+  metaLines.forEach((ln, idx) => {
+    doc.text(ln, 10, metaY + idx * 3.4);
+  });
+
+  drawPageFooterLine(
+    doc,
+    HAVOC_AUTHORSHIP_FOOTER,
+    `11_Relatorio_Travessia_Ocupacao_Faixa • Página ${pageNumber} • ${new Date().toLocaleDateString('pt-BR')}`,
+    { left: 10, right: 10 },
     10,
     7.0,
   );
-  doc.setTextColor(248, 250, 252);
-  doc.setFontSize(10.5);
-  doc.text(`${bundle.project.name}  |  ${subtitle}`, 10, 13.0);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.4);
-  doc.setTextColor(148, 163, 184);
-  doc.text(
-    `${weatherLine}  |  OS: ${bundle.project.serviceOrder || '-'}  |  Resp.: ${respName}  |  SIRGAS 2000 UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`,
-    10,
-    18.5,
-  );
 
-  doc.setDrawColor(203, 213, 225);
-  doc.line(10, h - 10, w - 10, h - 10);
-  doc.setTextColor(71, 85, 105);
-  doc.setFontSize(7.0);
-  doc.text(HAVOC_AUTHORSHIP_FOOTER, 10, h - 5.2);
-  doc.text(
-    `11_Relatorio_Travessia_Ocupacao_Faixa • Página ${pageNumber} • ${new Date().toLocaleDateString('pt-BR')}`,
-    w - 10,
-    h - 5.2,
-    { align: 'right' },
-  );
-
-  return 27;
+  return headerH + 5;
 }
 
 function drawHighwayPlanAndProfile(
@@ -109,12 +132,15 @@ function drawHighwayPlanAndProfile(
   doc.rect(planX, y, planW, boxH, 'FD');
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.2);
   doc.setTextColor(15, 23, 42);
-  doc.text(
+  drawFittedSingleLineText(
+    doc,
     `PLANTA BAIXA — ${rec.highwayName} (${rec.authority}${rec.concessionaire ? ` / ${rec.concessionaire}` : ''})`,
     planX + 3,
     y + 5,
+    planW - 6,
+    7.2,
+    5.0,
   );
 
   const cx = planX + planW / 2;
@@ -166,12 +192,15 @@ function drawHighwayPlanAndProfile(
   });
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(5.6);
   doc.setTextColor(71, 85, 105);
-  doc.text(
+  drawFittedSingleLineText(
+    doc,
     `Faixa Domínio: ${rec.domainStripWidthM}m | Pista: ${rec.roadWidthM}m | km ${rec.kmStart}→${rec.kmEnd}`,
     planX + 3,
     y + boxH - 2,
+    planW - 6,
+    5.6,
+    4.5,
   );
 
   // Direita: Perfil Transversal Cotado (6 Pontos Obrigatórios) (147mm x 58mm)
@@ -182,19 +211,30 @@ function drawHighwayPlanAndProfile(
   doc.rect(profX, y, profW, boxH, 'FD');
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.2);
   doc.setTextColor(15, 23, 42);
-  doc.text('PERFIL TRANSVERSAL COTADO (6 PONTOS OBRIGATÓRIOS)', profX + 3, y + 5);
+  drawFittedSingleLineText(
+    doc,
+    'PERFIL TRANSVERSAL COTADO (6 PONTOS)',
+    profX + 3,
+    y + 5,
+    68,
+    7.0,
+    5.0,
+  );
 
   const badgeCol: [number, number, number] = metrics.isCompliant
     ? [22, 163, 74]
     : [220, 38, 38];
   doc.setTextColor(...badgeCol);
-  doc.text(
+  drawFittedSingleLineText(
+    doc,
     `Eixo ΔH = ${metrics.axisClearanceM.toFixed(2)}m (Mín ${metrics.minRequiredClearanceM.toFixed(2)}m) • ${metrics.isCompliant ? 'CONFORME' : 'CORRIGIR'}`,
     profX + profW - 3,
     y + 5,
-    { align: 'right' },
+    70,
+    6.8,
+    4.8,
+    'right',
   );
 
   const zVals = metrics.orderedPoints.map((p) => p.elevationM);
@@ -270,11 +310,11 @@ function drawHighwayPlanAndProfile(
   });
 
   const afterDiagY = y + boxH + 3;
-  const docAny = doc as unknown as { lastAutoTable?: { finalY?: number } };
 
   autoTable(doc, {
     startY: afterDiagY,
-    margin: { left: 10, right: 10, top: 27, bottom: 14 },
+    margin: { left: 10, right: 10, top: Math.max(27, y), bottom: 16 },
+    rowPageBreak: 'avoid',
     head: [
       [
         '#',
@@ -322,7 +362,7 @@ function drawHighwayPlanAndProfile(
     },
   });
 
-  return (docAny.lastAutoTable?.finalY ?? afterDiagY + 35) + 6;
+  return getLastAutoTableY(doc, afterDiagY + 35) + 6;
 }
 
 function drawLtPlanAndProfile(
@@ -360,12 +400,15 @@ function drawLtPlanAndProfile(
   doc.rect(planX, y, planW, boxH, 'FD');
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.2);
   doc.setTextColor(15, 23, 42);
-  doc.text(
+  drawFittedSingleLineText(
+    doc,
     `PLANTA BAIXA — ${rec.ltName} (${rec.ltVoltageKv} kV)`,
     planX + 3,
     y + 5,
+    planW - 6,
+    7.2,
+    5.0,
   );
 
   const cx = planX + planW / 2;
@@ -398,12 +441,15 @@ function drawLtPlanAndProfile(
   doc.circle(cx + dxNet, cy + dyNet, 1.6, 'F');
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(5.5);
   doc.setTextColor(71, 85, 105);
-  doc.text(
+  drawFittedSingleLineText(
+    doc,
     `Ângulo: ${rec.crossingAngleDeg}° | Dist. Torres: ${rec.towerDistLeftM}m / ${rec.towerDistRightM}m | Circuito: ${rec.distCircuitStatus ?? 'EXISTENTE'}`,
     planX + 3,
     y + boxH - 2,
+    planW - 6,
+    5.5,
+    4.5,
   );
 
   // Direita: Perfil Vertical nas 3 Faixas da LT (147mm x 58mm)
@@ -414,19 +460,30 @@ function drawLtPlanAndProfile(
   doc.rect(profX, y, profW, boxH, 'FD');
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.2);
   doc.setTextColor(15, 23, 42);
-  doc.text('PERFIL VERTICAL — 3 FAIXAS DA LT', profX + 3, y + 5);
+  drawFittedSingleLineText(
+    doc,
+    'PERFIL VERTICAL — 3 FAIXAS DA LT',
+    profX + 3,
+    y + 5,
+    68,
+    7.0,
+    5.0,
+  );
 
   const statusCol: [number, number, number] = metrics.isCompliant
     ? [22, 163, 74]
     : [220, 38, 38];
   doc.setTextColor(...statusCol);
-  doc.text(
+  drawFittedSingleLineText(
+    doc,
     `Folga Mín.: ${metrics.minActualClearanceM.toFixed(2)}m (Exig. ${metrics.minRequiredClearanceM.toFixed(2)}m) • ${metrics.isCompliant ? 'CONFORME' : 'CORRIGIR'}`,
     profX + profW - 3,
     y + 5,
-    { align: 'right' },
+    70,
+    6.8,
+    4.8,
+    'right',
   );
 
   const baseG = metrics.orderedTracks[0]?.elevationM ?? 850;
@@ -485,11 +542,11 @@ function drawLtPlanAndProfile(
   });
 
   const afterDiagY = y + boxH + 3;
-  const docAny = doc as unknown as { lastAutoTable?: { finalY?: number } };
 
   autoTable(doc, {
     startY: afterDiagY,
-    margin: { left: 10, right: 10, top: 27, bottom: 14 },
+    margin: { left: 10, right: 10, top: Math.max(27, y), bottom: 16 },
+    rowPageBreak: 'avoid',
     head: [
       [
         'Faixa da LT',
@@ -544,12 +601,13 @@ function drawLtPlanAndProfile(
     },
   });
 
-  let fy = (docAny.lastAutoTable?.finalY ?? afterDiagY + 25) + 3;
+  let fy = getLastAutoTableY(doc, afterDiagY + 25) + 3;
   const linked = bundle.points.filter((p) => rec.linkedPointIds.includes(p.id));
   if (linked.length > 0 && fy + 25 < 194) {
     autoTable(doc, {
       startY: fy,
-      margin: { left: 10, right: 10, bottom: 14 },
+      margin: { left: 10, right: 10, top: Math.max(27, y), bottom: 16 },
+      rowPageBreak: 'avoid',
       head: [['Poste Vinculado', 'Estrutura', 'Altura/Esforço', 'UTM Este (E)', 'UTM Norte (N)', 'Cota Z (m)']],
       body: linked.map((pt) => [
         pt.code,
@@ -560,10 +618,10 @@ function drawLtPlanAndProfile(
         pt.elevation.toFixed(2),
       ]),
       theme: 'striped',
-      headStyles: { fillColor: [180, 83, 9], fontSize: 6.6 },
-      styles: { fontSize: 6.5, cellPadding: 1.2 },
+      headStyles: { fillColor: [180, 83, 9], fontSize: 6.6, overflow: 'linebreak' },
+      styles: { fontSize: 6.5, cellPadding: 1.2, overflow: 'linebreak' },
     });
-    fy = (docAny.lastAutoTable?.finalY ?? fy + 18) + 4;
+    fy = getLastAutoTableY(doc, fy + 18) + 4;
   }
 
   return fy + 4;
@@ -663,9 +721,11 @@ export function generateCrossingDossierPdfBlob(bundle: ExportBundle): Blob {
     return doc.output('blob');
   }
 
+  let lastHeaderPage = 1;
   autoTable(doc, {
     startY: y,
-    margin: { left: 10, right: 10, bottom: 14 },
+    margin: { left: 10, right: 10, top: y, bottom: 16 },
+    rowPageBreak: 'avoid',
     head: [
       [
         'Modalidade',
@@ -695,11 +755,24 @@ export function generateCrossingDossierPdfBlob(bundle: ExportBundle): Blob {
       5: { cellWidth: 27, halign: 'right' },
       6: { cellWidth: 24, halign: 'center', fontStyle: 'bold' },
     },
+    didDrawPage: (data) => {
+      if (data.pageNumber > lastHeaderPage) {
+        page += 1;
+        lastHeaderPage = data.pageNumber;
+        addDossierHeaderFooter(
+          doc,
+          bundle,
+          'Dossiê Unificado de Travessias e Ocupação de Faixa (cont.)',
+          page,
+        );
+      }
+    },
   });
 
   highways.forEach((h, i) => {
     doc.addPage();
     page += 1;
+    lastHeaderPage = doc.getNumberOfPages();
     let curY = addDossierHeaderFooter(
       doc,
       bundle,
@@ -713,6 +786,7 @@ export function generateCrossingDossierPdfBlob(bundle: ExportBundle): Blob {
   lts.forEach((lt, i) => {
     doc.addPage();
     page += 1;
+    lastHeaderPage = doc.getNumberOfPages();
     let curY = addDossierHeaderFooter(
       doc,
       bundle,
@@ -724,26 +798,27 @@ export function generateCrossingDossierPdfBlob(bundle: ExportBundle): Blob {
   });
 
   // Carimbo Técnico Final
-  if (y + 20 > 196) {
+  const surv = bundle.project.surveyor;
+  const stampTxt = `Resp. Técnico: ${surv?.fullName || bundle.project.responsibleEngineer || '-'}   |   CREA/CFT: ${surv?.registryNumber || bundle.project.crea || '-'}   |   ART/TRT: ${surv?.artTrtNumber || '-'}   |   ${formatWeatherReportSummary(bundle.project, bundle.weather)}`;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.1);
+  const stampLines = doc.splitTextToSize(stampTxt, 269) as string[];
+  const stampH = Math.max(17, 8 + stampLines.length * 3.8 + 3);
+  if (y + stampH > 194) {
     doc.addPage();
     page += 1;
     y = addDossierHeaderFooter(doc, bundle, 'Carimbo Técnico Final', page);
   }
-  const surv = bundle.project.surveyor;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(15, 23, 42);
-  doc.rect(10, y, 277, 17, 'FD');
+  doc.rect(10, y, 277, stampH, 'FD');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.6);
   doc.setTextColor(15, 23, 42);
   doc.text('CARIMBO TÉCNICO — TRAVESSIAS DE RODOVIAS & LINHAS DE TRANSMISSÃO', 14, y + 5.5);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.1);
-  doc.text(
-    `Resp. Técnico: ${surv?.fullName || bundle.project.responsibleEngineer || '-'}   |   CREA/CFT: ${surv?.registryNumber || bundle.project.crea || '-'}   |   ART/TRT: ${surv?.artTrtNumber || '-'}   |   ${formatWeatherReportSummary(bundle.project, bundle.weather)}`,
-    14,
-    y + 11.8,
-  );
+  drawWrappedTextBlock(doc, stampTxt, 14, y + 10.5, 269, 3.8);
 
   return doc.output('blob');
 }

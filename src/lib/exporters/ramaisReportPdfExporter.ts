@@ -534,9 +534,10 @@ function drawRamaisSchematicDiagramPdf(
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(fontSizePt);
+      const maxPillLines = stepY < 7.5 ? 1 : 2;
       const wrapped = doc
         .splitTextToSize(lbl, maxPillW - 3.2)
-        .slice(0, 2) as string[];
+        .slice(0, maxPillLines) as string[];
       const maxLineW = Math.max(
         ...wrapped.map((ln) => doc.getTextWidth(ln)),
       );
@@ -598,12 +599,13 @@ export function generateRamaisReportPdfBlob(bundle: ExportBundle): Blob {
 
   let page = 1;
   let lastHeaderPage = 1;
-  let y = addRamaisHeaderAndFooter(
+  let pageHeaderTopY = addRamaisHeaderAndFooter(
     doc,
     bundle,
     'Relatório Técnico e Croquis de Ramais de Ligação (ND-5.1 / ND-5.2)',
     page,
   );
+  let y = pageHeaderTopY;
 
   const totalLeft = entries.reduce((acc, e) => acc + e.leftItems.length, 0);
   const totalRight = entries.reduce((acc, e) => acc + e.rightItems.length, 0);
@@ -620,7 +622,8 @@ export function generateRamaisReportPdfBlob(bundle: ExportBundle): Blob {
 
   autoTable(doc, {
     startY: y,
-    margin: { left: 10, right: 10, bottom: 16 },
+    margin: { left: 10, right: 10, top: Math.max(27, pageHeaderTopY), bottom: 16 },
+    rowPageBreak: 'avoid',
     head: [
       [
         'Postes c/ Ramal',
@@ -700,18 +703,19 @@ export function generateRamaisReportPdfBlob(bundle: ExportBundle): Blob {
       entry.leftItems.length,
       entry.rightItems.length,
     );
-    const diagH = Math.min(118, Math.max(54, 24 + maxBranchesOnSide * 11));
+    const diagH = Math.min(132, Math.max(54, 24 + maxBranchesOnSide * 13));
 
     if (idx > 0 || y + cardH + diagH + 34 > 278) {
       doc.addPage();
       page += 1;
       lastHeaderPage = page;
-      y = addRamaisHeaderAndFooter(
+      pageHeaderTopY = addRamaisHeaderAndFooter(
         doc,
         bundle,
         `Croqui & Planilha de Ramais — ${entry.point.code}`,
         page,
       );
+      y = pageHeaderTopY;
     }
 
     doc.setFillColor(248, 250, 252);
@@ -740,7 +744,7 @@ export function generateRamaisReportPdfBlob(bundle: ExportBundle): Blob {
 
     autoTable(doc, {
       startY: y,
-      margin: { left: 10, right: 10, top: 27, bottom: 16 },
+      margin: { left: 10, right: 10, top: Math.max(27, pageHeaderTopY), bottom: 16 },
       rowPageBreak: 'avoid',
       head: [
         [
@@ -790,7 +794,7 @@ export function generateRamaisReportPdfBlob(bundle: ExportBundle): Blob {
         if (data.pageNumber > lastHeaderPage) {
           page += 1;
           lastHeaderPage = data.pageNumber;
-          addRamaisHeaderAndFooter(
+          pageHeaderTopY = addRamaisHeaderAndFooter(
             doc,
             bundle,
             `Planilha de Ramais (cont.) — ${entry.point.code}`,

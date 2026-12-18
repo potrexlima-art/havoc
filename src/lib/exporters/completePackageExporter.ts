@@ -45,6 +45,11 @@ import {
   hasAnyProjectRamais,
 } from './ramaisReportPdfExporter';
 import { formatWeatherReportSummary } from '../weather';
+import {
+  drawFittedSingleLineText,
+  drawPageFooterLine,
+  drawWrappedTextBlock,
+} from './pdfLayoutHelper';
 import { dataUrlToUint8Array, type ExportBundle } from './types';
 
 export {
@@ -242,43 +247,68 @@ function addCemigHeaderAndFooter(
   subtitle: string,
   pageNumber: number,
   normHeaderOverride?: string,
-) {
+): number {
   const w = doc.internal.pageSize.getWidth();
-  const h = doc.internal.pageSize.getHeight();
   const surv = bundle.project.surveyor;
   const respName =
     surv?.fullName || bundle.project.responsibleEngineer || 'Topógrafo';
+  const maxTextW = w - 20;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  const titleLines = (
+    doc.splitTextToSize(`${bundle.project.name}  |  ${subtitle}`, maxTextW) as string[]
+  ).slice(0, 2);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.1);
+  const weatherSummary = formatWeatherReportSummary(bundle.project, bundle.weather);
+  const metaText = `${weatherSummary} | OS: ${bundle.project.serviceOrder || '-'} | Resp.: ${respName} | SIRGAS 2000 UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`;
+  const metaLines = (doc.splitTextToSize(metaText, maxTextW) as string[]).slice(0, 2);
+
+  const headerH = Math.max(
+    21,
+    10 + titleLines.length * 4.0 + metaLines.length * 3.3,
+  );
 
   doc.setFillColor(15, 23, 42);
-  doc.rect(0, 0, w, 20, 'F');
+  doc.rect(0, 0, w, headerH, 'F');
   doc.setTextColor(250, 204, 21);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.2);
-  doc.text(normHeaderOverride ?? HAVOC_CEMIG_HEADER_TITLE, 10, 7.5);
-  doc.setTextColor(248, 250, 252);
-  doc.setFontSize(10);
-  doc.text(`${bundle.project.name}  |  ${subtitle}`, 10, 13.5);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.2);
-  doc.setTextColor(148, 163, 184);
-  const weatherSummary = formatWeatherReportSummary(bundle.project, bundle.weather);
-  doc.text(
-    `${weatherSummary} | OS: ${bundle.project.serviceOrder || '-'} | Resp.: ${respName} | SIRGAS 2000 UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`.slice(0, 128),
+  drawFittedSingleLineText(
+    doc,
+    normHeaderOverride ?? HAVOC_CEMIG_HEADER_TITLE,
     10,
-    18,
+    6.8,
+    maxTextW,
+    8.2,
+    5.6,
   );
 
-  doc.setDrawColor(203, 213, 225);
-  doc.line(10, h - 10, w - 10, h - 10);
-  doc.setTextColor(71, 85, 105);
-  doc.setFontSize(7);
-  doc.text(HAVOC_AUTHORSHIP_FOOTER, 10, h - 5.5);
-  doc.text(
+  doc.setTextColor(248, 250, 252);
+  doc.setFontSize(9.5);
+  titleLines.forEach((ln, idx) => {
+    doc.text(ln, 10, 11.8 + idx * 4.0);
+  });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.1);
+  doc.setTextColor(148, 163, 184);
+  const metaStartY = 11.8 + titleLines.length * 4.0 + 0.4;
+  metaLines.forEach((ln, idx) => {
+    doc.text(ln, 10, metaStartY + idx * 3.3);
+  });
+
+  drawPageFooterLine(
+    doc,
+    HAVOC_AUTHORSHIP_FOOTER,
     `Página ${pageNumber} • ${new Date().toLocaleDateString('pt-BR')}`,
-    w - 10,
-    h - 5.5,
-    { align: 'right' },
+    { left: 10, right: 10 },
+    10.5,
+    6.8,
   );
+
+  return headerH + 5;
 }
 
 /**
@@ -306,25 +336,22 @@ export function generateTechnicalQuantitativePdfBlob(bundle: ExportBundle): Blob
   const trafosTotal = summary.transformersByKva.reduce((s, t) => s + t.count, 0);
 
   let page = 1;
-  addCemigHeaderAndFooter(
+  let y = addCemigHeaderAndFooter(
     doc,
     bundle,
     'Relatório Técnico & Quantitativo Completo',
     page,
   );
-
-  let y = 27;
   const ensureSpace = (neededMm: number) => {
-    if (y + neededMm > 280) {
+    if (y + neededMm > 281) {
       doc.addPage();
       page += 1;
-      addCemigHeaderAndFooter(
+      y = addCemigHeaderAndFooter(
         doc,
         bundle,
         'Relatório Técnico & Quantitativo Completo (cont.)',
         page,
       );
-      y = 27;
     }
   };
 
@@ -342,25 +369,25 @@ export function generateTechnicalQuantitativePdfBlob(bundle: ExportBundle): Blob
     `• Luminárias IP: ${summary.ipLuminairesTotal} un | Transformadores: ${trafosTotal} un | Podas: ${summary.totalPruningsCount} un`,
   ];
   for (const ln of kpiLines) {
-    doc.text(ln, 12, y);
-    y += 4.5;
+    const out = drawWrappedTextBlock(doc, ln, 12, y, 186, 4.2);
+    y = out.nextY + 0.4;
   }
 
   for (const item of summary.polesByTypeAndHeight) {
-    ensureSpace(5);
-    doc.text(`   - ${item.label} (${item.status}): ${item.count} un`, 12, y);
-    y += 4;
+    const txt = `   - ${item.label} (${item.status}): ${item.count} un`;
+    const wrapped = doc.splitTextToSize(txt, 186) as string[];
+    ensureSpace(wrapped.length * 4.0 + 1);
+    const out = drawWrappedTextBlock(doc, txt, 12, y, 186, 4.0);
+    y = out.nextY;
   }
 
   for (const [cut, meters] of Object.entries(summary.subterraneanByCutM)) {
     if (meters <= 0) continue;
-    ensureSpace(5);
-    doc.text(
-      `   - Corte Subterrâneo (${PAVEMENT_CUT_LABELS[cut as keyof typeof PAVEMENT_CUT_LABELS] ?? cut}): ${meters.toFixed(2)} m`,
-      12,
-      y,
-    );
-    y += 4;
+    const txt = `   - Corte Subterrâneo (${PAVEMENT_CUT_LABELS[cut as keyof typeof PAVEMENT_CUT_LABELS] ?? cut}): ${meters.toFixed(2)} m`;
+    const wrapped = doc.splitTextToSize(txt, 186) as string[];
+    ensureSpace(wrapped.length * 4.0 + 1);
+    const out = drawWrappedTextBlock(doc, txt, 12, y, 186, 4.0);
+    y = out.nextY;
   }
 
   y += 3;
@@ -491,7 +518,6 @@ export function generateTechnicalQuantitativePdfBlob(bundle: ExportBundle): Blob
     if (pt.notes?.trim()) {
       obsParts.push(`Obs: ${pt.notes.trim()}`);
     }
-    ensureSpace(obsParts.length > 0 ? 9 : 6);
     const defl = deflections.get(pt.id);
     const specTxt = pt.poleHeightM
       ? pt.poleLoadDaN && pt.poleLoadDaN > 0
@@ -502,14 +528,20 @@ export function generateTechnicalQuantitativePdfBlob(bundle: ExportBundle): Blob
     const btLbl = formatPointBtStructureLabel(pt) || '-';
     const line = `${pt.code} | ${POLE_TYPE_LABELS[pt.poleType] ?? pt.poleType} (${specTxt}) | ${pt.status} | Est: ${mtLbl}/${btLbl} | E:${pt.easting.toFixed(1)} N:${pt.northing.toFixed(1)} Z:${pt.elevation.toFixed(1)}m${defl ? ` | Defl: ${defl.deflectionDeg.toFixed(1)}°` : ''}`;
     doc.setFont('helvetica', 'normal');
+    const lineWrapped = doc.splitTextToSize(line, 188) as string[];
+    const obsTxt = obsParts.length > 0 ? `   ↳ ${obsParts.join(' | ')}` : '';
+    const obsWrapped = obsTxt ? (doc.splitTextToSize(obsTxt, 188) as string[]) : [];
+    const blockH = lineWrapped.length * 3.7 + obsWrapped.length * 3.5 + 1.5;
+    ensureSpace(blockH);
     doc.setTextColor(15, 23, 42);
-    doc.text(line.slice(0, 118), 10, y);
-    y += 4.0;
-    if (obsParts.length > 0) {
+    const lineOut = drawWrappedTextBlock(doc, line, 10, y, 188, 3.7);
+    y = lineOut.nextY;
+    if (obsTxt) {
       doc.setTextColor(71, 85, 105);
-      doc.text(`   ↳ ${obsParts.join(' | ')}`.slice(0, 118), 10, y);
-      y += 3.8;
+      const obsOut = drawWrappedTextBlock(doc, obsTxt, 10, y, 188, 3.5);
+      y = obsOut.nextY;
     }
+    y += 1.0;
   }
 
   y += 3;
@@ -523,7 +555,6 @@ export function generateTechnicalQuantitativePdfBlob(bundle: ExportBundle): Blob
   const ptMap = new Map(bundle.points.map((p) => [p.id, p]));
   doc.setFontSize(7.5);
   for (const sp of bundle.spans) {
-    ensureSpace(6);
     const a = ptMap.get(sp.fromPointId)?.code ?? sp.fromPointId;
     const b = ptMap.get(sp.toPointId)?.code ?? sp.toPointId;
     const effLen = resolveEffectiveSpanLengthM(sp);
@@ -537,16 +568,12 @@ export function generateTechnicalQuantitativePdfBlob(bundle: ExportBundle): Blob
     const crossStr = crossObj
       ? ` | Trav: ${crossObj.label}${sp.lowestCableHeightM ? ` (${sp.lowestCableHeightM}m)` : ''}`
       : '';
+    const spanTxt = `${a} -> ${b} | ${effLen.toFixed(2)}m${sp.manualLengthM ? ' (Campo)' : ''} | ${inst}${cut} | ${sp.networkType} | ${sp.cableType}${crossStr}`;
     doc.setFont('helvetica', 'normal');
-    doc.text(
-      `${a} -> ${b} | ${effLen.toFixed(2)}m${sp.manualLengthM ? ' (Campo)' : ''} | ${inst}${cut} | ${sp.networkType} | ${sp.cableType}${crossStr}`.slice(
-        0,
-        118,
-      ),
-      10,
-      y,
-    );
-    y += 4.2;
+    const spanLines = doc.splitTextToSize(spanTxt, 188) as string[];
+    ensureSpace(spanLines.length * 3.8 + 1.2);
+    const spanOut = drawWrappedTextBlock(doc, spanTxt, 10, y, 188, 3.8);
+    y = spanOut.nextY + 0.8;
   }
 
   return doc.output('blob');
@@ -559,7 +586,7 @@ function buildPhotoBookPdfBlob(
 ): Blob {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   let page = 1;
-  addCemigHeaderAndFooter(doc, bundle, title, page);
+  let startY = addCemigHeaderAndFooter(doc, bundle, title, page);
 
   if (items.length === 0) {
     doc.setFont('helvetica', 'normal');
@@ -568,34 +595,54 @@ function buildPhotoBookPdfBlob(
     doc.text(
       'Nenhuma fotografia registrada neste caderno para este serviço.',
       12,
-      36,
+      startY + 8,
     );
     return doc.output('blob');
   }
 
+  const gapY = 5;
   items.forEach((item, idx) => {
     const slot = idx % 2;
     if (idx > 0 && slot === 0) {
       doc.addPage();
       page += 1;
-      addCemigHeaderAndFooter(doc, bundle, `${title} (cont.)`, page);
+      startY = addCemigHeaderAndFooter(doc, bundle, `${title} (cont.)`, page);
     }
-    const topY = slot === 0 ? 25 : 153;
+    const usableH = 297 - 15 - startY;
+    const slotH = Math.floor((usableH - gapY) / 2);
+    const topY = startY + slot * (slotH + gapY);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.2);
+    const capLines = (
+      doc.splitTextToSize(`${item.code} — ${item.caption}`, 182) as string[]
+    ).slice(0, 3);
+    const captionAreaH = Math.max(10, capLines.length * 3.6 + 4);
+    const imgH = Math.max(40, slotH - captionAreaH - 5);
+
     doc.setDrawColor(203, 213, 225);
-    doc.rect(10, topY, 190, 122);
+    doc.rect(10, topY, 190, slotH);
     if (item.dataUrl.startsWith('data:image/')) {
       try {
         const fmt = item.dataUrl.includes('image/png') ? 'PNG' : 'JPEG';
-        doc.addImage(item.dataUrl, fmt, 14, topY + 3, 182, 104);
+        doc.addImage(item.dataUrl, fmt, 14, topY + 2.5, 182, imgH);
       } catch {
         doc.setFontSize(8);
-        doc.text('[Imagem indisponível]', 16, topY + 50);
+        doc.text('[Imagem indisponível]', 16, topY + imgH * 0.5);
       }
     }
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
+    doc.setFontSize(8.2);
     doc.setTextColor(15, 23, 42);
-    doc.text(`${item.code} — ${item.caption}`.slice(0, 105), 14, topY + 114);
+    drawWrappedTextBlock(
+      doc,
+      `${item.code} — ${item.caption}`,
+      14,
+      topY + 2.5 + imgH + 4.5,
+      182,
+      3.6,
+      { maxLines: 3 },
+    );
   });
 
   return doc.output('blob');
@@ -627,25 +674,23 @@ export function generatePruningsReportAndPhotoPdfBlob(
   const entries = collectConsolidatedPrunings(bundle);
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   let page = 1;
-  addCemigHeaderAndFooter(
+  let y = addCemigHeaderAndFooter(
     doc,
     bundle,
     'Relatório Técnico e Fotográfico de Podas',
     page,
   );
 
-  let y = 27;
   const ensureSpace = (neededMm: number) => {
-    if (y + neededMm > 280) {
+    if (y + neededMm > 281) {
       doc.addPage();
       page += 1;
-      addCemigHeaderAndFooter(
+      y = addCemigHeaderAndFooter(
         doc,
         bundle,
         'Relatório Técnico e Fotográfico de Podas (cont.)',
         page,
       );
-      y = 27;
     }
   };
 
@@ -671,28 +716,32 @@ export function generatePruningsReportAndPhotoPdfBlob(
   }
 
   for (const item of entries) {
-    ensureSpace(11);
+    const titleTxt = `${item.podaId} | Ref: ${item.referenceCode} | ${item.pruningKindLabel}`;
+    const metaTxt = `UTM E: ${item.easting.toFixed(2)} | N: ${item.northing.toFixed(2)} | Z: ${item.elevation.toFixed(2)}m | Obs: ${item.notes}`;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
-    doc.setTextColor(item.severity === 'PESADA' ? 185 : 21, item.severity === 'PESADA' ? 28 : 128, item.severity === 'PESADA' ? 28 : 61);
-    doc.text(
-      `${item.podaId} | Ref: ${item.referenceCode} | ${item.pruningKindLabel}`,
-      10,
-      y,
+    const titleWrapped = doc.splitTextToSize(titleTxt, 190) as string[];
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    const metaWrapped = doc.splitTextToSize(metaTxt, 188) as string[];
+    const needed = titleWrapped.length * 3.8 + metaWrapped.length * 3.5 + 2.5;
+    ensureSpace(needed);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(
+      item.severity === 'PESADA' ? 185 : 21,
+      item.severity === 'PESADA' ? 28 : 128,
+      item.severity === 'PESADA' ? 28 : 61,
     );
-    y += 4;
+    const titleOut = drawWrappedTextBlock(doc, titleTxt, 10, y, 190, 3.8);
+    y = titleOut.nextY;
+
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
     doc.setTextColor(51, 65, 85);
-    doc.text(
-      `UTM E: ${item.easting.toFixed(2)} | N: ${item.northing.toFixed(2)} | Z: ${item.elevation.toFixed(2)}m | Obs: ${item.notes}`.slice(
-        0,
-        118,
-      ),
-      12,
-      y,
-    );
-    y += 5;
+    const metaOut = drawWrappedTextBlock(doc, metaTxt, 12, y, 188, 3.5);
+    y = metaOut.nextY + 2.0;
   }
 
   // Grade fotográfica das podas (2 por página)
@@ -707,38 +756,58 @@ export function generatePruningsReportAndPhotoPdfBlob(
   if (photoEntries.length > 0) {
     doc.addPage();
     page += 1;
-    addCemigHeaderAndFooter(
+    let photoStartY = addCemigHeaderAndFooter(
       doc,
       bundle,
       'Relatório Técnico e Fotográfico de Podas — Fotos Georreferenciadas',
       page,
     );
+    const gapY = 5;
     photoEntries.forEach((ph, idx) => {
       const slot = idx % 2;
       if (idx > 0 && slot === 0) {
         doc.addPage();
         page += 1;
-        addCemigHeaderAndFooter(
+        photoStartY = addCemigHeaderAndFooter(
           doc,
           bundle,
           'Relatório Técnico e Fotográfico de Podas — Fotos',
           page,
         );
       }
-      const topY = slot === 0 ? 25 : 153;
+      const usableH = 297 - 15 - photoStartY;
+      const slotH = Math.floor((usableH - gapY) / 2);
+      const topY = photoStartY + slot * (slotH + gapY);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.0);
+      const capLines = (
+        doc.splitTextToSize(`${ph.code} | ${ph.caption}`, 182) as string[]
+      ).slice(0, 3);
+      const captionAreaH = Math.max(10, capLines.length * 3.6 + 4);
+      const imgH = Math.max(40, slotH - captionAreaH - 5);
+
       doc.setDrawColor(203, 213, 225);
-      doc.rect(10, topY, 190, 122);
+      doc.rect(10, topY, 190, slotH);
       try {
         const fmt = ph.dataUrl.includes('image/png') ? 'PNG' : 'JPEG';
-        doc.addImage(ph.dataUrl, fmt, 14, topY + 3, 182, 104);
+        doc.addImage(ph.dataUrl, fmt, 14, topY + 2.5, 182, imgH);
       } catch {
         doc.setFontSize(8);
-        doc.text('[Foto indisponível]', 16, topY + 50);
+        doc.text('[Foto indisponível]', 16, topY + imgH * 0.5);
       }
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8.2);
+      doc.setFontSize(8.0);
       doc.setTextColor(15, 23, 42);
-      doc.text(`${ph.code} | ${ph.caption}`.slice(0, 105), 14, topY + 114);
+      drawWrappedTextBlock(
+        doc,
+        `${ph.code} | ${ph.caption}`,
+        14,
+        topY + 2.5 + imgH + 4.5,
+        182,
+        3.6,
+        { maxLines: 3 },
+      );
     });
   }
 
@@ -883,7 +952,7 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
   }
 
   let page = 1;
-  addCemigHeaderAndFooter(
+  let y = addCemigHeaderAndFooter(
     doc,
     bundle,
     'Relatório Técnico — Situação de Afastamento de Rede Predial',
@@ -894,7 +963,6 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
   const conformCount = cards.filter((c) => c.status === 'CONFORME').length;
   const irregularCount = cards.length - conformCount;
 
-  let y = 27;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(15, 23, 42);
@@ -926,20 +994,62 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
   for (let cardIdx = 0; cardIdx < cards.length; cardIdx += 1) {
     const card = cards[cardIdx];
     const drawingBlockH = 68;
-    const photoBlockH = card.photoDataUrl ? 56 : 0;
-    const headerAndMetaH = 35;
+    const metaMaxW = 184;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    const utmTxt = `UTM E:${card.easting.toFixed(2)} | N:${card.northing.toFixed(2)} | Z:${card.elevation.toFixed(2)}m | Lado Edificação: ${card.buildingSide}`;
+    const edifTxt = `Edificação: ${card.buildingTypeLabel} | Tensão: ${card.voltageLabel}`;
+    const dimTxt = `dH: ${card.horizontalDistM !== undefined ? `${card.horizontalDistM.toFixed(2).replace('.', ',')} m` : 'N/I'} | dV: ${card.verticalDistM !== undefined ? `${card.verticalDistM.toFixed(2).replace('.', ',')} m` : 'N/I'} | Altura Cabo (H): ${card.cableHeightM !== undefined ? `${card.cableHeightM.toFixed(2).replace('.', ',')} m` : 'N/I'}${card.sidewalkWidthM !== undefined ? ` | Calçada: ${card.sidewalkWidthM.toFixed(2).replace('.', ',')} m` : ''}`;
+    const solTxt = `Solução: ${card.solutionLabel}`;
+    const utmLines = doc.splitTextToSize(utmTxt, metaMaxW) as string[];
+    const edifLines = doc.splitTextToSize(edifTxt, metaMaxW) as string[];
+    const dimLines = doc.splitTextToSize(dimTxt, metaMaxW) as string[];
+    doc.setFont('helvetica', 'bold');
+    const solLines = doc.splitTextToSize(solTxt, metaMaxW) as string[];
+    doc.setFont('helvetica', 'normal');
+    const obsLines = (
+      doc.splitTextToSize(`Obs: ${card.notes}`, metaMaxW) as string[]
+    ).slice(0, 3);
+
+    const headerAndMetaH =
+      9.5 +
+      (utmLines.length +
+        edifLines.length +
+        dimLines.length +
+        solLines.length +
+        obsLines.length) *
+        3.6 +
+      2.5;
+
+    doc.setFontSize(7.0);
+    const phSideMaxW = 84;
+    const phSideLines = card.photoDataUrl
+      ? [
+          ...(doc.splitTextToSize(`Ponto / Vão: ${card.refId}`, phSideMaxW) as string[]),
+          ...(doc.splitTextToSize(
+            `Coordenadas: E:${card.easting.toFixed(2)} N:${card.northing.toFixed(2)}`,
+            phSideMaxW,
+          ) as string[]),
+          ...(doc.splitTextToSize(`Situação: ${card.statusLabel}`, phSideMaxW) as string[]),
+          ...(doc.splitTextToSize(`Solução: ${card.solutionLabel}`, phSideMaxW) as string[]),
+        ]
+      : [];
+    const photoBlockH = card.photoDataUrl
+      ? Math.max(54, 11 + phSideLines.length * 3.5 + 4)
+      : 0;
     const cardTotalH = headerAndMetaH + drawingBlockH + photoBlockH + 4;
-    if (cardIdx > 0 || y + cardTotalH > 282) {
+
+    if (cardIdx > 0 || y + cardTotalH > 281) {
       doc.addPage();
       page += 1;
-      addCemigHeaderAndFooter(
+      y = addCemigHeaderAndFooter(
         doc,
         bundle,
         `Relatório Técnico — Afastamento Predial (${card.refId})`,
         page,
         'Havoc — Engenharia & Topografia de Redes | Padrão CEMIG (ND-2.1 / ND-2.7 / ND-3.1)',
       );
-      y = 27;
     }
 
     const isAlert = card.status !== 'CONFORME';
@@ -950,33 +1060,30 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
     doc.setFillColor(isAlert ? 254 : 248, isAlert ? 226 : 250, isAlert ? 226 : 252);
     doc.rect(10, y, 190, 7, 'F');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
     doc.setTextColor(isAlert ? 185 : 15, isAlert ? 28 : 23, isAlert ? 28 : 42);
-    doc.text(`${card.refId}  •  ${card.statusLabel}`, 13, y + 4.8);
+    drawFittedSingleLineText(
+      doc,
+      `${card.refId}  •  ${card.statusLabel}`,
+      13,
+      y + 4.8,
+      184,
+      8.5,
+      6.0,
+    );
 
+    let mty = y + 10.5;
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.6);
+    doc.setFontSize(7.5);
     doc.setTextColor(30, 41, 59);
-    doc.text(
-      `UTM E:${card.easting.toFixed(2)} | N:${card.northing.toFixed(2)} | Z:${card.elevation.toFixed(2)}m | Lado Edificação: ${card.buildingSide}`.slice(0, 112),
-      13,
-      y + 11.8,
-    );
-    doc.text(
-      `Edificação: ${card.buildingTypeLabel} | Tensão: ${card.voltageLabel}`.slice(0, 112),
-      13,
-      y + 16.0,
-    );
-    doc.text(
-      `dH: ${card.horizontalDistM !== undefined ? `${card.horizontalDistM.toFixed(2).replace('.', ',')} m` : 'N/I'} | dV: ${card.verticalDistM !== undefined ? `${card.verticalDistM.toFixed(2).replace('.', ',')} m` : 'N/I'} | Altura Cabo (H): ${card.cableHeightM !== undefined ? `${card.cableHeightM.toFixed(2).replace('.', ',')} m` : 'N/I'}${card.sidewalkWidthM !== undefined ? ` | Calçada: ${card.sidewalkWidthM.toFixed(2).replace('.', ',')} m` : ''}`,
-      13,
-      y + 20.2,
-    );
+    mty = drawWrappedTextBlock(doc, utmTxt, 13, mty, metaMaxW, 3.6).nextY;
+    mty = drawWrappedTextBlock(doc, edifTxt, 13, mty, metaMaxW, 3.6).nextY;
+    mty = drawWrappedTextBlock(doc, dimTxt, 13, mty, metaMaxW, 3.6).nextY;
     doc.setFont('helvetica', 'bold');
-    doc.text(`Solução: ${card.solutionLabel}`.slice(0, 112), 13, y + 24.4);
+    mty = drawWrappedTextBlock(doc, solTxt, 13, mty, metaMaxW, 3.6).nextY;
     doc.setFont('helvetica', 'normal');
-    const obsLines = doc.splitTextToSize(`Obs: ${card.notes}`, 184);
-    doc.text(obsLines.slice(0, 2), 13, y + 28.4);
+    drawWrappedTextBlock(doc, `Obs: ${card.notes}`, 13, mty, metaMaxW, 3.6, {
+      maxLines: 3,
+    });
 
     // Dois desenhos técnicos vetoriais cotados lado a lado:
     // Esquerda (112mm): Corte Transversal Cotado | Direita (70mm): Mini-Planta Georreferenciada
@@ -995,14 +1102,22 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(7.4);
         doc.setTextColor(15, 23, 42);
-        doc.text('REGISTRO FOTOGRÁFICO DE CAMPO', 108, photoTopY + 7);
+        doc.text('REGISTRO FOTOGRÁFICO DE CAMPO', 108, photoTopY + 6.5);
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7.0);
         doc.setTextColor(51, 65, 85);
-        doc.text(`Ponto / Vão: ${card.refId}`, 108, photoTopY + 13);
-        doc.text(`Coordenadas: E:${card.easting.toFixed(2)} N:${card.northing.toFixed(2)}`, 108, photoTopY + 18);
-        doc.text(`Situação: ${card.statusLabel}`.slice(0, 52), 108, photoTopY + 23);
-        doc.text(`Solução: ${card.solutionLabel}`.slice(0, 52), 108, photoTopY + 28);
+        let pty = photoTopY + 11.5;
+        pty = drawWrappedTextBlock(doc, `Ponto / Vão: ${card.refId}`, 108, pty, phSideMaxW, 3.5).nextY + 0.6;
+        pty = drawWrappedTextBlock(
+          doc,
+          `Coordenadas: E:${card.easting.toFixed(2)} N:${card.northing.toFixed(2)}`,
+          108,
+          pty,
+          phSideMaxW,
+          3.5,
+        ).nextY + 0.6;
+        pty = drawWrappedTextBlock(doc, `Situação: ${card.statusLabel}`, 108, pty, phSideMaxW, 3.5).nextY + 0.6;
+        drawWrappedTextBlock(doc, `Solução: ${card.solutionLabel}`, 108, pty, phSideMaxW, 3.5);
       } catch {
         // skip broken preview
       }

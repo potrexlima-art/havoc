@@ -447,24 +447,29 @@ export function generateCroquiA4PdfBlob(
   } else {
     // Fallback vector border + stamp if no raster snapshot was provided
     const m = Math.max(6, options.marginMm);
+    const maxW = dims.widthMm - m * 2 - 12;
     doc.setDrawColor(15, 23, 42);
     doc.setLineWidth(0.6);
     doc.rect(m, m, dims.widthMm - m * 2, dims.heightMm - m * 2);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
-    doc.text(
+    const titleLines = doc.splitTextToSize(
       `${HAVOC_CEMIG_HEADER_TITLE} — ${dims.format} (${dims.dpi} DPI) — ${options.project.name}`,
-      m + 6,
-      m + 12,
-      { maxWidth: dims.widthMm - m * 2 - 12 },
-    );
+      maxW,
+    ) as string[];
+    titleLines.forEach((ln, lIdx) => {
+      doc.text(ln, m + 6, m + 12 + lIdx * 5.2);
+    });
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
-    doc.text(
+    const infoY = m + 12 + titleLines.length * 5.2 + 2;
+    const infoLines = doc.splitTextToSize(
       `Município: ${options.project.municipality} | Concessionária: ${options.project.concessionaire} | Datum: ${options.project.datum} UTM ${options.project.utmZone}${options.project.utmHemisphere}`,
-      m + 6,
-      m + 22,
-    );
+      maxW,
+    ) as string[];
+    infoLines.forEach((ln, lIdx) => {
+      doc.text(ln, m + 6, infoY + lIdx * 4.2);
+    });
     doc.text(
       HAVOC_AUTHORSHIP_FOOTER,
       dims.widthMm / 2,
@@ -529,16 +534,29 @@ export function generateMultiSheetCroquiPdfBlob(
       }
     } else {
       const m = Math.max(6, pg.options.marginMm);
+      const maxW = dims.widthMm - m * 2 - 12;
       doc.setDrawColor(15, 23, 42);
       doc.setLineWidth(0.6);
       doc.rect(m, m, dims.widthMm - m * 2, dims.heightMm - m * 2);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(11);
-      doc.text(
+      const titleLines = doc.splitTextToSize(
         `CROQUI ${dims.format} — ${pg.options.project.name} | ESCALA ${pg.options.scaleLabel || '1:1.000'} | FOLHA ${pg.options.sheetLabel || `${idx + 1}/${pages.length}`}`,
-        m + 6,
-        m + 12,
-      );
+        maxW,
+      ) as string[];
+      titleLines.forEach((ln, lIdx) => {
+        doc.text(ln, m + 6, m + 12 + lIdx * 4.8);
+      });
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      const infoY = m + 12 + titleLines.length * 4.8 + 2;
+      const infoLines = doc.splitTextToSize(
+        `Município: ${pg.options.project.municipality} | Concessionária: ${pg.options.project.concessionaire} | Datum: ${pg.options.project.datum} UTM ${pg.options.project.utmZone}${pg.options.project.utmHemisphere}`,
+        maxW,
+      ) as string[];
+      infoLines.forEach((ln, lIdx) => {
+        doc.text(ln, m + 6, infoY + lIdx * 4.0);
+      });
     }
   });
 

@@ -7,11 +7,96 @@ import {
 } from '../remoCemigFormatting';
 import { resolveSpanCables } from '../spanCables';
 import { formatWeatherReportSummary } from '../weather';
+import {
+  createPdfFlow,
+  drawFittedSingleLineText,
+  drawPageFooterLine,
+  drawWrappedTextBlock,
+  getLastAutoTableY,
+} from './pdfLayoutHelper';
 import { buildMaterialSummary, type ExportBundle } from './types';
 
-function getLastTableY(doc: jsPDF, fallbackY: number): number {
-  const docAny = doc as unknown as { lastAutoTable?: { finalY?: number } };
-  return docAny.lastAutoTable?.finalY ?? fallbackY;
+function drawPdfMainHeader(doc: jsPDF, bundle: ExportBundle): number {
+  const w = 210;
+  const maxTextW = 182;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  const projLine = `Projeto: ${bundle.project.name} | ${formatWeatherReportSummary(bundle.project, bundle.weather)}`;
+  const projLines = (doc.splitTextToSize(projLine, maxTextW) as string[]).slice(0, 2);
+
+  doc.setFontSize(8.2);
+  const metaLine = `Concessionária: ${bundle.project.concessionaire} | Datum: ${bundle.project.datum} UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere} | Emissão: ${new Date().toLocaleDateString('pt-BR')}`;
+  const metaLines = (doc.splitTextToSize(metaLine, maxTextW) as string[]).slice(0, 2);
+
+  const headerH = Math.max(28, 17 + projLines.length * 4.0 + metaLines.length * 3.8);
+
+  doc.setFillColor(15, 23, 42);
+  doc.rect(0, 0, w, headerH, 'F');
+  doc.setTextColor(245, 158, 11);
+  doc.setFontSize(13.0);
+  doc.setFont('helvetica', 'bold');
+  drawFittedSingleLineText(
+    doc,
+    'CROQUI GEORREFERENCIADO — PADRÃO TÉCNICO CEMIG',
+    14,
+    9.5,
+    maxTextW,
+    13.0,
+    9.0,
+  );
+  doc.setFontSize(7.8);
+  doc.text(
+    '(ND-2.1 / ND-2.2 / ND-2.7 / ND-2.9 / ND-3.1 / ND-3.2 / ND-5.1 / ND-5.2)',
+    14,
+    14.0,
+  );
+
+  doc.setTextColor(226, 232, 240);
+  doc.setFontSize(8.5);
+  doc.setFont('helvetica', 'normal');
+  let cy = 18.8;
+  projLines.forEach((ln) => {
+    doc.text(ln, 14, cy);
+    cy += 4.0;
+  });
+  doc.setFontSize(8.2);
+  metaLines.forEach((ln) => {
+    doc.text(ln, 14, cy);
+    cy += 3.8;
+  });
+
+  return headerH + 5;
+}
+
+function drawPdfCompactHeader(doc: jsPDF, bundle: ExportBundle): number {
+  const w = 210;
+  const compactH = 14;
+  doc.setFillColor(15, 23, 42);
+  doc.rect(0, 0, w, compactH, 'F');
+  doc.setTextColor(245, 158, 11);
+  doc.setFont('helvetica', 'bold');
+  drawFittedSingleLineText(
+    doc,
+    `CROQUI GEORREFERENCIADO CEMIG — ${bundle.project.name}`,
+    14,
+    6.5,
+    182,
+    9.5,
+    6.8,
+  );
+  doc.setTextColor(203, 213, 225);
+  doc.setFont('helvetica', 'normal');
+  drawFittedSingleLineText(
+    doc,
+    `${formatWeatherReportSummary(bundle.project, bundle.weather)} | UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`,
+    14,
+    11.2,
+    182,
+    7.4,
+    5.6,
+  );
+  return 19;
 }
 
 function drawFullExtentOverviewPdf(
@@ -127,87 +212,117 @@ export function generatePdfBlob(
 ): Blob {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pointMap = new Map(bundle.points.map((p) => [p.id, p]));
+  const marginLeft = 14;
+  const marginRight = 14;
+  const marginBottom = 18;
+  const compactTopY = 19;
+  const tableMargin = {
+    top: compactTopY,
+    bottom: marginBottom,
+    left: marginLeft,
+    right: marginRight,
+  };
 
-  // Header Banner
-  doc.setFillColor(15, 23, 42);
-  doc.rect(0, 0, 210, 28, 'F');
-  doc.setTextColor(245, 158, 11);
-  doc.setFontSize(13.5);
-  doc.setFont('helvetica', 'bold');
-  doc.text('CROQUI GEORREFERENCIADO — PADRÃO TÉCNICO CEMIG', 14, 10);
-  doc.setFontSize(8);
-  doc.text(
-    '(ND-2.1 / ND-2.2 / ND-2.7 / ND-2.9 / ND-3.1 / ND-3.2 / ND-5.1 / ND-5.2)',
-    14,
-    14.5,
+  const initialY = drawPdfMainHeader(doc, bundle);
+  const flow = createPdfFlow(
+    doc,
+    { top: compactTopY, bottom: marginBottom, left: marginLeft, right: marginRight },
+    () => drawPdfCompactHeader(doc, bundle),
   );
+  flow.setY(initialY);
 
-  doc.setTextColor(226, 232, 240);
-  doc.setFontSize(8.8);
-  doc.setFont('helvetica', 'normal');
-  doc.text(
-    `Projeto: ${bundle.project.name} | ${formatWeatherReportSummary(bundle.project, bundle.weather)}`.slice(0, 110),
-    14,
-    19,
-  );
-  doc.text(
-    `Concessionária: ${bundle.project.concessionaire} | Datum: ${bundle.project.datum} UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere} | Emissão: ${new Date().toLocaleDateString('pt-BR')}`,
-    14,
-    24,
-  );
-
-  let y = 34;
+  let lastHeaderPage = 1;
+  const syncHeaderOnAutoTablePage = (pageNum: number) => {
+    if (pageNum > lastHeaderPage) {
+      lastHeaderPage = pageNum;
+      flow.setPageNumber(pageNum);
+      drawPdfCompactHeader(doc, bundle);
+    }
+  };
+  const ensureSpace = (neededMm: number) => {
+    if (flow.ensureSpace(neededMm)) {
+      lastHeaderPage = doc.getNumberOfPages();
+    }
+  };
 
   // Responsible Surveyor Header Block (Topógrafo Responsável)
   const surv = bundle.project.surveyor;
   const respName = surv?.fullName || bundle.project.responsibleEngineer || '';
   const respCre = surv?.registryNumber || bundle.project.crea || '';
   if (respName || respCre || surv?.equipment || surv?.signatureDataUrl) {
-    doc.setDrawColor(203, 213, 225);
-    doc.setFillColor(248, 250, 252);
-    doc.roundedRect(14, y - 2, 182, 20, 2, 2, 'FD');
-    doc.setTextColor(15, 23, 42);
+    const hasSig = Boolean(
+      surv?.signatureDataUrl && surv.signatureDataUrl.startsWith('data:image/'),
+    );
+    const textW = hasSig ? 138 : 176;
     doc.setFontSize(8.2);
     doc.setFont('helvetica', 'bold');
-    doc.text(
+    const l1 = doc.splitTextToSize(
       `Responsável Técnico: ${respName || '-'} (${surv?.title || 'Topógrafo'})`,
-      17,
-      y + 3,
-    );
+      textW,
+    ) as string[];
     doc.setFont('helvetica', 'normal');
-    doc.text(
+    const l2 = doc.splitTextToSize(
       `CREA/CFT: ${respCre || '-'}  |  ART/TRT: ${surv?.artTrtNumber || '-'}  |  OS: ${bundle.project.serviceOrder || '-'}`,
-      17,
-      y + 8.5,
-    );
-    doc.text(
+      textW,
+    ) as string[];
+    const l3 = doc.splitTextToSize(
       `Empresa: ${surv?.company || '-'}  |  Equipe: ${surv?.fieldTeam || '-'}  |  Equip.: ${surv?.equipment || '-'}`,
-      17,
-      y + 14,
-    );
-    if (surv?.signatureDataUrl && surv.signatureDataUrl.startsWith('data:image/')) {
+      textW,
+    ) as string[];
+
+    const totalLines = l1.length + l2.length + l3.length;
+    const boxH = Math.max(20, 4 + totalLines * 4.2 + 2.5);
+    ensureSpace(boxH + 4);
+    const y = flow.getY();
+
+    doc.setDrawColor(203, 213, 225);
+    doc.setFillColor(248, 250, 252);
+    doc.roundedRect(marginLeft, y - 2, 182, boxH, 2, 2, 'FD');
+    doc.setTextColor(15, 23, 42);
+    doc.setFontSize(8.2);
+    let ty = y + 2.8;
+    doc.setFont('helvetica', 'bold');
+    l1.forEach((ln) => {
+      doc.text(ln, 17, ty);
+      ty += 4.2;
+    });
+    doc.setFont('helvetica', 'normal');
+    l2.forEach((ln) => {
+      doc.text(ln, 17, ty);
+      ty += 4.2;
+    });
+    l3.forEach((ln) => {
+      doc.text(ln, 17, ty);
+      ty += 4.2;
+    });
+
+    if (hasSig && surv?.signatureDataUrl) {
       try {
-        doc.addImage(surv.signatureDataUrl, 'PNG', 158, y, 34, 15);
+        doc.addImage(surv.signatureDataUrl, 'PNG', 158, y + 0.5, 34, 15);
       } catch {
         // ignore invalid signature
       }
     }
-    y += 23;
+    flow.setY(y + boxH + 3);
   }
 
   // Executive KPIs
+  ensureSpace(24);
   doc.setTextColor(15, 23, 42);
   doc.setFontSize(11);
   doc.setFont('helvetica', 'bold');
-  doc.text('1. Resumo Executivo do Levantamento', 14, y);
-  y += 3;
+  doc.text('1. Resumo Executivo do Levantamento', marginLeft, flow.getY());
+  flow.advance(3);
 
   const impCount = bundle.points.filter((p) => p.status === 'IMPLANTAR').length;
   const exCount = bundle.points.filter((p) => p.status === 'EXISTENTE').length;
   const retCount = bundle.points.filter((p) => p.status === 'RETIRAR').length;
 
   autoTable(doc, {
-    startY: y,
+    startY: flow.getY(),
+    margin: tableMargin,
+    rowPageBreak: 'avoid',
+    tableWidth: 182,
     head: [['Indicador', 'Quantidade', 'Detalhe Normativo CEMIG']],
     body: [
       ['Pontos / Postes Levantados', String(bundle.points.length), `Vermelho (Implantar): ${impCount} | Azul (Existente): ${exCount} | Verde (Retirar): ${retCount}`],
@@ -217,45 +332,50 @@ export function generatePdfBlob(
       ['Registros Fotográficos Carimbados', String(bundle.photos.length), 'Padrão técnico Conota (UTM + Z + Azimute)'],
     ],
     theme: 'grid',
-    headStyles: { fillColor: [30, 41, 59], fontSize: 8.5 },
-    styles: { fontSize: 8 },
+    headStyles: { fillColor: [30, 41, 59], fontSize: 8.5, overflow: 'linebreak' },
+    styles: { fontSize: 8, overflow: 'linebreak', valign: 'middle' },
+    columnStyles: {
+      0: { cellWidth: 62 },
+      1: { cellWidth: 26, halign: 'center' },
+      2: { cellWidth: 'auto' },
+    },
+    didDrawPage: (data) => syncHeaderOnAutoTablePage(data.pageNumber),
   });
 
-  y = getLastTableY(doc, y + 35) + 8;
+  flow.setY(getLastAutoTableY(doc, flow.getY() + 35) + 8);
 
   // Croqui geral da rede (captura se disponível ou enquadramento total fitBounds vetorial)
-  if (y > 168) {
-    doc.addPage();
-    y = 16;
-  }
+  ensureSpace(105);
   doc.setFontSize(11);
   doc.setFont('helvetica', 'bold');
-  doc.text('2. Croqui Esquemático da Rede (Cores CEMIG — Enquadramento Total)', 14, y);
-  y += 4;
+  doc.setTextColor(15, 23, 42);
+  doc.text('2. Croqui Esquemático da Rede (Cores CEMIG — Enquadramento Total)', marginLeft, flow.getY());
+  flow.advance(4);
   if (croquiDataUrl && croquiDataUrl.startsWith('data:image/')) {
     try {
-      doc.addImage(croquiDataUrl, 'PNG', 14, y, 182, 95);
-      y += 102;
+      doc.addImage(croquiDataUrl, 'PNG', marginLeft, flow.getY(), 182, 95);
+      flow.advance(102);
     } catch {
-      drawFullExtentOverviewPdf(doc, bundle, 14, y, 182, 95);
-      y += 102;
+      drawFullExtentOverviewPdf(doc, bundle, marginLeft, flow.getY(), 182, 95);
+      flow.advance(102);
     }
   } else {
-    drawFullExtentOverviewPdf(doc, bundle, 14, y, 182, 95);
-    y += 102;
+    drawFullExtentOverviewPdf(doc, bundle, marginLeft, flow.getY(), 182, 95);
+    flow.advance(102);
   }
 
   // Coordinates Table
-  if (y > 220) {
-    doc.addPage();
-    y = 16;
-  }
+  ensureSpace(28);
   doc.setFontSize(11);
   doc.setFont('helvetica', 'bold');
-  doc.text('3. Tabela de Coordenadas (SIRGAS 2000) e Estruturas', 14, y);
+  doc.setTextColor(15, 23, 42);
+  doc.text('3. Tabela de Coordenadas (SIRGAS 2000) e Estruturas', marginLeft, flow.getY());
 
   autoTable(doc, {
-    startY: y + 3,
+    startY: flow.getY() + 3,
+    margin: tableMargin,
+    rowPageBreak: 'avoid',
+    tableWidth: 182,
     head: [
       [
         'ID',
@@ -305,11 +425,23 @@ export function generatePdfBlob(
       ];
     }),
     theme: 'striped',
-    headStyles: { fillColor: [30, 41, 59], fontSize: 7.0 },
-    styles: { fontSize: 6.8, cellPadding: 1.4 },
+    headStyles: { fillColor: [30, 41, 59], fontSize: 6.8, overflow: 'linebreak' },
+    styles: { fontSize: 6.6, cellPadding: 1.3, overflow: 'linebreak', valign: 'middle' },
+    columnStyles: {
+      0: { cellWidth: 14 },
+      1: { cellWidth: 18 },
+      2: { cellWidth: 18 },
+      3: { cellWidth: 20 },
+      4: { cellWidth: 22 },
+      5: { cellWidth: 20, halign: 'right' },
+      6: { cellWidth: 22, halign: 'right' },
+      7: { cellWidth: 15, halign: 'right' },
+      8: { cellWidth: 'auto' },
+    },
+    didDrawPage: (data) => syncHeaderOnAutoTablePage(data.pageNumber),
   });
 
-  y = getLastTableY(doc, y + 30) + 8;
+  flow.setY(getLastAutoTableY(doc, flow.getY() + 30) + 8);
 
   // 3.0.1 Structural Integrity, Pathologies & Curb Alignment Memorial
   const inspectedPoints = bundle.points.filter(
@@ -323,19 +455,20 @@ export function generatePdfBlob(
       pt.heightLoadLegible === false,
   );
   if (inspectedPoints.length > 0) {
-    if (y > 225) {
-      doc.addPage();
-      y = 16;
-    }
+    ensureSpace(28);
     doc.setFontSize(11);
     doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
     doc.text(
       '3.0. Memorial de Integridade Estrutural, Patologias e Alinhamento Viário',
-      14,
-      y,
+      marginLeft,
+      flow.getY(),
     );
     autoTable(doc, {
-      startY: y + 3,
+      startY: flow.getY() + 3,
+      margin: tableMargin,
+      rowPageBreak: 'avoid',
+      tableWidth: 182,
       head: [
         [
           'Poste',
@@ -366,23 +499,25 @@ export function generatePdfBlob(
           .join(', ') || '-',
       ]),
       theme: 'grid',
-      headStyles: { fillColor: [185, 28, 28], fontSize: 7.4 },
-      styles: { fontSize: 7.1, cellPadding: 1.5 },
+      headStyles: { fillColor: [185, 28, 28], fontSize: 7.4, overflow: 'linebreak' },
+      styles: { fontSize: 7.0, cellPadding: 1.5, overflow: 'linebreak', valign: 'middle' },
+      didDrawPage: (data) => syncHeaderOnAutoTablePage(data.pageNumber),
     });
-    y = getLastTableY(doc, y + 25) + 8;
+    flow.setY(getLastAutoTableY(doc, flow.getY() + 25) + 8);
   }
 
   // Spans & MT/BT Cables Table
   if (bundle.spans.length > 0) {
-    if (y > 230) {
-      doc.addPage();
-      y = 16;
-    }
+    ensureSpace(26);
     doc.setFontSize(11);
     doc.setFont('helvetica', 'bold');
-    doc.text('3.1. Vãos de Rede e Condutores BT / MT', 14, y);
+    doc.setTextColor(15, 23, 42);
+    doc.text('3.1. Vãos de Rede e Condutores BT / MT', marginLeft, flow.getY());
     autoTable(doc, {
-      startY: y + 3,
+      startY: flow.getY() + 3,
+      margin: tableMargin,
+      rowPageBreak: 'avoid',
+      tableWidth: 182,
       head: [['Trecho', 'Situação', 'Cat.', 'Ext. (m)', 'Cabo MT', 'Cabo BT']],
       body: bundle.spans.map((sp) => {
         const { mt, bt } = resolveSpanCables(sp);
@@ -396,18 +531,15 @@ export function generatePdfBlob(
         ];
       }),
       theme: 'grid',
-      headStyles: { fillColor: [30, 41, 59], fontSize: 7.8 },
-      styles: { fontSize: 7.5 },
+      headStyles: { fillColor: [30, 41, 59], fontSize: 7.8, overflow: 'linebreak' },
+      styles: { fontSize: 7.4, overflow: 'linebreak', valign: 'middle' },
+      didDrawPage: (data) => syncHeaderOnAutoTablePage(data.pageNumber),
     });
-    y = getLastTableY(doc, y + 25) + 8;
+    flow.setY(getLastAutoTableY(doc, flow.getY() + 25) + 8);
   }
 
   // 3.2 Dedicated Road Clearance & Curb Characterization Section (Replicating every collected pole)
   if (bundle.points.length > 0) {
-    if (y > 195) {
-      doc.addPage();
-      y = 16;
-    }
     const rp = bundle.project.roadProfile;
     const curbLabel =
       rp?.curbCondition === 'SEM_MEIO_FIO'
@@ -419,29 +551,45 @@ export function generatePdfBlob(
       ? `Sim${rp.telecomNotes ? ` (${rp.telecomNotes})` : ' — Uso mútuo / Remanejamento'}`
       : 'Não / Sem compartilhamento crítico';
 
+    doc.setFontSize(8);
+    doc.setFont('helvetica', 'bold');
+    const curbLines = doc.splitTextToSize(`Enquadramento Viário: ${curbLabel}`, 176) as string[];
+    doc.setFont('helvetica', 'normal');
+    const telecomLines = doc.splitTextToSize(
+      `Implicação Telecomunicações: ${telecomLabel}   |   Datum: ${bundle.project.datum} • Fuso UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`,
+      176,
+    ) as string[];
+    const roadBoxH = Math.max(13, 3.5 + (curbLines.length + telecomLines.length) * 4.2 + 2.5);
+
+    ensureSpace(roadBoxH + 26);
+
     doc.setFontSize(11);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
     doc.text(
       '3.2. Afastamento e Caracterização Viária (Padrão Técnico CEMIG ND-3.1 / ND-3.2)',
-      14,
-      y,
+      marginLeft,
+      flow.getY(),
     );
-    y += 3;
+    flow.advance(3);
 
+    const rbY = flow.getY();
     doc.setDrawColor(203, 213, 225);
     doc.setFillColor(248, 250, 252);
-    doc.roundedRect(14, y, 182, 13, 2, 2, 'FD');
+    doc.roundedRect(marginLeft, rbY, 182, roadBoxH, 2, 2, 'FD');
     doc.setFontSize(8);
+    let rty = rbY + 4.8;
     doc.setFont('helvetica', 'bold');
-    doc.text(`Enquadramento Viário: ${curbLabel}`, 17, y + 5);
+    curbLines.forEach((ln) => {
+      doc.text(ln, 17, rty);
+      rty += 4.2;
+    });
     doc.setFont('helvetica', 'normal');
-    doc.text(
-      `Implicação Telecomunicações: ${telecomLabel}   |   Datum: ${bundle.project.datum} • Fuso UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`,
-      17,
-      y + 10.5,
-    );
-    y += 16;
+    telecomLines.forEach((ln) => {
+      doc.text(ln, 17, rty);
+      rty += 4.2;
+    });
+    flow.setY(rbY + roadBoxH + 3);
 
     const roadRows = buildRoadClearanceRows(
       bundle.project,
@@ -449,7 +597,10 @@ export function generatePdfBlob(
       bundle.spans,
     );
     autoTable(doc, {
-      startY: y,
+      startY: flow.getY(),
+      margin: tableMargin,
+      rowPageBreak: 'avoid',
+      tableWidth: 182,
       head: [
         [
           'ID / Status',
@@ -469,62 +620,65 @@ export function generatePdfBlob(
         r.equipmentIpAndNotes,
       ]),
       theme: 'grid',
-      headStyles: { fillColor: [180, 83, 9], fontSize: 7.2 },
-      styles: { fontSize: 6.7, cellPadding: 1.4 },
+      headStyles: { fillColor: [180, 83, 9], fontSize: 7.2, overflow: 'linebreak' },
+      styles: { fontSize: 6.7, cellPadding: 1.4, overflow: 'linebreak', valign: 'middle' },
+      didDrawPage: (data) => syncHeaderOnAutoTablePage(data.pageNumber),
     });
-    y = getLastTableY(doc, y + 28) + 6;
+    flow.setY(getLastAutoTableY(doc, flow.getY() + 28) + 6);
 
     // Schematic vector cross-section clearance profile diagram
-    if (y > 238) {
-      doc.addPage();
-      y = 16;
-    }
+    ensureSpace(44);
+    const diagY = flow.getY();
     const refPt = bundle.points[0];
     const refOffset = refPt.roadAxisOffsetM ?? refPt.curbOffsetM ?? 0.45;
     doc.setDrawColor(100, 116, 139);
     doc.setFillColor(248, 250, 252);
-    doc.rect(14, y, 182, 38, 'FD');
+    doc.rect(marginLeft, diagY, 182, 38, 'FD');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.8);
     doc.setTextColor(15, 23, 42);
-    doc.text(
+    drawFittedSingleLineText(
+      doc,
       `Diagrama Esquemático de Perfil / Seção Viária — Ref.: ${refPt.code} (${formatRemoPoleSpec(refPt)})`,
       17,
-      y + 5,
+      diagY + 5,
+      176,
+      7.8,
+      5.8,
     );
     // Roadway, Curb, Sidewalk, Pole
     doc.setFillColor(203, 213, 225);
-    doc.rect(20, y + 28, 75, 4, 'F'); // Pista
+    doc.rect(20, diagY + 28, 75, 4, 'F'); // Pista
     doc.setFillColor(226, 232, 240);
-    doc.rect(95, y + 26, 95, 6, 'F'); // Passeio
+    doc.rect(95, diagY + 26, 95, 6, 'F'); // Passeio
     doc.setDrawColor(37, 99, 235);
     doc.setLineWidth(1.2);
-    doc.line(112, y + 8, 112, y + 26); // Poste
-    doc.line(106, y + 10, 118, y + 10); // Cruzeta
+    doc.line(112, diagY + 8, 112, diagY + 26); // Poste
+    doc.line(106, diagY + 10, 118, diagY + 10); // Cruzeta
     doc.setLineWidth(0.3);
     doc.setDrawColor(239, 68, 68);
-    doc.line(95, y + 22, 112, y + 22); // Cota afastamento meio-fio
+    doc.line(95, diagY + 22, 112, diagY + 22); // Cota afastamento meio-fio
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(6.8);
-    doc.text('LEITO CARROÇÁVEL', 42, y + 31);
-    doc.text('MEIO-FIO', 90, y + 24);
-    doc.text('PASSEIO', 142, y + 31);
-    doc.text(`Afast.: ${refOffset.toFixed(2)}m`, 96, y + 20.5);
-    y += 44;
+    doc.text('LEITO CARROÇÁVEL', 42, diagY + 31);
+    doc.text('MEIO-FIO', 93, diagY + 25.2, { align: 'right' });
+    doc.text('PASSEIO', 142, diagY + 31);
+    doc.text(`Afast.: ${refOffset.toFixed(2)}m`, 103.5, diagY + 19.5, { align: 'center' });
+    flow.setY(diagY + 44);
   }
 
   // Materials Summary
   const materials = buildMaterialSummary(bundle);
   if (materials.length > 0) {
-    if (y > 230) {
-      doc.addPage();
-      y = 16;
-    }
+    ensureSpace(26);
     doc.setFontSize(11);
     doc.setFont('helvetica', 'bold');
-    doc.text('4. Resumo Quantitativo de Materiais e Estruturas', 14, y);
+    doc.setTextColor(15, 23, 42);
+    doc.text('4. Resumo Quantitativo de Materiais e Estruturas', marginLeft, flow.getY());
     autoTable(doc, {
-      startY: y + 3,
+      startY: flow.getY() + 3,
+      margin: tableMargin,
+      rowPageBreak: 'avoid',
+      tableWidth: 182,
       head: [['Categoria', 'Item / Especificação', 'Situação CEMIG', 'Qtd', 'Unid.']],
       body: materials.map((m) => [
         m.category,
@@ -534,23 +688,25 @@ export function generatePdfBlob(
         m.unit,
       ]),
       theme: 'grid',
-      headStyles: { fillColor: [30, 41, 59], fontSize: 8 },
-      styles: { fontSize: 7.8 },
+      headStyles: { fillColor: [30, 41, 59], fontSize: 8, overflow: 'linebreak' },
+      styles: { fontSize: 7.6, overflow: 'linebreak', valign: 'middle' },
+      didDrawPage: (data) => syncHeaderOnAutoTablePage(data.pageNumber),
     });
-    y = getLastTableY(doc, y + 30) + 8;
+    flow.setY(getLastAutoTableY(doc, flow.getY() + 30) + 8);
   }
 
   // Prunings & Service Drops
   if (bundle.prunings.length > 0) {
-    if (y > 235) {
-      doc.addPage();
-      y = 16;
-    }
+    ensureSpace(26);
     doc.setFontSize(11);
     doc.setFont('helvetica', 'bold');
-    doc.text('5. Cadastro de Podas e Interferência Arbórea', 14, y);
+    doc.setTextColor(15, 23, 42);
+    doc.text('5. Cadastro de Podas e Interferência Arbórea', marginLeft, flow.getY());
     autoTable(doc, {
-      startY: y + 3,
+      startY: flow.getY() + 3,
+      margin: tableMargin,
+      rowPageBreak: 'avoid',
+      tableWidth: 182,
       head: [['Cód', 'Espécie', 'Porte / H', 'Poda', 'Dist. MT/BT', 'Observações']],
       body: bundle.prunings.map((pd) => [
         pd.code,
@@ -561,22 +717,25 @@ export function generatePdfBlob(
         pd.notes,
       ]),
       theme: 'striped',
-      headStyles: { fillColor: [22, 163, 74], fontSize: 8 },
-      styles: { fontSize: 7.5 },
+      headStyles: { fillColor: [22, 163, 74], fontSize: 8, overflow: 'linebreak' },
+      styles: { fontSize: 7.4, overflow: 'linebreak', valign: 'middle' },
+      didDrawPage: (data) => syncHeaderOnAutoTablePage(data.pageNumber),
     });
-    y = getLastTableY(doc, y + 25) + 8;
+    flow.setY(getLastAutoTableY(doc, flow.getY() + 25) + 8);
   }
 
   if (bundle.serviceDrops.length > 0) {
-    if (y > 235) {
-      doc.addPage();
-      y = 16;
-    }
+    ensureSpace(26);
+    const y = flow.getY();
+    doc.setTextColor(15, 23, 42);
     doc.setFontSize(11);
     doc.setFont('helvetica', 'bold');
     doc.text('6. Levantamento de Ramais de Clientes (ND 5.1 / 5.2)', 14, y);
     autoTable(doc, {
       startY: y + 3,
+      margin: tableMargin,
+      rowPageBreak: 'avoid',
+      tableWidth: 182,
       head: [['Poste', 'Qtd', 'Ligação', 'Bitola', 'Medidor / Inst.', 'Conforme?']],
       body: bundle.serviceDrops.map((sd) => [
         pointMap.get(sd.pointId)?.code ?? sd.pointId,
@@ -587,9 +746,11 @@ export function generatePdfBlob(
         sd.compliant ? 'SIM' : `NÃO: ${sd.nonConformityReason ?? ''}`,
       ]),
       theme: 'striped',
-      headStyles: { fillColor: [37, 99, 235], fontSize: 8 },
-      styles: { fontSize: 7.5 },
+      headStyles: { fillColor: [37, 99, 235], fontSize: 8, overflow: 'linebreak' },
+      styles: { fontSize: 7.4, overflow: 'linebreak', valign: 'middle' },
+      didDrawPage: (data) => syncHeaderOnAutoTablePage(data.pageNumber),
     });
+    flow.setY(getLastAutoTableY(doc, flow.getY() + 25) + 8);
   }
 
   // Photographic Sheets — 2 photos per row grid with captions & georeferenced stamps
@@ -669,73 +830,108 @@ export function generatePdfBlob(
 
   if (photoCards.length > 0) {
     doc.addPage();
-    doc.setFontSize(12);
+    drawPdfCompactHeader(doc, bundle);
+    lastHeaderPage = doc.getNumberOfPages();
+    doc.setFontSize(11.5);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
     doc.text(
       `7. Relatório Fotográfico Georreferenciado (${photoCards.length} fotos)`,
-      14,
-      16,
+      marginLeft,
+      compactTopY + 2,
     );
 
     const colW = 88;
-    const imgH = 56;
-    const cardH = 76;
+    const imgH = 54;
     const gapX = 6;
-    const startX = 14;
-    let fy = 22;
+    const textMaxW = colW - 5;
+    flow.setY(compactTopY + 7);
 
-    photoCards.forEach((card, idx) => {
-      const col = idx % 2;
-      if (col === 0 && fy + cardH > 282) {
-        doc.addPage();
-        fy = 16;
-      }
-      const x = startX + col * (colW + gapX);
-
-      // Card border
-      doc.setDrawColor(203, 213, 225);
-      doc.setFillColor(248, 250, 252);
-      doc.roundedRect(x, fy, colW, cardH, 2, 2, 'FD');
-
-      try {
-        doc.addImage(card.src, 'JPEG', x + 2, fy + 2, colW - 4, imgH);
-      } catch {
-        // ignore invalid image
-      }
-
-      doc.setTextColor(15, 23, 42);
+    const measureCard = (card: PdfPhotoCard) => {
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.8);
-      doc.text(card.title.slice(0, 48), x + 2.5, fy + imgH + 6);
-
+      doc.setFontSize(7.6);
+      const titleLines = (doc.splitTextToSize(card.title, textMaxW) as string[]).slice(0, 2);
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7);
-      const capLines = doc.splitTextToSize(card.caption, colW - 5).slice(0, 2);
-      doc.text(capLines, x + 2.5, fy + imgH + 10);
+      doc.setFontSize(6.8);
+      const capLines = (doc.splitTextToSize(card.caption, textMaxW) as string[]).slice(0, 3);
+      doc.setFontSize(6.1);
+      const metaLines = (doc.splitTextToSize(card.metaLine, textMaxW) as string[]).slice(0, 2);
+      const cardH =
+        2 +
+        imgH +
+        3.5 +
+        titleLines.length * 3.4 +
+        1.0 +
+        capLines.length * 3.1 +
+        1.0 +
+        metaLines.length * 2.8 +
+        2.5;
+      return { card, titleLines, capLines, metaLines, cardH };
+    };
 
-      doc.setTextColor(100, 116, 139);
-      doc.setFontSize(6.3);
-      doc.text(card.metaLine.slice(0, 56), x + 2.5, fy + cardH - 2);
+    for (let i = 0; i < photoCards.length; i += 2) {
+      const leftMeasured = measureCard(photoCards[i]);
+      const rightMeasured =
+        i + 1 < photoCards.length ? measureCard(photoCards[i + 1]) : null;
+      const rowH = Math.max(
+        leftMeasured.cardH,
+        rightMeasured ? rightMeasured.cardH : 0,
+      );
 
-      if (col === 1 || idx === photoCards.length - 1) {
-        fy += cardH + 5;
-      }
-    });
+      ensureSpace(rowH + 5);
+      const rowY = flow.getY();
+
+      [leftMeasured, rightMeasured].forEach((m, colIdx) => {
+        if (!m) return;
+        const x = marginLeft + colIdx * (colW + gapX);
+        doc.setDrawColor(203, 213, 225);
+        doc.setFillColor(248, 250, 252);
+        doc.roundedRect(x, rowY, colW, rowH, 2, 2, 'FD');
+
+        try {
+          doc.addImage(m.card.src, 'JPEG', x + 2, rowY + 2, colW - 4, imgH);
+        } catch {
+          // ignore invalid image
+        }
+
+        let ty = rowY + 2 + imgH + 3.5;
+        doc.setTextColor(15, 23, 42);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.6);
+        const titleOut = drawWrappedTextBlock(doc, m.card.title, x + 2.5, ty, textMaxW, 3.4, {
+          maxLines: 2,
+        });
+        ty = titleOut.nextY + 1.0;
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.8);
+        const capOut = drawWrappedTextBlock(doc, m.card.caption, x + 2.5, ty, textMaxW, 3.1, {
+          maxLines: 3,
+        });
+        ty = capOut.nextY + 1.0;
+
+        doc.setTextColor(100, 116, 139);
+        doc.setFontSize(6.1);
+        drawWrappedTextBlock(doc, m.card.metaLine, x + 2.5, ty, textMaxW, 2.8, {
+          maxLines: 2,
+        });
+      });
+
+      flow.setY(rowY + rowH + 5);
+    }
   }
 
-  // Subtle Institutional Credit Footer on Every Page
+  // Subtle Institutional Credit Footer on Every Page (reserved below marginBottom = 18 -> maxY = 279mm)
   const totalPages = doc.getNumberOfPages();
   for (let p = 1; p <= totalPages; p++) {
     doc.setPage(p);
-    doc.setFontSize(7.5);
-    doc.setFont('helvetica', 'normal');
-    doc.setTextColor(100, 116, 139);
-    doc.text(
-      `Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda | Página ${p}/${totalPages}`,
-      105,
-      291,
-      { align: 'center' },
+    drawPageFooterLine(
+      doc,
+      'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda',
+      `Página ${p}/${totalPages}`,
+      { left: marginLeft, right: marginRight },
+      12,
+      7.2,
     );
   }
 
