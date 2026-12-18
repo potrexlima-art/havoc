@@ -63,16 +63,22 @@ import {
 import { classifyAiIntent } from './lib/aiIntentRouter';
 import { askCemigAssistant, getEnvGeminiApiKey } from './lib/cemigRag';
 import {
+  cleanBase64ToUint8Array,
   collectPruningSyncPhotoDescriptors,
+  exportAndShareHavocArchive,
   exportLightweightSyncPackage,
-  exportProjectToHavocPackage,
   findConflictingProject,
-  importHavocPackage,
+  formatHavocImportSummaryMessage,
+  importInspectedHavocArchive,
+  inspectHavocArchiveBytes,
+  inspectHavocFile,
+  mergeHavocArchiveFile,
   mergeHavocPackage,
   parseHavocPackageText,
   preserveLocalPruningMedia,
   upsertServiceFromHostPackage,
   type HavocProjectPackage,
+  type InspectedHavocArchive,
 } from './lib/havocPackage';
 import {
   createHostSessionId,
@@ -224,7 +230,7 @@ export function App() {
   const [quickVoiceText, setQuickVoiceText] = useState('');
   const [quickVoiceAnswer, setQuickVoiceAnswer] = useState('');
   const [pendingImportPkg, setPendingImportPkg] = useState<{
-    pkg: HavocProjectPackage;
+    inspected: InspectedHavocArchive;
     existingName: string;
   } | null>(null);
   const quickVoiceStopRef = useRef<(() => void) | null>(null);
@@ -2231,29 +2237,26 @@ export function App() {
     const targetId = projectId ?? activeProject?.id;
     if (!targetId) return;
     try {
-      const { filename, json } = await exportProjectToHavocPackage(targetId);
-      await exportTextFileNativeOrWeb(
-        json,
-        filename,
-        'application/json;charset=utf-8',
-        `Compartilhar Pacote Havoc (${filename})`,
+      const { filename, manifest } = await exportAndShareHavocArchive(targetId);
+      showToast(
+        `Pacote "${filename}" exportado (${manifest.counts.points} pontos, ${manifest.counts.prunings} podas e ${manifest.counts.photos} fotos)!`,
       );
-      showToast(`Pacote "${filename}" exportado com fotos e dados!`);
     } catch (err) {
       showToast(
         err instanceof Error
           ? err.message
-          : 'Erro ao exportar pacote .havoc.',
+          : String(err || 'Erro ao exportar pacote .havoc.'),
       );
     }
   };
 
   const finalizeHavocImport = async (
-    pkg: HavocProjectPackage,
+    inspected: InspectedHavocArchive,
     strategy: 'REPLACE' | 'NEW_COPY',
   ) => {
     try {
-      const imported = await importHavocPackage(pkg, strategy);
+      const summary = await importInspectedHavocArchive(inspected, strategy);
+      const imported = summary.project;
       const all = await db.projects.toArray();
       setProjects(all);
       await updateSettings({ activeProjectId: imported.id });
@@ -2262,29 +2265,26 @@ export function App() {
       await loadProjectData(imported.id);
       setPendingImportPkg(null);
       setServicesModalOpen(false);
-      showToast(
-        `Serviço "${imported.name}" importado com sucesso (${pkg.data.points.length} pontos, ${pkg.data.photos.length} fotos)!`,
-      );
+      showToast(formatHavocImportSummaryMessage(summary));
     } catch (err) {
       showToast(
-        err instanceof Error ? err.message : 'Erro ao importar arquivo .havoc.',
+        err instanceof Error ? err.message : String(err || 'Erro ao importar arquivo .havoc.'),
       );
     }
   };
 
   const handleImportHavocPackage = async (file: File) => {
     try {
-      const rawText = await file.text();
-      const pkg = parseHavocPackageText(rawText);
-      const conflict = await findConflictingProject(pkg);
+      const inspected = await inspectHavocFile(file);
+      const conflict = await findConflictingProject(inspected.pkg);
       if (conflict) {
-        setPendingImportPkg({ pkg, existingName: conflict.name });
+        setPendingImportPkg({ inspected, existingName: conflict.name });
         return;
       }
-      await finalizeHavocImport(pkg, 'REPLACE');
+      await finalizeHavocImport(inspected, 'REPLACE');
     } catch (err) {
       showToast(
-        err instanceof Error ? err.message : 'Arquivo .havoc inválido.',
+        err instanceof Error ? err.message : String(err || 'Arquivo .havoc inválido.'),
       );
     }
   };
@@ -2306,19 +2306,23 @@ export function App() {
         try {
           const picked = await openFileNativeDesktop({
             dialogTitle: 'Abrir Pacote de Projeto Havoc (.havoc)',
-            filters: [{ name: 'Pacote Havoc (.havoc)', extensions: ['havoc', 'json'] }],
+            filters: [{ name: 'Pacote Havoc (.havoc)', extensions: ['havoc', 'zip', 'json'] }],
+            readAsBase64: true,
           });
           if (picked.canceled || !picked.content) return;
-          const pkg = parseHavocPackageText(picked.content);
-          const conflict = await findConflictingProject(pkg);
+          const bytes = picked.isBase64
+            ? cleanBase64ToUint8Array(picked.content)
+            : new TextEncoder().encode(picked.content);
+          const inspected = await inspectHavocArchiveBytes(bytes);
+          const conflict = await findConflictingProject(inspected.pkg);
           if (conflict) {
-            setPendingImportPkg({ pkg, existingName: conflict.name });
+            setPendingImportPkg({ inspected, existingName: conflict.name });
             return;
           }
-          await finalizeHavocImport(pkg, 'REPLACE');
+          await finalizeHavocImport(inspected, 'REPLACE');
         } catch (err) {
           showToast(
-            err instanceof Error ? err.message : 'Falha ao abrir arquivo .havoc.',
+            err instanceof Error ? err.message : String(err || 'Falha ao abrir arquivo .havoc.'),
           );
         }
         return;
@@ -2369,18 +2373,14 @@ export function App() {
   const handleMergeHavocPackageFile = async (file: File) => {
     if (!activeProject) return;
     try {
-      const rawText = await file.text();
-      const pkg = parseHavocPackageText(rawText);
-      const summary = await mergeHavocPackage(activeProject.id, pkg);
+      const summary = await mergeHavocArchiveFile(activeProject.id, file);
       const all = await db.projects.toArray();
       setProjects(all);
       await loadProjectData(activeProject.id);
-      showToast(
-        `Mesclado: +${summary.addedPoints} pontos (${summary.updatedPoints} atualizados), +${summary.addedPhotos} fotos (${summary.mergedTotalRecords} registros).`,
-      );
+      showToast(formatHavocImportSummaryMessage(summary));
     } catch (err) {
       showToast(
-        err instanceof Error ? err.message : 'Erro ao mesclar pacote .havoc.',
+        err instanceof Error ? err.message : String(err || 'Erro ao mesclar pacote .havoc.'),
       );
     }
   };
@@ -3989,15 +3989,15 @@ export function App() {
                 Serviço já existente neste dispositivo
               </h3>
               <p className="opacity-85 leading-relaxed">
-                O pacote <b>{pendingImportPkg.pkg.project.name}</b> possui o mesmo ID do serviço já salvo{' '}
-                <b>&quot;{pendingImportPkg.existingName}&quot;</b> ({pendingImportPkg.pkg.data.points.length} pontos,{' '}
-                {pendingImportPkg.pkg.data.photos.length} fotos). Como deseja importar?
+                O pacote <b>{pendingImportPkg.inspected.pkg.project.name}</b> possui o mesmo ID do serviço já salvo{' '}
+                <b>&quot;{pendingImportPkg.existingName}&quot;</b> ({pendingImportPkg.inspected.pkg.data.points.length} pontos,{' '}
+                {pendingImportPkg.inspected.pkg.data.photos.length} fotos). Como deseja importar?
               </p>
               <div className="flex flex-col sm:flex-row gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() =>
-                    void finalizeHavocImport(pendingImportPkg.pkg, 'REPLACE')
+                    void finalizeHavocImport(pendingImportPkg.inspected, 'REPLACE')
                   }
                   className="flex-1 px-3 py-2 rounded-xl bg-amber-500 text-slate-950 font-black"
                 >
@@ -4006,7 +4006,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() =>
-                    void finalizeHavocImport(pendingImportPkg.pkg, 'NEW_COPY')
+                    void finalizeHavocImport(pendingImportPkg.inspected, 'NEW_COPY')
                   }
                   className="flex-1 px-3 py-2 rounded-xl bg-sky-500 text-slate-950 font-black"
                 >

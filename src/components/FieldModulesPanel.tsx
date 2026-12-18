@@ -2582,7 +2582,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                       <input
                         ref={havocImportInputRef}
                         type="file"
-                        accept=".havoc,.json"
+                        accept=".havoc,.zip,.json,application/octet-stream,*/*"
                         className="hidden"
                         onChange={(e) => {
                           const f = e.target.files?.[0];
@@ -2605,7 +2605,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                       <input
                         ref={havocMergeInputRef}
                         type="file"
-                        accept=".havoc,.json"
+                        accept=".havoc,.zip,.json,application/octet-stream,*/*"
                         className="hidden"
                         onChange={(e) => {
                           const f = e.target.files?.[0];

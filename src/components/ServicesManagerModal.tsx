@@ -214,7 +214,7 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                   <input
                     ref={importInputRef}
                     type="file"
-                    accept=".havoc,.json"
+                    accept=".havoc,.zip,.json,application/octet-stream,*/*"
                     className="hidden"
                     onChange={async (e) => {
                       const f = e.target.files?.[0];

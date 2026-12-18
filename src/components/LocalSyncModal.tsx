@@ -15,7 +15,10 @@ import {
   parseSyncQrPayload,
   type LocalSyncHostSession,
 } from '../lib/localWifiSync';
-import { mergeHavocPackage, parseHavocPackageText } from '../lib/havocPackage';
+import {
+  formatHavocImportSummaryMessage,
+  mergeHavocArchiveFile,
+} from '../lib/havocPackage';
 
 export interface ActiveClientConnection {
   hostUrl: string;
@@ -151,15 +154,13 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({
     }
     setBusy(true);
     try {
-      const text = await file.text();
-      const pkg = parseHavocPackageText(text);
-      const res = await mergeHavocPackage(project.id, pkg);
-      const summary = `Mesclagem offline concluída: +${res.addedPoints} pontos novos, ${res.updatedPoints} atualizados, +${res.addedPhotos} fotos.`;
+      const res = await mergeHavocArchiveFile(project.id, file);
+      const summary = formatHavocImportSummaryMessage(res);
       setLocalStatusMsg(summary);
       await onMergedProjectData(summary);
     } catch (err) {
       setLocalStatusMsg(
-        `Erro ao mesclar .havoc: ${err instanceof Error ? err.message : 'arquivo inválido'}`,
+        `Erro ao mesclar .havoc: ${err instanceof Error ? err.message : String(err)}`,
       );
     } finally {
       setBusy(false);
@@ -429,7 +430,7 @@ export const LocalSyncModal: React.FC<LocalSyncModalProps> = ({
             <input
               ref={mergeFileRef}
               type="file"
-              accept=".havoc,.json"
+              accept=".havoc,.zip,.json,application/octet-stream,*/*"
               onChange={(e) => void handleMergeOfflineFile(e)}
               className="hidden"
             />

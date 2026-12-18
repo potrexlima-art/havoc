@@ -1,3 +1,7 @@
+import JSZip from 'jszip';
+import { Capacitor } from '@capacitor/core';
+import { Directory, Filesystem } from '@capacitor/filesystem';
+import { Share, type ShareOptions } from '@capacitor/share';
 import { db } from '../db/database';
 import {
   deleteProjectCascade,
@@ -12,7 +16,11 @@ import {
   persistPhotoBytesToMediaDir,
   readPhotoDataUrlFromDisk,
 } from './nativeCameraService';
-import { Capacitor } from '@capacitor/core';
+import {
+  isElectronDesktop,
+  persistPhotoToDesktopStorage,
+  saveFileNativeDesktop,
+} from '../utils/nativePlatform';
 import type {
   ChatMessage,
   ClearanceRecord,
@@ -50,9 +58,11 @@ export interface PruningSyncPhotoDescriptor {
   dataUrl?: string;
 }
 
+export const HAVOC_BINARY_CHUNK_BYTES = 262144 * 3; // 786.432 bytes (múltiplo exato de 3)
+
 export interface HavocProjectPackage {
   format: 'HAVOC_PROJECT_PACKAGE';
-  version: 1;
+  version: 1 | 2;
   serviceId?: string;
   syncHeader?: SyncPackageHeader;
   exportedAt: string;
@@ -84,6 +94,46 @@ export interface HavocProjectPackage {
       }>;
     }>;
   };
+}
+
+export interface HavocArchiveManifest {
+  format: 'HAVOC_ARCHIVE_ZIP';
+  version: 2;
+  serviceId: string;
+  serviceName: string;
+  exportedAt: string;
+  counts: {
+    points: number;
+    spans: number;
+    fences: number;
+    prunings: number;
+    photos: number;
+    pointPhotos: number;
+    pruningPhotos: number;
+  };
+  files: {
+    data: 'dados.json';
+    photosDir: 'fotos/';
+    photoEntries: string[];
+  };
+}
+
+export interface InspectedHavocArchive {
+  pkg: HavocProjectPackage;
+  manifest?: HavocArchiveManifest;
+  zip?: JSZip;
+  isZipArchive: boolean;
+}
+
+export interface HavocImportSummary {
+  project: Project;
+  pointsCount: number;
+  pruningsCount: number;
+  photosSaved: number;
+  addedPoints?: number;
+  updatedPoints?: number;
+  addedPhotos?: number;
+  mergedTotalRecords?: number;
 }
 
 export function buildHavocPackageObject(
@@ -401,7 +451,7 @@ export function parseHavocPackageText(rawText: string): HavocProjectPackage {
 
   return {
     format: 'HAVOC_PROJECT_PACKAGE',
-    version: 1,
+    version: obj.version === 2 ? 2 : 1,
     serviceId: typeof obj.serviceId === 'string' ? obj.serviceId : obj.project.id,
     syncHeader:
       obj.syncHeader &&
@@ -507,6 +557,7 @@ async function persistImportedPhotosLocally(
 export async function importHavocPackage(
   pkg: HavocProjectPackage,
   strategy: 'REPLACE' | 'NEW_COPY' = 'NEW_COPY',
+  preAllocatedProjectId?: string,
 ): Promise<Project> {
   const now = new Date().toISOString();
 
@@ -625,7 +676,7 @@ export async function importHavocPackage(
 
   // NEW_COPY: generate fresh projectId and remap all internal references
   const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-  const newProjectId = `proj-${Date.now()}`;
+  const newProjectId = preAllocatedProjectId || `proj-${Date.now()}`;
   const existingSameId = await db.projects.get(pkg.project.id);
 
   const importedProject: Project = {
@@ -1269,18 +1320,20 @@ export async function mergeHavocPackage(
     ...(pkg.project.croquiSettings?.labelOffsets ?? {}),
   };
 
+  const mergedCroquiSettings = {
+    basemapMode: 'SATELLITE' as const,
+    satOpacity: 0.78,
+    showGrid: true,
+    showPrunings: true,
+    showClearances: true,
+    ...(localProject.croquiSettings ?? {}),
+    ...(pkg.project.croquiSettings ?? {}),
+    labelOffsets: mergedLabelOffsets,
+  };
+
   const mergedProject: Project = {
     ...localProject,
-    croquiSettings: {
-      ...(localProject.croquiSettings ?? {
-        basemapMode: 'SATELLITE',
-        satOpacity: 0.78,
-        showGrid: true,
-        showPrunings: true,
-        showClearances: true,
-      }),
-      labelOffsets: mergedLabelOffsets,
-    },
+    croquiSettings: mergedCroquiSettings,
     updatedAt: now,
   };
 
@@ -1341,4 +1394,740 @@ export async function mergeHavocPackage(
     addedPhotos: photosRes.added,
     mergedTotalRecords,
   };
+}
+
+// ============================================================================
+// Pacote .havoc Completo em ZIP (manifest.json + dados.json + fotos/*)
+// ============================================================================
+
+function uint8ArrayToCleanBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+  }
+  return btoa(parts.join(''));
+}
+
+export function cleanBase64ToUint8Array(raw: string): Uint8Array {
+  const trimmed = raw.trim();
+  const commaIdx = trimmed.indexOf(',');
+  const cleaned = (
+    commaIdx >= 0 && trimmed.slice(0, commaIdx).includes(';base64')
+      ? trimmed.slice(commaIdx + 1)
+      : trimmed
+  ).replace(/\s+/g, '');
+  const binary = atob(cleaned);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/**
+ * Grava `Uint8Array` no Filesystem do Capacitor em fatias múltiplas exatas de 3 bytes
+ * (786.432 bytes), sem `Encoding.UTF8`, aguardando cada `appendFile` em sequência.
+ */
+export async function writeUint8ArrayInChunksToFilesystem(
+  path: string,
+  directory: Directory,
+  bytes: Uint8Array,
+  options?: { cleanBeforeWrite?: boolean; recursive?: boolean },
+): Promise<string> {
+  if (options?.cleanBeforeWrite) {
+    await Filesystem.deleteFile({ path, directory }).catch(() => {});
+  }
+  if (bytes.byteLength === 0) {
+    const res = await Filesystem.writeFile({
+      path,
+      data: '',
+      directory,
+      recursive: options?.recursive,
+    });
+    return res.uri;
+  }
+
+  let firstUri = '';
+  for (let offset = 0; offset < bytes.byteLength; offset += HAVOC_BINARY_CHUNK_BYTES) {
+    const end = Math.min(offset + HAVOC_BINARY_CHUNK_BYTES, bytes.byteLength);
+    const chunkBase64 = uint8ArrayToCleanBase64(bytes.subarray(offset, end));
+    if (offset === 0) {
+      const res = await Filesystem.writeFile({
+        path,
+        data: chunkBase64,
+        directory,
+        recursive: options?.recursive,
+      });
+      firstUri = res.uri;
+    } else {
+      await Filesystem.appendFile({
+        path,
+        data: chunkBase64,
+        directory,
+      });
+    }
+  }
+  return firstUri;
+}
+
+async function readPhotoBytesOneByOne(photo: {
+  id: string;
+  dataUrl?: string;
+  relativePath?: string;
+  localFileUri?: string;
+  fileName?: string;
+  projectId?: string;
+}): Promise<Uint8Array | null> {
+  if (photo.dataUrl && photo.dataUrl.startsWith('data:image/')) {
+    try {
+      return cleanBase64ToUint8Array(photo.dataUrl);
+    } catch {
+      return null;
+    }
+  }
+  const diskUrl = await readPhotoDataUrlFromDisk(photo);
+  if (!diskUrl) return null;
+  try {
+    return cleanBase64ToUint8Array(diskUrl);
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeArchivePhotoFileName(raw: string, fallbackId: string): string {
+  const base = (raw || '').split(/[\\/]/).pop() || '';
+  const cleaned = base.replace(/[^a-zA-Z0-9._-]/g, '_');
+  if (cleaned) {
+    return /\.(jpe?g|png|webp)$/i.test(cleaned) ? cleaned : `${cleaned}.jpg`;
+  }
+  const safeId = (fallbackId || 'foto').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `${safeId}.jpg`;
+}
+
+export async function exportProjectToHavocArchive(projectId: string): Promise<{
+  filename: string;
+  bytes: Uint8Array;
+  manifest: HavocArchiveManifest;
+  pkg: HavocProjectPackage;
+}> {
+  const project = await db.projects.get(projectId);
+  if (!project) {
+    throw new Error('Serviço não encontrado para exportação.');
+  }
+  const data = await loadIsolatedProjectData(projectId);
+  const zip = new JSZip();
+  const usedNames = new Set<string>();
+  const photoEntries: string[] = [];
+
+  const allocateArchivePhotoPath = (
+    preferredName: string,
+    fallbackId: string,
+    prefix = '',
+  ): string => {
+    const baseName = sanitizeArchivePhotoFileName(preferredName, fallbackId);
+    const prefixed = prefix && !baseName.toLowerCase().startsWith(prefix.toLowerCase())
+      ? `${prefix}${baseName}`
+      : baseName;
+    let candidate = prefixed;
+    let counter = 2;
+    while (usedNames.has(candidate.toLowerCase())) {
+      const dotIdx = prefixed.lastIndexOf('.');
+      if (dotIdx > 0) {
+        candidate = `${prefixed.slice(0, dotIdx)}_${counter}${prefixed.slice(dotIdx)}`;
+      } else {
+        candidate = `${prefixed}_${counter}.jpg`;
+      }
+      counter++;
+    }
+    usedNames.add(candidate.toLowerCase());
+    return `fotos/${candidate}`;
+  };
+
+  let pointPhotosCount = 0;
+  const archivedPointPhotoIds = new Set<string>();
+  const cleanPhotos: FieldPhoto[] = [];
+
+  for (const ph of data.photos) {
+    const bytes = await readPhotoBytesOneByOne(ph);
+    if (bytes && bytes.byteLength > 0) {
+      const archivePath = allocateArchivePhotoPath(
+        ph.fileName || '',
+        ph.id,
+      );
+      zip.file(archivePath, bytes, { compression: 'STORE' });
+      photoEntries.push(archivePath);
+      pointPhotosCount++;
+      archivedPointPhotoIds.add(ph.id);
+      const archivedPh: FieldPhoto & { archivePath?: string } = {
+        ...ph,
+        dataUrl: '',
+        thumbnailDataUrl: '',
+        localFileUri: undefined,
+        archivePath,
+      };
+      cleanPhotos.push(archivedPh);
+    } else {
+      cleanPhotos.push(ph);
+    }
+  }
+
+  const cleanPoints: SurveyPoint[] = data.points.map((pt) =>
+    pt.photos && pt.photos.length > 0
+      ? {
+          ...pt,
+          photos: pt.photos.map((ref) =>
+            archivedPointPhotoIds.has(ref.id)
+              ? {
+                  ...ref,
+                  uri: undefined,
+                  displayUrl: undefined,
+                }
+              : ref,
+          ),
+        }
+      : pt,
+  );
+
+  let pruningPhotosCount = 0;
+  const cleanPrunings: PruningRecord[] = [];
+  for (const pd of data.prunings) {
+    const rawList = getPruningPhotos(pd);
+    const nextList: NonNullable<PruningRecord['photos']> = [];
+    let anyArchived = false;
+    for (const ph of rawList) {
+      const bytes = await readPhotoBytesOneByOne({
+        id: ph.id,
+        dataUrl: ph.dataUrl,
+        relativePath: ph.relativePath,
+        localFileUri: ph.localFileUri,
+        fileName: ph.fileName,
+        projectId: ph.projectId || pd.projectId || projectId,
+      });
+      if (bytes && bytes.byteLength > 0) {
+        const archivePath = allocateArchivePhotoPath(
+          ph.fileName || `${pd.code || 'PODA'}_${ph.id}.jpg`,
+          ph.id,
+          'poda_',
+        );
+        zip.file(archivePath, bytes, { compression: 'STORE' });
+        photoEntries.push(archivePath);
+        pruningPhotosCount++;
+        anyArchived = true;
+        const lightItem = {
+          ...ph,
+          dataUrl: '',
+          thumbnailDataUrl: undefined,
+          localFileUri: undefined,
+          displayUrl: undefined,
+          archivePath,
+        };
+        nextList.push(lightItem);
+      } else {
+        nextList.push(ph);
+      }
+    }
+
+    cleanPrunings.push({
+      ...pd,
+      photos: nextList.length > 0 ? nextList : pd.photos,
+      photoDataUrl: anyArchived ? undefined : pd.photoDataUrl,
+      photoThumbnailDataUrl: anyArchived ? undefined : pd.photoThumbnailDataUrl,
+      photoLocalFileUri: anyArchived ? undefined : pd.photoLocalFileUri,
+    });
+  }
+
+  const dadosPkg: HavocProjectPackage = {
+    ...buildHavocPackageObject(project, {
+      ...data,
+      points: cleanPoints,
+      photos: cleanPhotos,
+      prunings: cleanPrunings,
+    }),
+    version: 2,
+  };
+
+  const manifest: HavocArchiveManifest = {
+    format: 'HAVOC_ARCHIVE_ZIP',
+    version: 2,
+    serviceId: project.id,
+    serviceName: project.name,
+    exportedAt: dadosPkg.exportedAt,
+    counts: {
+      points: cleanPoints.length,
+      spans: data.spans.length,
+      fences: (data.fences ?? []).length,
+      prunings: cleanPrunings.length,
+      photos: pointPhotosCount + pruningPhotosCount,
+      pointPhotos: pointPhotosCount,
+      pruningPhotos: pruningPhotosCount,
+    },
+    files: {
+      data: 'dados.json',
+      photosDir: 'fotos/',
+      photoEntries,
+    },
+  };
+
+  zip.file('manifest.json', JSON.stringify(manifest, null, 2), {
+    compression: 'DEFLATE',
+  });
+  zip.file('dados.json', JSON.stringify(dadosPkg), {
+    compression: 'DEFLATE',
+  });
+
+  const bytes = await zip.generateAsync({
+    type: 'uint8array',
+    compression: 'STORE',
+  });
+  const filename = buildServiceExportFilename(project.name, '', 'havoc');
+  return { filename, bytes, manifest, pkg: dadosPkg };
+}
+
+export async function exportAndShareHavocArchive(projectId: string): Promise<{
+  filename: string;
+  manifest: HavocArchiveManifest;
+  savedPath: string;
+}> {
+  const { filename, bytes, manifest } = await exportProjectToHavocArchive(projectId);
+  const safeFileName = (filename || 'servico.havoc').replace(/[\\/]+/g, '_');
+
+  if (Capacitor.isNativePlatform()) {
+    await Filesystem.deleteFile({
+      path: safeFileName,
+      directory: Directory.Cache,
+    }).catch(() => {});
+
+    const fallbackUri = await writeUint8ArrayInChunksToFilesystem(
+      safeFileName,
+      Directory.Cache,
+      bytes,
+      { cleanBeforeWrite: false },
+    );
+
+    const stat = await Filesystem.stat({
+      path: safeFileName,
+      directory: Directory.Cache,
+    });
+    if (!stat || typeof stat.size !== 'number' || stat.size <= 0) {
+      throw new Error(
+        `Falha ao validar pacote ${safeFileName} no cache (tamanho 0).`,
+      );
+    }
+
+    const { uri } = await Filesystem.getUri({
+      path: safeFileName,
+      directory: Directory.Cache,
+    }).catch(() => ({ uri: fallbackUri }));
+
+    try {
+      await Share.share({
+        title: safeFileName,
+        url: uri,
+        files: [uri],
+        dialogTitle: `Compartilhar Pacote Havoc (${safeFileName})`,
+        mimeType: 'application/octet-stream',
+      } as ShareOptions & { mimeType?: string });
+    } catch {
+      // Usuário cancelou ou fechou a folha de compartilhamento; arquivo já validado no Cache
+    }
+
+    return {
+      filename: safeFileName,
+      manifest,
+      savedPath: `Cache/${safeFileName}`,
+    };
+  }
+
+  if (isElectronDesktop()) {
+    const res = await saveFileNativeDesktop({
+      filename: safeFileName,
+      content: uint8ArrayToCleanBase64(bytes),
+      isBase64: true,
+      dialogTitle: `Exportar Pacote Havoc (${safeFileName})`,
+      filters: [{ name: 'Pacote Havoc (.havoc)', extensions: ['havoc'] }],
+      revealInFolder: true,
+    });
+    return {
+      filename: safeFileName,
+      manifest,
+      savedPath: res.filePath || safeFileName,
+    };
+  }
+
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy], { type: 'application/octet-stream' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = safeFileName;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  setTimeout(() => {
+    if (anchor.parentNode) {
+      anchor.parentNode.removeChild(anchor);
+    }
+    URL.revokeObjectURL(url);
+  }, 1500);
+
+  return {
+    filename: safeFileName,
+    manifest,
+    savedPath: safeFileName,
+  };
+}
+
+export async function inspectHavocArchiveBytes(
+  bytes: Uint8Array,
+): Promise<InspectedHavocArchive> {
+  const isZipMagic =
+    bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+
+  if (isZipMagic) {
+    const zip = await JSZip.loadAsync(bytes);
+    const dataFile = zip.file('dados.json');
+    if (!dataFile) {
+      throw new Error(
+        'Arquivo .havoc inválido: dados.json ausente no pacote.',
+      );
+    }
+    const dadosText = await dataFile.async('string');
+    const pkg = parseHavocPackageText(dadosText);
+
+    let manifest: HavocArchiveManifest | undefined;
+    const manifestFile = zip.file('manifest.json');
+    if (manifestFile) {
+      try {
+        manifest = JSON.parse(
+          await manifestFile.async('string'),
+        ) as HavocArchiveManifest;
+      } catch {
+        manifest = undefined;
+      }
+    }
+    return { pkg, manifest, zip, isZipArchive: true };
+  }
+
+  const text = new TextDecoder().decode(bytes);
+  const pkg = parseHavocPackageText(text);
+  return { pkg, isZipArchive: false };
+}
+
+export async function inspectHavocFile(
+  file: File,
+): Promise<InspectedHavocArchive> {
+  const buffer = await file.arrayBuffer();
+  return inspectHavocArchiveBytes(new Uint8Array(buffer));
+}
+
+async function extractSingleZipPhotoToDataDir(
+  zip: JSZip,
+  archivePath: string,
+  targetRelativePath: string,
+  photoIdForDesktop: string,
+): Promise<{
+  localFileUri?: string;
+  relativePath: string;
+  dataUrl?: string;
+  displayUrl?: string;
+  savedCounted: boolean;
+  skippedExisting: boolean;
+} | null> {
+  const entry = zip.file(archivePath);
+  if (!entry) return null;
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const existing = await Filesystem.stat({
+        path: targetRelativePath,
+        directory: Directory.Data,
+      });
+      if (existing && typeof existing.size === 'number' && existing.size > 0) {
+        const { uri } = await Filesystem.getUri({
+          path: targetRelativePath,
+          directory: Directory.Data,
+        });
+        return {
+          localFileUri: uri,
+          relativePath: targetRelativePath,
+          displayUrl: Capacitor.convertFileSrc(uri),
+          savedCounted: true,
+          skippedExisting: true,
+        };
+      }
+    } catch {
+      // Ainda não existe; prosseguir com escrita
+    }
+
+    let photoBytes: Uint8Array | null = await entry.async('uint8array');
+    const parentIdx = targetRelativePath.lastIndexOf('/');
+    if (parentIdx > 0) {
+      await Filesystem.mkdir({
+        path: targetRelativePath.slice(0, parentIdx),
+        directory: Directory.Data,
+        recursive: true,
+      }).catch(() => {});
+    }
+    const writtenUri = await writeUint8ArrayInChunksToFilesystem(
+      targetRelativePath,
+      Directory.Data,
+      photoBytes,
+      { cleanBeforeWrite: false, recursive: true },
+    );
+    photoBytes = null;
+    return {
+      localFileUri: writtenUri,
+      relativePath: targetRelativePath,
+      displayUrl: Capacitor.convertFileSrc(writtenUri),
+      savedCounted: true,
+      skippedExisting: false,
+    };
+  }
+
+  let photoBytes: Uint8Array | null = await entry.async('uint8array');
+  const dataUrl = `data:image/jpeg;base64,${uint8ArrayToCleanBase64(photoBytes)}`;
+  photoBytes = null;
+
+  if (isElectronDesktop()) {
+    const uri = await persistPhotoToDesktopStorage(photoIdForDesktop, dataUrl);
+    return {
+      localFileUri: uri,
+      relativePath: targetRelativePath,
+      dataUrl,
+      displayUrl: dataUrl,
+      savedCounted: true,
+      skippedExisting: false,
+    };
+  }
+
+  return {
+    relativePath: targetRelativePath,
+    dataUrl,
+    displayUrl: dataUrl,
+    savedCounted: true,
+    skippedExisting: false,
+  };
+}
+
+export async function hydratePackageFromZipPhotos(
+  inspected: InspectedHavocArchive,
+  targetProjectId: string,
+): Promise<{ pkg: HavocProjectPackage; photosSaved: number }> {
+  if (!inspected.zip) {
+    const legacyPointPhotos = inspected.pkg.data.photos.filter(
+      (p) => Boolean(p.dataUrl || p.localFileUri),
+    ).length;
+    const legacyPruningPhotos = inspected.pkg.data.prunings.reduce(
+      (acc, pd) =>
+        acc +
+        getPruningPhotos(pd).filter((p) => Boolean(p.dataUrl || p.localFileUri))
+          .length,
+      0,
+    );
+    return {
+      pkg: inspected.pkg,
+      photosSaved: legacyPointPhotos + legacyPruningPhotos,
+    };
+  }
+
+  const safeServiceId = (targetProjectId || 'srv').replace(/[^a-zA-Z0-9_-]/g, '_');
+  let photosSaved = 0;
+
+  const hydratedPhotos: FieldPhoto[] = [];
+  for (const ph of inspected.pkg.data.photos) {
+    const phWithArchive = ph as FieldPhoto & { archivePath?: string };
+    const candidatePaths = [
+      phWithArchive.archivePath,
+      ph.fileName ? `fotos/${ph.fileName}` : undefined,
+      `fotos/${ph.id}.jpg`,
+    ].filter((v): v is string => Boolean(v));
+
+    let extracted: Awaited<ReturnType<typeof extractSingleZipPhotoToDataDir>> = null;
+    let resolvedFileName = sanitizeArchivePhotoFileName(ph.fileName || '', ph.id);
+    for (const candidate of candidatePaths) {
+      resolvedFileName = sanitizeArchivePhotoFileName(
+        ph.fileName || candidate.split('/').pop() || '',
+        ph.id,
+      );
+      const targetRelativePath = `havoc_media/${safeServiceId}/${resolvedFileName}`;
+      extracted = await extractSingleZipPhotoToDataDir(
+        inspected.zip,
+        candidate,
+        targetRelativePath,
+        ph.id,
+      );
+      if (extracted) break;
+    }
+
+    const cleanPh: FieldPhoto & { archivePath?: string } = { ...phWithArchive };
+    delete cleanPh.archivePath;
+    if (extracted) {
+      photosSaved++;
+      hydratedPhotos.push({
+        ...cleanPh,
+        projectId: targetProjectId,
+        fileName: resolvedFileName,
+        relativePath: extracted.relativePath,
+        localFileUri: extracted.localFileUri ?? cleanPh.localFileUri,
+        dataUrl: extracted.dataUrl ?? '',
+        thumbnailDataUrl:
+          extracted.displayUrl ?? cleanPh.thumbnailDataUrl ?? '',
+      });
+    } else {
+      hydratedPhotos.push({ ...cleanPh, projectId: targetProjectId });
+    }
+  }
+
+  const photoById = new Map(hydratedPhotos.map((p) => [p.id, p]));
+  const hydratedPoints: SurveyPoint[] = inspected.pkg.data.points.map((pt) =>
+    pt.photos && pt.photos.length > 0
+      ? {
+          ...pt,
+          photos: pt.photos.map((ref) => {
+            const mat = photoById.get(ref.id);
+            if (!mat) return ref;
+            return {
+              ...ref,
+              fileName: mat.fileName ?? ref.fileName,
+              relativePath: mat.relativePath ?? ref.relativePath,
+              uri: mat.localFileUri ?? ref.uri,
+              displayUrl: mat.thumbnailDataUrl || mat.dataUrl || ref.displayUrl,
+            };
+          }),
+        }
+      : pt,
+  );
+
+  const hydratedPrunings: PruningRecord[] = [];
+  for (const pd of inspected.pkg.data.prunings) {
+    const rawList = getPruningPhotos(pd);
+    const nextList: NonNullable<PruningRecord['photos']> = [];
+    for (const ph of rawList) {
+      const phWithArchive = ph as (typeof rawList)[number] & {
+        archivePath?: string;
+      };
+      const candidatePaths = [
+        phWithArchive.archivePath,
+        ph.fileName ? `fotos/poda_${ph.fileName}` : undefined,
+        ph.fileName ? `fotos/${ph.fileName}` : undefined,
+        `fotos/poda_${ph.id}.jpg`,
+        `fotos/${ph.id}.jpg`,
+      ].filter((v): v is string => Boolean(v));
+
+      let extracted: Awaited<ReturnType<typeof extractSingleZipPhotoToDataDir>> = null;
+      let resolvedFileName = sanitizeArchivePhotoFileName(
+        ph.fileName || '',
+        ph.id,
+      );
+      for (const candidate of candidatePaths) {
+        resolvedFileName = sanitizeArchivePhotoFileName(
+          ph.fileName || candidate.split('/').pop() || '',
+          ph.id,
+        );
+        const targetRelativePath = `havoc_media/${safeServiceId}/podas/${resolvedFileName}`;
+        extracted = await extractSingleZipPhotoToDataDir(
+          inspected.zip,
+          candidate,
+          targetRelativePath,
+          ph.id,
+        );
+        if (extracted) break;
+      }
+
+      const cleanItem: (typeof rawList)[number] & { archivePath?: string } = {
+        ...phWithArchive,
+      };
+      delete cleanItem.archivePath;
+      if (extracted) {
+        photosSaved++;
+        nextList.push({
+          ...cleanItem,
+          projectId: targetProjectId,
+          fileName: resolvedFileName,
+          relativePath: extracted.relativePath,
+          localFileUri: extracted.localFileUri ?? cleanItem.localFileUri,
+          dataUrl: extracted.dataUrl ?? '',
+          displayUrl: extracted.displayUrl ?? cleanItem.displayUrl,
+          thumbnailDataUrl:
+            extracted.displayUrl ?? cleanItem.thumbnailDataUrl,
+        });
+      } else {
+        nextList.push({ ...cleanItem, projectId: targetProjectId });
+      }
+    }
+
+    const first = nextList[0];
+    hydratedPrunings.push({
+      ...pd,
+      projectId: targetProjectId,
+      photos: nextList.length > 0 ? nextList : pd.photos,
+      photoFileName: first?.fileName ?? pd.photoFileName,
+      photoRelativePath: first?.relativePath ?? pd.photoRelativePath,
+      photoLocalFileUri: first?.localFileUri ?? pd.photoLocalFileUri,
+      photoDataUrl: first?.dataUrl || pd.photoDataUrl,
+      photoThumbnailDataUrl:
+        first?.thumbnailDataUrl || first?.displayUrl || pd.photoThumbnailDataUrl,
+    });
+  }
+
+  return {
+    pkg: {
+      ...inspected.pkg,
+      data: {
+        ...inspected.pkg.data,
+        points: hydratedPoints,
+        photos: hydratedPhotos,
+        prunings: hydratedPrunings,
+      },
+    },
+    photosSaved,
+  };
+}
+
+export async function mergeHavocArchiveFile(
+  targetProjectId: string,
+  file: File,
+): Promise<HavocImportSummary> {
+  const inspected = await inspectHavocFile(file);
+  const hydrated = await hydratePackageFromZipPhotos(inspected, targetProjectId);
+  const res = await mergeHavocPackage(targetProjectId, hydrated.pkg);
+  return {
+    project: res.project,
+    pointsCount: hydrated.pkg.data.points.length,
+    pruningsCount: hydrated.pkg.data.prunings.length,
+    photosSaved: hydrated.photosSaved,
+    addedPoints: res.addedPoints,
+    updatedPoints: res.updatedPoints,
+    addedPhotos: res.addedPhotos,
+    mergedTotalRecords: res.mergedTotalRecords,
+  };
+}
+
+export async function importInspectedHavocArchive(
+  inspected: InspectedHavocArchive,
+  strategy: 'REPLACE' | 'NEW_COPY',
+): Promise<HavocImportSummary> {
+  const targetProjectId =
+    strategy === 'NEW_COPY' ? `proj-${Date.now()}` : inspected.pkg.project.id;
+  const hydrated = await hydratePackageFromZipPhotos(inspected, targetProjectId);
+  const imported = await importHavocPackage(
+    hydrated.pkg,
+    strategy,
+    strategy === 'NEW_COPY' ? targetProjectId : undefined,
+  );
+  return {
+    project: imported,
+    pointsCount: hydrated.pkg.data.points.length,
+    pruningsCount: hydrated.pkg.data.prunings.length,
+    photosSaved: hydrated.photosSaved,
+  };
+}
+
+export function formatHavocImportSummaryMessage(
+  summary: Pick<HavocImportSummary, 'pointsCount' | 'pruningsCount' | 'photosSaved'>,
+): string {
+  return `Pacote importado: ${summary.pointsCount} pontos, ${summary.pruningsCount} podas e ${summary.photosSaved} fotos salvas`;
 }
