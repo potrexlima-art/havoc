@@ -118,6 +118,7 @@ import {
   exportTextFileNativeOrWeb,
 } from '../lib/exporters/exportFileHelper';
 import { SurveyorProfileTab } from './SurveyorProfileTab';
+import { LicenseStatusCard } from './LicenseStatusCard';
 import { PhotoGalleryEditor } from './PhotoGalleryEditor';
 import { PhotoExportPanel } from './PhotoExportPanel';
 import { savePhotoToGallery } from '../utils/savePhotoToGallery';
@@ -2917,6 +2918,8 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                 />
               </div>
             )}
+
+            <LicenseStatusCard cardBg={cardBg} />
 
             {/* Sobre o App & Créditos Oficiais */}
             <div className={`rounded-2xl border p-4 space-y-1.5 text-center ${cardBg}`}>

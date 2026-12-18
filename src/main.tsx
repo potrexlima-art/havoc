@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App';
+import { ActivationGate } from './components/ActivationGate';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import './index.css';
 
@@ -133,7 +134,9 @@ try {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary title="Erro Crítico no Havoc">
-      <App />
+      <ActivationGate>
+        <App />
+      </ActivationGate>
     </ErrorBoundary>
   </StrictMode>,
 );

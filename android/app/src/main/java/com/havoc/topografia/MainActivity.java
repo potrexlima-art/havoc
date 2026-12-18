@@ -13,6 +13,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(LocalSyncPlugin.class);
+        registerPlugin(DeviceLicensePlugin.class);
         super.onCreate(savedInstanceState);
 
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(

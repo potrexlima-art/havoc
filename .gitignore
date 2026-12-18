@@ -26,3 +26,6 @@ android/.idea/
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+# Admin-only offline keygen (never include in public repo or APK)
+admin/
