@@ -161,6 +161,12 @@ import {
   type ActiveClientConnection,
 } from './components/LocalSyncModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { ExportQuickPickModal } from './components/ExportQuickPickModal';
+import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
+import {
+  buildPdfQuickExportOptions,
+  buildPhotoQuickExportOptions,
+} from './lib/quickExportActions';
 import type {
   AppSettings,
   ChatMessage,
@@ -229,6 +235,9 @@ export function App() {
   });
   const [servicesModalOpen, setServicesModalOpen] = useState(false);
   const [localSyncOpen, setLocalSyncOpen] = useState(false);
+  const [quickExportMenu, setQuickExportMenu] = useState<'PDF' | 'PHOTOS' | null>(null);
+  const [quickExportBusyLabel, setQuickExportBusyLabel] = useState('');
+  const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
   const [voiceDraft, setVoiceDraft] = useState<ParsedVoiceCommand | null>(null);
   const [quickVoiceOpen, setQuickVoiceOpen] = useState(false);
   const [quickVoiceListening, setQuickVoiceListening] = useState(false);
@@ -1771,7 +1780,9 @@ export function App() {
         captureModalOpen ||
         localSyncOpen ||
         pendingImportPkg ||
-        completedServicePrompt,
+        completedServicePrompt ||
+        quickExportMenu !== null ||
+        shortcutsHelpOpen,
     );
     document.body.classList.toggle('havoc-modal-open', anyModalOpen);
     return () => {
@@ -1783,7 +1794,65 @@ export function App() {
     localSyncOpen,
     pendingImportPkg,
     completedServicePrompt,
+    quickExportMenu,
+    shortcutsHelpOpen,
   ]);
+
+  // Atalhos globais para menu rápido de PDFs (Ctrl+Shift+P), Fotos (Ctrl+Shift+Z) e ajuda (? / F1)
+  useEffect(() => {
+    const onGlobalShortcut = (e: KeyboardEvent) => {
+      if (quickExportMenu !== null || shortcutsHelpOpen) {
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const keyLower = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && keyLower === 'p') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === 'function') {
+          e.stopImmediatePropagation();
+        }
+        setShortcutsHelpOpen(false);
+        setQuickExportMenu('PDF');
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && keyLower === 'z') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === 'function') {
+          e.stopImmediatePropagation();
+        }
+        setShortcutsHelpOpen(false);
+        setQuickExportMenu('PHOTOS');
+        return;
+      }
+      if (
+        e.key === 'F1' ||
+        (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey)
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === 'function') {
+          e.stopImmediatePropagation();
+        }
+        setQuickExportMenu(null);
+        setShortcutsHelpOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onGlobalShortcut, true);
+    return () => {
+      window.removeEventListener('keydown', onGlobalShortcut, true);
+    };
+  }, [quickExportMenu, shortcutsHelpOpen]);
 
   const handleSelectProject = async (projectId: string) => {
     if (syncRoleRef.current === 'CLIENT') {
@@ -4279,6 +4348,68 @@ export function App() {
           }}
         />
       )}
+      {activeProject && quickExportMenu && (
+        <ExportQuickPickModal
+          isOpen
+          sunlightMode={settings.sunlightMode}
+          busyLabel={quickExportBusyLabel}
+          title={
+            quickExportMenu === 'PDF'
+              ? 'Exportação Rápida — PDFs'
+              : 'Exportação Rápida — Fotos (.ZIP)'
+          }
+          subtitle={activeProject.name}
+          options={(() => {
+            const ctx = {
+              bundle: {
+                project: activeProject,
+                points,
+                spans,
+                fences,
+                annotations,
+                photos,
+                prunings,
+                serviceDrops,
+                clearances,
+                manualSketches,
+                vectorDrawings,
+                technicalSections,
+                highwayOccupations,
+                transmissionCrossings,
+                cemigBlocks,
+                croquiSnapshotDataUrl: croquiSnapshot || undefined,
+              },
+              croquiSnapshot,
+              satelliteProvider: settings.satelliteProvider ?? 'GOOGLE_HYBRID',
+              includeKmlInPdf: true,
+              includePhotoWatermark: true,
+              onProgress: (label: string) => setQuickExportBusyLabel(label),
+              onComplete: (msg: string) => {
+                setQuickExportBusyLabel('');
+                setQuickExportMenu(null);
+                showToast(msg);
+              },
+              onError: (msg: string) => {
+                setQuickExportBusyLabel('');
+                showToast(msg);
+              },
+            };
+            return quickExportMenu === 'PDF'
+              ? buildPdfQuickExportOptions(ctx)
+              : buildPhotoQuickExportOptions(ctx);
+          })()}
+          onClose={() => {
+            setQuickExportBusyLabel('');
+            setQuickExportMenu(null);
+          }}
+        />
+      )}
+
+      <ShortcutsHelpModal
+        isOpen={shortcutsHelpOpen}
+        sunlightMode={settings.sunlightMode}
+        onClose={() => setShortcutsHelpOpen(false)}
+      />
     </div>
   );
 }
