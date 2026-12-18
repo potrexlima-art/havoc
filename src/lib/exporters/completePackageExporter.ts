@@ -50,6 +50,11 @@ import {
   drawPageFooterLine,
   drawWrappedTextBlock,
 } from './pdfLayoutHelper';
+import {
+  computeContainRect,
+  computeWorldCroquiBoundingBox,
+  shouldUseLandscapeForCroqui,
+} from './croquiAutoFit';
 import { dataUrlToUint8Array, type ExportBundle } from './types';
 
 export {
@@ -391,95 +396,183 @@ export function generateTechnicalQuantitativePdfBlob(bundle: ExportBundle): Blob
   }
 
   y += 3;
-  ensureSpace(88);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.text('2. CROQUI ESQUEMÁTICO DA REDE (ENQUADRAMENTO TOTAL / FITBOUNDS)', 10, y);
-  y += 4;
-  {
-    const bx = 10;
-    const by = y;
-    const bw = 190;
-    const bh = 78;
+  const worldBox = computeWorldCroquiBoundingBox(bundle, {
+    paddingRatio: 0.10,
+    minSpanM: 20,
+  });
+  const useLandscapeCroqui = Boolean(
+    worldBox && shouldUseLandscapeForCroqui(worldBox.widthM, worldBox.heightM),
+  );
+
+  const renderVectorCroquiBox = (
+    bx: number,
+    by: number,
+    bw: number,
+    bh: number,
+  ) => {
     const ovPtMap = new Map(bundle.points.map((p) => [p.id, p]));
     doc.setFillColor(248, 250, 252);
     doc.setDrawColor(148, 163, 184);
     doc.setLineWidth(0.35);
     doc.rect(bx, by, bw, bh, 'FD');
 
-    const ovE = [
-      ...bundle.points.map((p) => p.easting),
-      ...(bundle.prunings ?? []).map((p) => p.easting),
-    ];
-    const ovN = [
-      ...bundle.points.map((p) => p.northing),
-      ...(bundle.prunings ?? []).map((p) => p.northing),
-    ];
-    if (ovE.length > 0) {
-      const rMinE = Math.min(...ovE);
-      const rMaxE = Math.max(...ovE);
-      const rMinN = Math.min(...ovN);
-      const rMaxN = Math.max(...ovN);
-      const spE = Math.max(20, rMaxE - rMinE);
-      const spN = Math.max(20, rMaxN - rMinN);
-      const minE = rMinE - spE * 0.15;
-      const maxE = rMaxE + spE * 0.15;
-      const minN = rMinN - spN * 0.15;
-      const maxN = rMaxN + spN * 0.15;
-      const sc = Math.min((bw - 8) / (maxE - minE), (bh - 10) / (maxN - minN));
-      const ox = bx + (bw - (maxE - minE) * sc) / 2;
-      const oy = by + 4 + (bh - 8 - (maxN - minN) * sc) / 2;
-      const toOv = (e: number, n: number) => ({
-        x: ox + (e - minE) * sc,
-        y: oy + (maxN - n) * sc,
-      });
+    if (
+      !worldBox ||
+      (bundle.points.length === 0 &&
+        (bundle.prunings?.length ?? 0) === 0 &&
+        (bundle.fences?.length ?? 0) === 0 &&
+        (bundle.vectorDrawings?.length ?? 0) === 0)
+    ) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text(
+        'Sem pontos georreferenciados para croqui.',
+        bx + bw / 2,
+        by + bh / 2,
+        { align: 'center' },
+      );
+      return;
+    }
 
-      for (const sp of bundle.spans) {
-        const a = ovPtMap.get(sp.fromPointId);
-        const b = ovPtMap.get(sp.toPointId);
-        if (!a || !b) continue;
-        const pa = toOv(a.easting, a.northing);
-        const pb = toOv(b.easting, b.northing);
-        const col: [number, number, number] =
-          sp.status === 'IMPLANTAR'
-            ? [239, 68, 68]
-            : sp.status === 'RETIRAR'
-              ? [22, 163, 74]
-              : sp.status === 'DESLOCAR'
-                ? [245, 158, 11]
-                : [37, 99, 235];
-        doc.setDrawColor(...col);
-        doc.setLineWidth(sp.networkType === 'MT' ? 0.5 : 0.32);
-        doc.line(pa.x, pa.y, pb.x, pb.y);
-      }
-      for (const pt of bundle.points) {
-        const c = toOv(pt.easting, pt.northing);
-        const col: [number, number, number] =
-          pt.status === 'IMPLANTAR'
-            ? [239, 68, 68]
-            : pt.status === 'RETIRAR'
-              ? [22, 163, 74]
-              : pt.status === 'DESLOCAR'
-                ? [245, 158, 11]
-                : [37, 99, 235];
-        doc.setDrawColor(...col);
-        doc.setFillColor(...col);
-        doc.circle(c.x, c.y, 1.25, pt.status === 'IMPLANTAR' ? 'FD' : 'D');
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(5.5);
-        doc.setTextColor(15, 23, 42);
-        doc.text(pt.code, c.x + 1.6, c.y - 0.8);
+    const fit = computeContainRect(
+      worldBox.widthM,
+      worldBox.heightM,
+      bx + 4,
+      by + 4,
+      Math.max(10, bw - 8),
+      Math.max(10, bh - 13),
+    );
+    const toOv = (e: number, n: number) => ({
+      x: fit.x + (e - worldBox.minE) * fit.scale,
+      y: fit.y + (worldBox.maxN - n) * fit.scale,
+    });
+
+    for (const vd of bundle.vectorDrawings ?? []) {
+      if (!vd.points || vd.points.length < 2) continue;
+      doc.setDrawColor(100, 116, 139);
+      doc.setLineWidth(0.28);
+      for (let i = 0; i < vd.points.length - 1; i++) {
+        const p1 = toOv(vd.points[i].easting, vd.points[i].northing);
+        const p2 = toOv(vd.points[i + 1].easting, vd.points[i + 1].northing);
+        doc.line(p1.x, p1.y, p2.x, p2.y);
       }
     }
+
+    for (const fn of bundle.fences ?? []) {
+      const a = ovPtMap.get(fn.fromPointId);
+      const b = ovPtMap.get(fn.toPointId);
+      if (!a || !b) continue;
+      const pa = toOv(a.easting, a.northing);
+      const pb = toOv(b.easting, b.northing);
+      doc.setDrawColor(180, 83, 9);
+      doc.setLineWidth(0.32);
+      doc.line(pa.x, pa.y, pb.x, pb.y);
+      const fLabel = `${fn.wireCount}${fn.fenceType} (${fn.lengthM.toFixed(1)}m)`;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(5.0);
+      doc.setTextColor(146, 64, 14);
+      const fw = doc.getTextWidth(fLabel);
+      const fx = Math.max(bx + 2, Math.min(bx + bw - fw - 2, (pa.x + pb.x) / 2 - fw / 2));
+      const fy = Math.max(by + 4, Math.min(by + bh - 6, (pa.y + pb.y) / 2 - 1.0));
+      doc.text(fLabel, fx, fy);
+    }
+
+    for (const sp of bundle.spans) {
+      const a = ovPtMap.get(sp.fromPointId) ?? sp.startCoord;
+      const b = ovPtMap.get(sp.toPointId) ?? sp.endCoord;
+      if (!a || !b) continue;
+      const pts = [a, ...(sp.curveVerticesUtm ?? []), b];
+      const col: [number, number, number] =
+        sp.status === 'IMPLANTAR'
+          ? [239, 68, 68]
+          : sp.status === 'RETIRAR'
+            ? [22, 163, 74]
+            : sp.status === 'DESLOCAR'
+              ? [245, 158, 11]
+              : [37, 99, 235];
+      doc.setDrawColor(...col);
+      doc.setLineWidth(sp.networkType === 'MT' ? 0.5 : 0.32);
+      for (let i = 0; i < pts.length - 1; i++) {
+        const pa = toOv(pts[i].easting, pts[i].northing);
+        const pb = toOv(pts[i + 1].easting, pts[i + 1].northing);
+        doc.line(pa.x, pa.y, pb.x, pb.y);
+      }
+    }
+
+    if (bundle.project.croquiSettings?.showPrunings !== false) {
+      for (const pd of bundle.prunings ?? []) {
+        const c = toOv(pd.easting, pd.northing);
+        doc.setFillColor(34, 197, 94);
+        doc.circle(c.x, c.y, 1.0, 'F');
+      }
+    }
+
+    for (const pt of bundle.points) {
+      const c = toOv(pt.easting, pt.northing);
+      const col: [number, number, number] =
+        pt.status === 'IMPLANTAR'
+          ? [239, 68, 68]
+          : pt.status === 'RETIRAR'
+            ? [22, 163, 74]
+            : pt.status === 'DESLOCAR'
+              ? [245, 158, 11]
+              : [37, 99, 235];
+      doc.setDrawColor(...col);
+      doc.setFillColor(...col);
+      doc.circle(c.x, c.y, 1.25, pt.status === 'IMPLANTAR' ? 'FD' : 'D');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(5.5);
+      doc.setTextColor(15, 23, 42);
+      const tw = doc.getTextWidth(pt.code);
+      const tx = Math.max(bx + 2, Math.min(bx + bw - tw - 2, c.x + 1.6));
+      const ty = Math.max(by + 4, Math.min(by + bh - 6, c.y - 0.8));
+      doc.text(pt.code, tx, ty);
+    }
+
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(6.2);
     doc.setTextColor(71, 85, 105);
     doc.text(
-      `Vista Geral Completa (fitBounds +15%) • ${bundle.points.length} poste(s) • ${bundle.spans.length} vão(s)`,
+      `Vista Geral Completa (Auto-Fit +10%) • ${bundle.points.length} poste(s) • ${bundle.spans.length} vão(s)`,
       bx + 3,
       by + bh - 2,
     );
-    y += bh + 5;
+  };
+
+  if (useLandscapeCroqui) {
+    doc.addPage('a4', 'landscape');
+    page += 1;
+    const landY = addCemigHeaderAndFooter(
+      doc,
+      bundle,
+      'Croqui Esquemático da Rede — Enquadramento Automático',
+      page,
+    );
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text('2. CROQUI ESQUEMÁTICO DA REDE (ENQUADRAMENTO AUTOMÁTICO)', 10, landY);
+    const availH = 210 - (landY + 4) - 16;
+    renderVectorCroquiBox(10, landY + 4, 277, Math.max(60, availH));
+
+    doc.addPage('a4', 'portrait');
+    page += 1;
+    y = addCemigHeaderAndFooter(
+      doc,
+      bundle,
+      'Relatório Técnico & Quantitativo Completo (cont.)',
+      page,
+    );
+  } else {
+    ensureSpace(88);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text('2. CROQUI ESQUEMÁTICO DA REDE (ENQUADRAMENTO AUTOMÁTICO)', 10, y);
+    y += 4;
+    renderVectorCroquiBox(10, y, 190, 78);
+    y += 83;
   }
 
   ensureSpace(12);

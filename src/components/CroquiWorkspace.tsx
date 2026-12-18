@@ -94,6 +94,12 @@ import {
   worldToCanvas,
 } from '../lib/croquiViewport';
 import {
+  CROQUI_AUTOFIT_MIN_PAD_PX,
+  CROQUI_AUTOFIT_PADDING_RATIO,
+  mergeBoundingBoxesWithPadding,
+  type BoundingBox2D,
+} from '../lib/exporters/croquiAutoFit';
+import {
   beginAppInteraction,
   endAppInteraction,
   runOrDeferAfterInteraction,
@@ -2529,29 +2535,192 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     [points, spans],
   );
 
-  // Render SVG (including embedded base64 satellite tiles or CAD roads) to PNG
+  // Render SVG (auto-fit englobando todos os pontos, vãos, cercas, rótulos e desenhos) to PNG
   const renderCroquiToPng = useCallback(
     (notifyUser: boolean) => {
       if (!svgRef.current) return;
-      const clone = svgRef.current.cloneNode(true) as SVGSVGElement;
+      const svgEl = svgRef.current;
+      const clone = svgEl.cloneNode(true) as SVGSVGElement;
       clone
-        .querySelectorAll('[data-havoc-ui-only="true"]')
+        .querySelectorAll('[data-havoc-ui-only="true"], [data-havoc-screen-legend="true"]')
         .forEach((el) => el.remove());
+      clone.querySelectorAll('[clip-path]').forEach((el) => {
+        if (el.getAttribute('clip-path') === 'url(#croqui-draw-area)') {
+          el.removeAttribute('clip-path');
+        }
+      });
+
+      const boxes: BoundingBox2D[] = [];
+      const addBox = (minX: number, minY: number, maxX: number, maxY: number) => {
+        if (
+          Number.isFinite(minX) &&
+          Number.isFinite(minY) &&
+          Number.isFinite(maxX) &&
+          Number.isFinite(maxY)
+        ) {
+          boxes.push({ minX, minY, maxX, maxY });
+        }
+      };
+
+      const savedOffsets = project.croquiSettings?.labelOffsets ?? {};
+      const effLabelScale = Math.max(0.7, Math.min(2.0, labelScale || 1));
+
+      for (const pt of points) {
+        const p = proj.toSvg(pt.easting, pt.northing);
+        addBox(p.x - 18, p.y - 18, p.x + 18, p.y + 18);
+        const lay = labelLayouts.poleLayouts.get(pt.id);
+        const off = savedOffsets[pt.id];
+        if (off) {
+          const baseW = lay ? lay.box.x2 - lay.box.x1 : 90;
+          const baseH = lay ? lay.box.y2 - lay.box.y1 : 32;
+          const halfW = (baseW * effLabelScale) / 2 + 8;
+          const halfH = (baseH * effLabelScale) / 2 + 6;
+          let lx = lay ? (lay.box.x1 + lay.box.x2) / 2 : p.x + 28;
+          let ly = lay ? (lay.box.y1 + lay.box.y2) / 2 : p.y - 14;
+          const dxM =
+            off.manualOffsetUtmX ?? off.worldOffsetX ?? off.customOffsetUtmX ?? off.dE;
+          const dyM =
+            off.manualOffsetUtmY ?? off.worldOffsetY ?? off.customOffsetUtmY ?? off.dN;
+          if (typeof dxM === 'number' && Number.isFinite(dxM)) {
+            lx = p.x + dxM * proj.scalePxPerM;
+          }
+          if (typeof dyM === 'number' && Number.isFinite(dyM)) {
+            ly = p.y - dyM * proj.scalePxPerM;
+          }
+          addBox(lx - halfW, ly - halfH, lx + halfW, ly + halfH);
+        } else if (lay) {
+          addBox(lay.box.x1 - 8, lay.box.y1 - 6, lay.box.x2 + 8, lay.box.y2 + 6);
+        }
+      }
+
+      for (const sp of spans) {
+        const ep = resolveSpanEndpoints(sp, pointMap);
+        if (ep) {
+          const p1 = proj.toSvg(ep.start.easting, ep.start.northing);
+          const p2 = proj.toSvg(ep.end.easting, ep.end.northing);
+          addBox(p1.x - 8, p1.y - 8, p1.x + 8, p1.y + 8);
+          addBox(p2.x - 8, p2.y - 8, p2.x + 8, p2.y + 8);
+        }
+        if (sp.curveControlUtm) {
+          const cp = proj.toSvg(sp.curveControlUtm.easting, sp.curveControlUtm.northing);
+          addBox(cp.x - 8, cp.y - 8, cp.x + 8, cp.y + 8);
+        }
+        for (const v of sp.curveVerticesUtm ?? []) {
+          const vp = proj.toSvg(v.easting, v.northing);
+          addBox(vp.x - 6, vp.y - 6, vp.x + 6, vp.y + 6);
+        }
+        const slay = labelLayouts.spanLayouts.get(sp.id);
+        if (slay) {
+          addBox(slay.box.x1 - 8, slay.box.y1 - 6, slay.box.x2 + 8, slay.box.y2 + 6);
+        }
+      }
+
+      for (const fn of fences) {
+        const a = pointMap.get(fn.fromPointId);
+        const b = pointMap.get(fn.toPointId);
+        if (!a || !b) continue;
+        const p1 = proj.toSvg(a.easting, a.northing);
+        const p2 = proj.toSvg(b.easting, b.northing);
+        addBox(p1.x - 6, p1.y - 6, p1.x + 6, p1.y + 6);
+        addBox(p2.x - 6, p2.y - 6, p2.x + 6, p2.y + 6);
+        const mx = (p1.x + p2.x) / 2;
+        const my = (p1.y + p2.y) / 2;
+        const estHalfW = Math.max(36, (`${fn.wireCount}${fn.fenceType} ${fn.lengthM.toFixed(1)}m`.length * 5.2) / 2 + 6);
+        addBox(mx - estHalfW, my - 14, mx + estHalfW, my + 14);
+      }
+
+      if (showPrunings) {
+        for (const pd of prunings) {
+          const p = proj.toSvg(pd.easting, pd.northing);
+          addBox(p.x - 14, p.y - 14, p.x + 14, p.y + 14);
+          const play = labelLayouts.pruningLayouts.get(pd.id);
+          if (play) {
+            addBox(play.box.x1 - 6, play.box.y1 - 6, play.box.x2 + 6, play.box.y2 + 6);
+          }
+        }
+      }
+
+      for (const ann of annotations) {
+        if (typeof ann.utmE !== 'number' || typeof ann.utmN !== 'number') continue;
+        const p = proj.toSvg(ann.utmE, ann.utmN);
+        const halfW = Math.max(24, ((ann.text?.length ?? 8) * 5.4) / 2 + 6);
+        addBox(p.x - halfW, p.y - 14, p.x + halfW, p.y + 14);
+      }
+
+      for (const vd of vectorDrawings) {
+        for (const v of vd.points ?? []) {
+          const p = proj.toSvg(v.easting, v.northing);
+          addBox(p.x - 6, p.y - 6, p.x + 6, p.y + 6);
+        }
+      }
+
+      for (const blk of cemigBlocks) {
+        const p = proj.toSvg(blk.easting, blk.northing);
+        addBox(p.x - 24, p.y - 24, p.x + 24, p.y + 24);
+      }
+
+      // Incorpora bounding box real dos rótulos <text>/<rect> renderizados fora de basemap/UI
+      try {
+        const liveNodes = svgEl.querySelectorAll('text, rect');
+        liveNodes.forEach((node) => {
+          if (
+            node.closest(
+              '[data-havoc-basemap="true"], [data-havoc-ui-only="true"], [data-havoc-screen-legend="true"]',
+            )
+          ) {
+            return;
+          }
+          if (typeof (node as SVGGraphicsElement).getBBox === 'function') {
+            const bb = (node as SVGGraphicsElement).getBBox();
+            if (
+              bb &&
+              bb.width > 0 &&
+              bb.height > 0 &&
+              bb.width < W * 2 &&
+              bb.height < H * 2
+            ) {
+              addBox(bb.x - 2, bb.y - 2, bb.x + bb.width + 2, bb.y + bb.height + 2);
+            }
+          }
+        });
+      } catch {
+        // getBBox pode falhar em ambientes headless/jsdom
+      }
+
+      const fittedViewBox = mergeBoundingBoxesWithPadding(boxes, {
+        paddingRatio: CROQUI_AUTOFIT_PADDING_RATIO,
+        minPad: CROQUI_AUTOFIT_MIN_PAD_PX,
+        minSpan: 120,
+      });
+
+      const vbX = fittedViewBox ? fittedViewBox.x : 0;
+      const vbY = fittedViewBox ? fittedViewBox.y : 0;
+      const vbW = fittedViewBox ? fittedViewBox.width : W;
+      const vbH = fittedViewBox ? fittedViewBox.height : H;
+
+      clone.setAttribute('viewBox', `${vbX} ${vbY} ${vbW} ${vbH}`);
+      clone.setAttribute('width', String(Math.round(vbW)));
+      clone.setAttribute('height', String(Math.round(vbH)));
+
+      const bgColor = svgEl.style?.background || '#0F172A';
       const xml = new XMLSerializer().serializeToString(clone);
       const svgBlob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
       const url = URL.createObjectURL(svgBlob);
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement('canvas');
-        const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1.5 : 1.5;
-        const exportScale =
-          isInteractingRef.current || tabletRamSaverMode
-            ? Math.min(1.5, Math.max(1.0, rawDpr))
-            : 2;
-        canvas.width = Math.round(W * exportScale);
-        canvas.height = Math.round(H * exportScale);
+        const targetLongSide =
+          isInteractingRef.current || tabletRamSaverMode ? 1500 : 2200;
+        const longSide = Math.max(1, vbW, vbH);
+        const exportScale = Math.min(3, Math.max(1.5, targetLongSide / longSide));
+        canvas.width = Math.max(1, Math.round(vbW * exportScale));
+        canvas.height = Math.max(1, Math.round(vbH * exportScale));
         const ctx = canvas.getContext('2d');
         if (ctx) {
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.fillStyle = bgColor;
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
           const png = canvas.toDataURL('image/png');
           onSaveCroquiSnapshot(png);
@@ -2567,7 +2736,25 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       img.onerror = () => URL.revokeObjectURL(url);
       img.src = url;
     },
-    [H, W, onSaveCroquiSnapshot, tabletRamSaverMode],
+    [
+      H,
+      W,
+      annotations,
+      cemigBlocks,
+      fences,
+      labelLayouts,
+      labelScale,
+      onSaveCroquiSnapshot,
+      pointMap,
+      points,
+      proj,
+      project.croquiSettings?.labelOffsets,
+      prunings,
+      showPrunings,
+      spans,
+      tabletRamSaverMode,
+      vectorDrawings,
+    ],
   );
 
   // Silent auto-snapshot so PDF/DOCX export always carries the active background & prunings
@@ -6296,29 +6483,32 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
             {/* MODE 1: SATELLITE IMAGERY (1:1 Web Mercator Aligned) */}
             {isSatView &&
               layerVisibility.satellite &&
-              satTiles.length > 0 &&
-              satTiles.map((tile) => {
-                const nw = proj.mercToSvg(tile.nwMx, tile.nwMy);
-                const se = proj.mercToSvg(tile.seMx, tile.seMy);
-                const tw = Math.max(1, se.x - nw.x);
-                const th = Math.max(1, se.y - nw.y);
-                return (
-                  <image
-                    key={`${satelliteProvider}-${tile.z}-${tile.x}-${tile.y}`}
-                    href={tile.dataUrl}
-                    x={nw.x}
-                    y={nw.y}
-                    width={tw + 0.6}
-                    height={th + 0.6}
-                    opacity={satOpacity}
-                    preserveAspectRatio="none"
-                  />
-                );
-              })}
+              satTiles.length > 0 && (
+                <g data-havoc-basemap="true">
+                  {satTiles.map((tile) => {
+                    const nw = proj.mercToSvg(tile.nwMx, tile.nwMy);
+                    const se = proj.mercToSvg(tile.seMx, tile.seMy);
+                    const tw = Math.max(1, se.x - nw.x);
+                    const th = Math.max(1, se.y - nw.y);
+                    return (
+                      <image
+                        key={`${satelliteProvider}-${tile.z}-${tile.x}-${tile.y}`}
+                        href={tile.dataUrl}
+                        x={nw.x}
+                        y={nw.y}
+                        width={tw + 0.6}
+                        height={th + 0.6}
+                        opacity={satOpacity}
+                        preserveAspectRatio="none"
+                      />
+                    );
+                  })}
+                </g>
+              )}
 
             {/* MODE 2: VECTORIZED CAD STREETS & BLOCKS */}
             {basemapMode === 'STREETS_CAD' && cadData && (
-              <g>
+              <g data-havoc-basemap="true">
                 {/* Buildings / Blocks */}
                 {cadData.buildings
                   .filter((bld) =>

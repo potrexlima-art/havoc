@@ -14,6 +14,12 @@ import {
   drawWrappedTextBlock,
   getLastAutoTableY,
 } from './pdfLayoutHelper';
+import {
+  computeContainRect,
+  computeWorldCroquiBoundingBox,
+  readImageDataUrlDimensions,
+  shouldUseLandscapeForCroqui,
+} from './croquiAutoFit';
 import { buildMaterialSummary, type ExportBundle } from './types';
 
 function drawPdfMainHeader(doc: jsPDF, bundle: ExportBundle): number {
@@ -70,7 +76,8 @@ function drawPdfMainHeader(doc: jsPDF, bundle: ExportBundle): number {
 }
 
 function drawPdfCompactHeader(doc: jsPDF, bundle: ExportBundle): number {
-  const w = 210;
+  const w = doc.internal.pageSize.getWidth();
+  const maxTextW = Math.max(40, w - 28);
   const compactH = 14;
   doc.setFillColor(15, 23, 42);
   doc.rect(0, 0, w, compactH, 'F');
@@ -81,7 +88,7 @@ function drawPdfCompactHeader(doc: jsPDF, bundle: ExportBundle): number {
     `CROQUI GEORREFERENCIADO CEMIG — ${bundle.project.name}`,
     14,
     6.5,
-    182,
+    maxTextW,
     9.5,
     6.8,
   );
@@ -92,7 +99,7 @@ function drawPdfCompactHeader(doc: jsPDF, bundle: ExportBundle): number {
     `${formatWeatherReportSummary(bundle.project, bundle.weather)} | UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`,
     14,
     11.2,
-    182,
+    maxTextW,
     7.4,
     5.6,
   );
@@ -108,23 +115,17 @@ function drawFullExtentOverviewPdf(
   h: number,
 ): void {
   const ptMap = new Map(bundle.points.map((p) => [p.id, p]));
-  const allE: number[] = [];
-  const allN: number[] = [];
-  for (const p of bundle.points) {
-    allE.push(p.easting);
-    allN.push(p.northing);
-  }
-  for (const pd of bundle.prunings ?? []) {
-    allE.push(pd.easting);
-    allN.push(pd.northing);
-  }
+  const worldBox = computeWorldCroquiBoundingBox(bundle, {
+    paddingRatio: 0.10,
+    minSpanM: 20,
+  });
 
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(148, 163, 184);
   doc.setLineWidth(0.35);
   doc.rect(x, y, w, h, 'FD');
 
-  if (allE.length === 0) {
+  if (!worldBox || bundle.points.length === 0 && (bundle.prunings?.length ?? 0) === 0 && (bundle.fences?.length ?? 0) === 0 && (bundle.vectorDrawings?.length ?? 0) === 0) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
     doc.setTextColor(100, 116, 139);
@@ -134,29 +135,23 @@ function drawFullExtentOverviewPdf(
     return;
   }
 
-  const rawMinE = Math.min(...allE);
-  const rawMaxE = Math.max(...allE);
-  const rawMinN = Math.min(...allN);
-  const rawMaxN = Math.max(...allN);
-  const spanE = Math.max(20, rawMaxE - rawMinE);
-  const spanN = Math.max(20, rawMaxN - rawMinN);
-  // FitBounds com 15% de margem de respiro
-  const padE = spanE * 0.15;
-  const padN = spanN * 0.15;
-  const minE = rawMinE - padE;
-  const maxE = rawMaxE + padE;
-  const minN = rawMinN - padN;
-  const maxN = rawMaxN + padN;
-
-  const effW = maxE - minE;
-  const effN = maxN - minN;
-  const scale = Math.min((w - 8) / effW, (h - 10) / effN);
-  const offX = x + (w - effW * scale) / 2;
-  const offY = y + 4 + (h - 8 - effN * scale) / 2;
+  const innerPad = 4;
+  const availX = x + innerPad;
+  const availY = y + innerPad;
+  const availW = Math.max(10, w - innerPad * 2);
+  const availH = Math.max(10, h - innerPad * 2 - 5);
+  const fit = computeContainRect(
+    worldBox.widthM,
+    worldBox.heightM,
+    availX,
+    availY,
+    availW,
+    availH,
+  );
 
   const toPt = (e: number, n: number) => ({
-    px: offX + (e - minE) * scale,
-    py: offY + (maxN - n) * scale,
+    px: fit.x + (e - worldBox.minE) * fit.scale,
+    py: fit.y + (worldBox.maxN - n) * fit.scale,
   });
 
   const statusColor = (status: string): [number, number, number] => {
@@ -166,22 +161,63 @@ function drawFullExtentOverviewPdf(
     return [37, 99, 235];
   };
 
-  for (const sp of bundle.spans) {
-    const a = ptMap.get(sp.fromPointId);
-    const b = ptMap.get(sp.toPointId);
+  for (const vd of bundle.vectorDrawings ?? []) {
+    if (!vd.points || vd.points.length < 2) continue;
+    doc.setDrawColor(100, 116, 139);
+    doc.setLineWidth(0.28);
+    for (let i = 0; i < vd.points.length - 1; i++) {
+      const p1 = toPt(vd.points[i].easting, vd.points[i].northing);
+      const p2 = toPt(vd.points[i + 1].easting, vd.points[i + 1].northing);
+      doc.line(p1.px, p1.py, p2.px, p2.py);
+    }
+  }
+
+  for (const fn of bundle.fences ?? []) {
+    const a = ptMap.get(fn.fromPointId);
+    const b = ptMap.get(fn.toPointId);
     if (!a || !b) continue;
     const pa = toPt(a.easting, a.northing);
     const pb = toPt(b.easting, b.northing);
+    doc.setDrawColor(180, 83, 9);
+    doc.setLineWidth(0.32);
+    if (typeof doc.setLineDashPattern === 'function') {
+      doc.setLineDashPattern([1.6, 1.0], 0);
+    }
+    doc.line(pa.px, pa.py, pb.px, pb.py);
+    if (typeof doc.setLineDashPattern === 'function') {
+      doc.setLineDashPattern([], 0);
+    }
+    const fLabel = `${fn.wireCount}${fn.fenceType} (${fn.lengthM.toFixed(1)}m)`;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(5.0);
+    doc.setTextColor(146, 64, 14);
+    const fw = doc.getTextWidth(fLabel);
+    const fx = Math.max(x + 2, Math.min(x + w - fw - 2, (pa.px + pb.px) / 2 - fw / 2));
+    const fy = Math.max(y + 4, Math.min(y + h - 6, (pa.py + pb.py) / 2 - 1.2));
+    doc.text(fLabel, fx, fy);
+  }
+
+  for (const sp of bundle.spans) {
+    const a = ptMap.get(sp.fromPointId) ?? sp.startCoord;
+    const b = ptMap.get(sp.toPointId) ?? sp.endCoord;
+    if (!a || !b) continue;
+    const pts = [a, ...(sp.curveVerticesUtm ?? []), b];
     const col = statusColor(sp.status);
     doc.setDrawColor(...col);
     doc.setLineWidth(sp.networkType === 'MT' ? 0.55 : 0.35);
-    doc.line(pa.px, pa.py, pb.px, pb.py);
+    for (let i = 0; i < pts.length - 1; i++) {
+      const pa = toPt(pts[i].easting, pts[i].northing);
+      const pb = toPt(pts[i + 1].easting, pts[i + 1].northing);
+      doc.line(pa.px, pa.py, pb.px, pb.py);
+    }
   }
 
-  for (const pd of bundle.prunings ?? []) {
-    const c = toPt(pd.easting, pd.northing);
-    doc.setFillColor(34, 197, 94);
-    doc.circle(c.px, c.py, 1.1, 'F');
+  if (bundle.project.croquiSettings?.showPrunings !== false) {
+    for (const pd of bundle.prunings ?? []) {
+      const c = toPt(pd.easting, pd.northing);
+      doc.setFillColor(34, 197, 94);
+      doc.circle(c.px, c.py, 1.1, 'F');
+    }
   }
 
   for (const pt of bundle.points) {
@@ -193,16 +229,35 @@ function drawFullExtentOverviewPdf(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(5.8);
     doc.setTextColor(15, 23, 42);
-    doc.text(pt.code, c.px + 1.8, c.py - 1.0);
+    const tw = doc.getTextWidth(pt.code);
+    const tx = Math.max(x + 2, Math.min(x + w - tw - 2, c.px + 1.8));
+    const ty = Math.max(y + 4, Math.min(y + h - 6, c.py - 1.0));
+    doc.text(pt.code, tx, ty);
+  }
+
+  for (const ann of bundle.annotations ?? []) {
+    if (typeof ann.utmE !== 'number' || typeof ann.utmN !== 'number') continue;
+    const c = toPt(ann.utmE, ann.utmN);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(5.2);
+    doc.setTextColor(51, 65, 85);
+    const aw = doc.getTextWidth(ann.text);
+    const ax = Math.max(x + 2, Math.min(x + w - aw - 2, c.px + 1.2));
+    const ay = Math.max(y + 4, Math.min(y + h - 6, c.py + 1.5));
+    doc.text(ann.text, ax, ay);
   }
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(6.2);
   doc.setTextColor(71, 85, 105);
-  doc.text(
-    `Enquadramento Total (fitBounds +15%): ${bundle.points.length} poste(s) • ${bundle.spans.length} vão(s) • SIRGAS 2000 UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`,
+  drawFittedSingleLineText(
+    doc,
+    `Auto-Enquadramento (Padding 10%): ${bundle.points.length} poste(s) • ${bundle.spans.length} vão(s) • SIRGAS 2000 UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`,
     x + 3,
     y + h - 2,
+    w - 6,
+    6.2,
+    4.6,
   );
 }
 
@@ -344,24 +399,95 @@ export function generatePdfBlob(
 
   flow.setY(getLastAutoTableY(doc, flow.getY() + 35) + 8);
 
-  // Croqui geral da rede (captura se disponível ou enquadramento total fitBounds vetorial)
-  ensureSpace(105);
-  doc.setFontSize(11);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
-  doc.text('2. Croqui Esquemático da Rede (Cores CEMIG — Enquadramento Total)', marginLeft, flow.getY());
-  flow.advance(4);
-  if (croquiDataUrl && croquiDataUrl.startsWith('data:image/')) {
-    try {
-      doc.addImage(croquiDataUrl, 'PNG', marginLeft, flow.getY(), 182, 95);
-      flow.advance(102);
-    } catch {
-      drawFullExtentOverviewPdf(doc, bundle, marginLeft, flow.getY(), 182, 95);
-      flow.advance(102);
+  // Croqui geral da rede (auto-fit + escala proporcional contain + página paisagem quando largo)
+  const hasSnapshot = Boolean(croquiDataUrl && croquiDataUrl.startsWith('data:image/'));
+  const imgDims = hasSnapshot && croquiDataUrl ? readImageDataUrlDimensions(croquiDataUrl) : null;
+  const worldBox = computeWorldCroquiBoundingBox(bundle, {
+    paddingRatio: 0.10,
+    minSpanM: 20,
+  });
+  const cropW = imgDims?.width ?? worldBox?.widthM ?? 0;
+  const cropH = imgDims?.height ?? worldBox?.heightM ?? 0;
+  const useDedicatedLandscape =
+    cropW > 0 && cropH > 0 && shouldUseLandscapeForCroqui(cropW, cropH);
+
+  if (useDedicatedLandscape) {
+    doc.addPage('a4', 'landscape');
+    const landTopY = drawPdfCompactHeader(doc, bundle);
+    lastHeaderPage = doc.getNumberOfPages();
+    doc.setFontSize(11);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      '2. Croqui Esquemático da Rede (Cores CEMIG — Enquadramento Automático)',
+      marginLeft,
+      landTopY + 1,
+    );
+    const availX = marginLeft;
+    const availY = landTopY + 5;
+    const availW = 297 - marginLeft - marginRight;
+    const availH = 210 - availY - marginBottom;
+
+    if (hasSnapshot && croquiDataUrl && imgDims) {
+      const fit = computeContainRect(
+        imgDims.width,
+        imgDims.height,
+        availX,
+        availY,
+        availW,
+        availH,
+      );
+      try {
+        const fmt = croquiDataUrl.includes('image/jpeg') ? 'JPEG' : 'PNG';
+        doc.setDrawColor(148, 163, 184);
+        doc.setLineWidth(0.35);
+        doc.rect(fit.x, fit.y, fit.w, fit.h, 'S');
+        doc.addImage(croquiDataUrl, fmt, fit.x, fit.y, fit.w, fit.h);
+      } catch {
+        drawFullExtentOverviewPdf(doc, bundle, availX, availY, availW, availH);
+      }
+    } else {
+      drawFullExtentOverviewPdf(doc, bundle, availX, availY, availW, availH);
     }
+
+    doc.addPage('a4', 'portrait');
+    const portTopY = drawPdfCompactHeader(doc, bundle);
+    lastHeaderPage = doc.getNumberOfPages();
+    flow.setY(portTopY);
   } else {
-    drawFullExtentOverviewPdf(doc, bundle, marginLeft, flow.getY(), 182, 95);
-    flow.advance(102);
+    ensureSpace(114);
+    doc.setFontSize(11);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      '2. Croqui Esquemático da Rede (Cores CEMIG — Enquadramento Automático)',
+      marginLeft,
+      flow.getY(),
+    );
+    flow.advance(4);
+    const boxTopY = flow.getY();
+    const availW = 182;
+    const availH = 104;
+
+    if (hasSnapshot && croquiDataUrl) {
+      const refW = imgDims?.width ?? availW;
+      const refH = imgDims?.height ?? availH;
+      const fit = computeContainRect(refW, refH, marginLeft, boxTopY, availW, availH);
+      try {
+        const fmt = croquiDataUrl.includes('image/jpeg') ? 'JPEG' : 'PNG';
+        doc.setDrawColor(148, 163, 184);
+        doc.setLineWidth(0.35);
+        doc.rect(fit.x, fit.y, fit.w, fit.h, 'S');
+        doc.addImage(croquiDataUrl, fmt, fit.x, fit.y, fit.w, fit.h);
+        flow.setY(boxTopY + Math.max(40, fit.h) + 8);
+      } catch {
+        drawFullExtentOverviewPdf(doc, bundle, marginLeft, boxTopY, availW, availH);
+        flow.setY(boxTopY + availH + 6);
+      }
+    } else {
+      drawFullExtentOverviewPdf(doc, bundle, marginLeft, boxTopY, availW, availH);
+      flow.setY(boxTopY + availH + 6);
+    }
   }
 
   // Coordinates Table

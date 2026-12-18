@@ -4,6 +4,13 @@ import {
   HAVOC_AUTHORSHIP_FOOTER,
   HAVOC_CEMIG_HEADER_TITLE,
 } from '../remoCemigFormatting';
+import {
+  CROQUI_AUTOFIT_MIN_PAD_PX,
+  CROQUI_AUTOFIT_PADDING_RATIO,
+  computeContainRect,
+  mergeBoundingBoxesWithPadding,
+  type BoundingBox2D,
+} from './croquiAutoFit';
 
 export type CroquiSheetFormat = 'A0' | 'A1' | 'A2' | 'A3' | 'A4';
 
@@ -37,6 +44,7 @@ export interface CroquiA4ExportOptions {
   totalSpanM?: number;
   fencesCount?: number;
   pruningsCount?: number;
+  autoFitContent?: boolean;
 }
 
 export interface CroquiA4DimensionsPx {
@@ -126,6 +134,15 @@ export async function renderCroquiSvgToA4CanvasPng(
     .querySelectorAll('[data-havoc-ui-only="true"]')
     .forEach((el) => el.remove());
 
+  const useAutoFit = options.autoFitContent !== false;
+  if (useAutoFit) {
+    clone.querySelectorAll('[clip-path]').forEach((el) => {
+      if (el.getAttribute('clip-path') === 'url(#croqui-draw-area)') {
+        el.removeAttribute('clip-path');
+      }
+    });
+  }
+
   // Remove screen sidebar legend during dedicated sheet export so the map/croqui fills 100% of the useful page area
   const hasScreenLegend = Boolean(
     clone.querySelector('[data-havoc-screen-legend="true"]'),
@@ -135,6 +152,48 @@ export async function renderCroquiSvgToA4CanvasPng(
       .querySelectorAll('[data-havoc-screen-legend="true"]')
       .forEach((el) => el.remove());
     clone.setAttribute('viewBox', '0 0 910 760');
+  }
+
+  if (useAutoFit) {
+    const boxes: BoundingBox2D[] = [];
+    try {
+      const nodes = svgEl.querySelectorAll('circle, rect, path, line, polygon, polyline, text');
+      nodes.forEach((node) => {
+        if (
+          node.closest(
+            '[data-havoc-basemap="true"], [data-havoc-ui-only="true"], [data-havoc-screen-legend="true"]',
+          )
+        ) {
+          return;
+        }
+        if (typeof (node as SVGGraphicsElement).getBBox === 'function') {
+          const bb = (node as SVGGraphicsElement).getBBox();
+          if (bb && bb.width >= 0 && bb.height >= 0 && (bb.width > 0 || bb.height > 0)) {
+            boxes.push({
+              minX: bb.x - 4,
+              minY: bb.y - 4,
+              maxX: bb.x + bb.width + 4,
+              maxY: bb.y + bb.height + 4,
+            });
+          }
+        }
+      });
+    } catch {
+      // Fallback para ambientes sem layout SVG (jsdom)
+    }
+    const fitted = mergeBoundingBoxesWithPadding(boxes, {
+      paddingRatio: CROQUI_AUTOFIT_PADDING_RATIO,
+      minPad: CROQUI_AUTOFIT_MIN_PAD_PX,
+      minSpan: 120,
+    });
+    if (fitted) {
+      clone.setAttribute(
+        'viewBox',
+        `${fitted.x} ${fitted.y} ${fitted.width} ${fitted.height}`,
+      );
+      clone.setAttribute('width', String(Math.round(fitted.width)));
+      clone.setAttribute('height', String(Math.round(fitted.height)));
+    }
   }
 
   const xml = new XMLSerializer().serializeToString(clone);
@@ -175,29 +234,27 @@ export async function renderCroquiSvgToA4CanvasPng(
       innerH - frameGap * 2,
     );
 
-    // Área útil do croqui (full-bleed 277mm x 165mm na A4 Paisagem, proporção 277:165 = 1.6788 sem faixa preta)
-    const drawX = innerX;
-    const drawY = innerY;
-    const drawW = innerW;
-    const drawH = innerH - stampH - (stampH > 0 ? frameGap : 0);
+    // Área útil do croqui (enquadramento proporcional contain sem cortar bordas nem invadir o carimbo)
+    const drawX = innerX + frameGap;
+    const drawY = innerY + frameGap;
+    const drawW = Math.max(40, innerW - frameGap * 2);
+    const drawH = Math.max(40, innerH - frameGap * 2 - stampH - (stampH > 0 ? frameGap : 0));
 
-    const srcRatio = img.width / Math.max(1, img.height);
-    const dstRatio = drawW / Math.max(1, drawH);
-    // Cover-fill proporcional mantendo nitidez sem faixas pretas vazias nas bordas
-    let rw = drawW;
-    let rh = drawH;
-    if (srcRatio > dstRatio) {
-      rw = drawH * srcRatio;
-    } else {
-      rh = drawW / srcRatio;
-    }
+    const contain = computeContainRect(
+      Math.max(1, img.width),
+      Math.max(1, img.height),
+      drawX,
+      drawY,
+      drawW,
+      drawH,
+    );
 
     const userScale = Math.max(
       0.5,
       Math.min(2.0, (options.drawingScalePct ?? 100) / 100),
     );
-    const swScaled = rw * userScale;
-    const shScaled = rh * userScale;
+    const swScaled = contain.w * userScale;
+    const shScaled = contain.h * userScale;
     const rx = drawX + (drawW - swScaled) / 2;
     const ry = drawY + (drawH - shScaled) / 2;
 
