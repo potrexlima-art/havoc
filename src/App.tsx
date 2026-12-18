@@ -138,7 +138,14 @@ import {
   exportTextFileNativeOrWeb,
 } from './lib/exporters/exportFileHelper';
 import { generateDxfString } from './lib/exporters/dxfExporter';
+import { generateKmzBlob } from './lib/exporters/kmlExporter';
 import { generatePdfBlob } from './lib/exporters/pdfExporter';
+import {
+  getDigitShortcutNumber,
+  isHelpQuestionKey,
+  matchesShortcutKey,
+  useKeyboardShortcuts,
+} from './hooks/useKeyboardShortcuts';
 import {
   getElectronAPI,
   openFileNativeDesktop,
@@ -1798,61 +1805,153 @@ export function App() {
     shortcutsHelpOpen,
   ]);
 
-  // Atalhos globais para menu rápido de PDFs (Ctrl+Shift+P), Fotos (Ctrl+Shift+Z) e ajuda (? / F1)
-  useEffect(() => {
-    const onGlobalShortcut = (e: KeyboardEvent) => {
-      if (quickExportMenu !== null || shortcutsHelpOpen) {
-        return;
-      }
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      const keyLower = e.key.toLowerCase();
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && keyLower === 'p') {
-        e.preventDefault();
-        e.stopPropagation();
-        if (typeof e.stopImmediatePropagation === 'function') {
-          e.stopImmediatePropagation();
-        }
+  const globalShortcutsEnabled =
+    quickExportMenu === null &&
+    !shortcutsHelpOpen &&
+    !servicesModalOpen &&
+    !captureModalOpen &&
+    !localSyncOpen &&
+    !pendingImportPkg &&
+    !completedServicePrompt;
+
+  // Atalhos globais normalizados (e.key + e.code, fase de captura)
+  useKeyboardShortcuts((e) => {
+    const hasCmd = e.ctrlKey || e.metaKey;
+
+    if (hasCmd && e.shiftKey && !e.altKey) {
+      if (matchesShortcutKey(e, { keys: ['p'], codes: ['KeyP'] })) {
         setShortcutsHelpOpen(false);
         setQuickExportMenu('PDF');
-        return;
+        return true;
       }
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && keyLower === 'z') {
-        e.preventDefault();
-        e.stopPropagation();
-        if (typeof e.stopImmediatePropagation === 'function') {
-          e.stopImmediatePropagation();
-        }
+      if (matchesShortcutKey(e, { keys: ['z'], codes: ['KeyZ'] })) {
         setShortcutsHelpOpen(false);
         setQuickExportMenu('PHOTOS');
-        return;
+        return true;
       }
-      if (
-        e.key === 'F1' ||
-        (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey)
-      ) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (typeof e.stopImmediatePropagation === 'function') {
-          e.stopImmediatePropagation();
-        }
-        setQuickExportMenu(null);
-        setShortcutsHelpOpen((prev) => !prev);
+      if (activeProject && matchesShortcutKey(e, { keys: ['d'], codes: ['KeyD'] })) {
+        const bundle = {
+          project: activeProject,
+          points,
+          spans,
+          fences,
+          annotations,
+          photos,
+          prunings,
+          serviceDrops,
+          clearances,
+          manualSketches,
+          vectorDrawings,
+          technicalSections,
+          highwayOccupations,
+          transmissionCrossings,
+          cemigBlocks,
+          croquiSnapshotDataUrl: croquiSnapshot || undefined,
+        };
+        void (async () => {
+          try {
+            const dxfText = generateDxfString(bundle);
+            const filename = buildServiceExportFilename(
+              activeProject.name,
+              'CROQUI_CEMIG',
+              'dxf',
+            );
+            const res = await exportTextFileNativeOrWeb(
+              dxfText,
+              filename,
+              'application/dxf;charset=utf-8',
+              `Exportar CAD (${filename})`,
+            );
+            showToast(`DXF salvo: ${res.savedPath ?? filename}`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Exportação DXF cancelada.');
+          }
+        })();
+        return true;
       }
-    };
-    window.addEventListener('keydown', onGlobalShortcut, true);
-    return () => {
-      window.removeEventListener('keydown', onGlobalShortcut, true);
-    };
-  }, [quickExportMenu, shortcutsHelpOpen]);
+      if (activeProject && matchesShortcutKey(e, { keys: ['k'], codes: ['KeyK'] })) {
+        const bundle = {
+          project: activeProject,
+          points,
+          spans,
+          fences,
+          annotations,
+          photos,
+          prunings,
+          serviceDrops,
+          clearances,
+          manualSketches,
+          vectorDrawings,
+          technicalSections,
+          highwayOccupations,
+          transmissionCrossings,
+          cemigBlocks,
+          croquiSnapshotDataUrl: croquiSnapshot || undefined,
+        };
+        void (async () => {
+          try {
+            showToast('Gerando KMZ...');
+            const filename = buildServiceExportFilename(activeProject.name, 'fotos', 'kmz');
+            const blob = await generateKmzBlob(bundle);
+            const res = await exportFileNativeOrWeb({
+              filename,
+              blob,
+              mimeType: 'application/vnd.google-earth.kmz',
+              dialogTitle: `Exportar KMZ (${filename})`,
+            });
+            showToast(`KMZ salvo: ${res.savedPath ?? filename}`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Exportação KMZ cancelada.');
+          }
+        })();
+        return true;
+      }
+      if (activeProject && matchesShortcutKey(e, { keys: ['s'], codes: ['KeyS'] })) {
+        void handleExportHavocPackage(activeProject.id);
+        return true;
+      }
+    }
+
+    if (e.altKey && !hasCmd) {
+      const digit = getDigitShortcutNumber(e);
+      if (digit === '1') {
+        setActiveTab('MAP');
+        return true;
+      }
+      if (digit === '2') {
+        setActiveTab('POINTS');
+        return true;
+      }
+      if (digit === '3') {
+        setActiveTab('CROQUI');
+        return true;
+      }
+      if (digit === '4') {
+        setActiveTab('AI');
+        return true;
+      }
+      if (digit === '5') {
+        setActiveTab('ANGLES');
+        return true;
+      }
+      if (digit === '6') {
+        setActiveTab('FIELD');
+        return true;
+      }
+    }
+
+    if (
+      matchesShortcutKey(e, { keys: ['f1'], codes: ['F1'] }) ||
+      (!hasCmd && !e.altKey && isHelpQuestionKey(e)) ||
+      (!hasCmd && !e.altKey && !e.shiftKey && matchesShortcutKey(e, { keys: ['h'], codes: ['KeyH'] }))
+    ) {
+      setQuickExportMenu(null);
+      setShortcutsHelpOpen((prev) => !prev);
+      return true;
+    }
+
+    return false;
+  }, globalShortcutsEnabled);
 
   const handleSelectProject = async (projectId: string) => {
     if (syncRoleRef.current === 'CLIENT') {

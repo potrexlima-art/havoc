@@ -1,6 +1,10 @@
 import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Keyboard, X } from 'lucide-react';
+import {
+  isHelpQuestionKey,
+  matchesShortcutKey,
+} from '../hooks/useKeyboardShortcuts';
 
 interface ShortcutsHelpModalProps {
   isOpen: boolean;
@@ -24,7 +28,26 @@ const SHORTCUT_GROUPS: Array<{
         description: 'Abre o menu de escolha rápida de Fotos .ZIP (1–5)',
       },
       {
-        keys: '?  ou  F1',
+        keys: 'Ctrl + Shift + D',
+        description: 'Exportar CAD .DXF do serviço ativo',
+      },
+      {
+        keys: 'Ctrl + Shift + K',
+        description: 'Exportar .KMZ com fotos',
+      },
+      {
+        keys: 'Ctrl + Shift + S',
+        description: 'Exportar pacote completo .havoc',
+      },
+    ],
+  },
+  {
+    title: 'Abas & Ajuda (Alternativas para Android)',
+    items: [
+      { keys: 'Alt + 1 / 2 / 3', description: 'Alternar entre Mapa, Pontos e Croqui' },
+      { keys: 'Alt + 4 / 5 / 6', description: 'Alternar entre IA Voz, Ângulos e Campo' },
+      {
+        keys: '?  /  F1  /  H',
         description: 'Abre ou fecha este guia rápido de atalhos',
       },
     ],
@@ -32,28 +55,31 @@ const SHORTCUT_GROUPS: Array<{
   {
     title: 'Navegação nos Menus Rápidos',
     items: [
-      {
-        keys: '1 – 9',
-        description: 'Dispara imediatamente a opção numerada',
-      },
-      {
-        keys: '↑ / ↓  +  Enter',
-        description: 'Move o destaque e confirma a opção',
-      },
-      {
-        keys: 'Esc',
-        description: 'Fecha o menu sem executar nenhuma ação',
-      },
+      { keys: '1 – 9', description: 'Dispara imediatamente a opção numerada' },
+      { keys: '↑ / ↓  +  Enter', description: 'Move o destaque e confirma a opção' },
+      { keys: 'Esc  /  X', description: 'Fecha o menu sem executar nenhuma ação' },
     ],
   },
   {
-    title: 'Atalhos do Croqui',
+    title: 'Croqui — Ferramentas, Zoom & Tela Cheia',
     items: [
-      { keys: 'Ctrl + Z', description: 'Desfazer última ação no Croqui' },
-      { keys: 'Ctrl + Shift + Z / Ctrl + Y', description: 'Refazer ação (quando o menu não está aberto)' },
+      { keys: 'V', description: 'Selecionar / Mover' },
+      { keys: 'D  /  P', description: 'Caneta livre (D) / Polilinha (P)' },
+      { keys: 'L  /  T  /  B', description: 'Ligar Vão (L) / Texto (T) / Blocos CEMIG (B)' },
+      { keys: '+  /  -', description: 'Aumentar / diminuir zoom' },
+      { keys: 'F  /  0', description: 'Enquadrar obra inteira na tela' },
+      { keys: 'M  (alt. F11)', description: 'Expandir / restaurar tela cheia no tablet' },
+      { keys: 'Esc  /  X', description: 'Cancelar ferramenta, desmarcar ou sair da tela cheia' },
+    ],
+  },
+  {
+    title: 'Croqui — Rotação & Edição',
+    items: [
+      { keys: 'Q  /  E', description: 'Rotacionar rótulo ou bloco selecionado (±15°)' },
+      { keys: 'R', description: 'Resetar rótulo ou rotação selecionada' },
+      { keys: 'Ctrl + Z  /  Ctrl + Y', description: 'Desfazer / Refazer ação no Croqui' },
       { keys: 'Espaço + Arrastar', description: 'Mover visualização (pan)' },
       { keys: 'Delete / Backspace', description: 'Remover bloco CEMIG selecionado' },
-      { keys: 'Esc', description: 'Cancelar ferramenta ativa / sair da tela cheia' },
     ],
   },
 ];
@@ -71,7 +97,14 @@ export const ShortcutsHelpModal: React.FC<ShortcutsHelpModalProps> = ({
       if (typeof e.stopImmediatePropagation === 'function') {
         e.stopImmediatePropagation();
       }
-      if (e.key === 'Escape' || e.key === 'F1' || e.key === '?') {
+      if (
+        matchesShortcutKey(e, { keys: ['escape', 'f1'], codes: ['Escape', 'F1'] }) ||
+        isHelpQuestionKey(e) ||
+        (!e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          matchesShortcutKey(e, { keys: ['x', 'h'], codes: ['KeyX', 'KeyH'] }))
+      ) {
         onClose();
       }
     };

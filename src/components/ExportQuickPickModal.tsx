@@ -1,6 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Loader2, X } from 'lucide-react';
+import {
+  getDigitShortcutNumber,
+  matchesShortcutKey,
+} from '../hooks/useKeyboardShortcuts';
 
 export interface QuickPickOption {
   id: string;
@@ -57,33 +61,41 @@ export const ExportQuickPickModal: React.FC<ExportQuickPickModalProps> = ({
         e.stopImmediatePropagation();
       }
 
-      if (e.key === 'Escape') {
+      if (
+        matchesShortcutKey(e, { keys: ['escape'], codes: ['Escape'] }) ||
+        (!e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          matchesShortcutKey(e, { keys: ['x'], codes: ['KeyX'] }))
+      ) {
         if (!isBusy) onClose();
         return;
       }
 
       if (isBusy || options.length === 0) return;
 
-      if (e.key === 'ArrowDown') {
+      if (matchesShortcutKey(e, { keys: ['arrowdown'], codes: ['ArrowDown'] })) {
         setActiveIndex((prev) => (prev + 1) % options.length);
         return;
       }
 
-      if (e.key === 'ArrowUp') {
+      if (matchesShortcutKey(e, { keys: ['arrowup'], codes: ['ArrowUp'] })) {
         setActiveIndex((prev) => (prev - 1 + options.length) % options.length);
         return;
       }
 
-      if (e.key === 'Enter') {
+      if (matchesShortcutKey(e, { keys: ['enter'], codes: ['Enter', 'NumpadEnter'] })) {
         triggerOption(options[activeIndex]);
         return;
       }
 
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[1-9]$/.test(e.key)) {
-        const keyNum = e.key;
-        const byShortcut = options.find((opt) => opt.shortcutKey === keyNum);
-        const byIndex = options[Number(keyNum) - 1];
-        triggerOption(byShortcut ?? byIndex);
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const keyNum = getDigitShortcutNumber(e);
+        if (keyNum && keyNum !== '0') {
+          const byShortcut = options.find((opt) => opt.shortcutKey === keyNum);
+          const byIndex = options[Number(keyNum) - 1];
+          triggerOption(byShortcut ?? byIndex);
+        }
       }
     };
 
@@ -201,7 +213,7 @@ export const ExportQuickPickModal: React.FC<ExportQuickPickModalProps> = ({
 
         <div className="shrink-0 px-4 py-2 border-t border-slate-700/60 text-[10px] opacity-75 flex flex-wrap items-center justify-between gap-2">
           <span>
-            {shortcutHint || '1–9: dispara • ↑/↓ + Enter: seleciona • Esc: fecha'}
+            {shortcutHint || '1–9: dispara • ↑/↓ + Enter: seleciona • Esc / X: fecha'}
           </span>
         </div>
       </div>

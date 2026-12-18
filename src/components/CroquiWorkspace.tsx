@@ -247,6 +247,12 @@ import {
   type UtmBounds,
 } from '../lib/croquiGeo';
 import { computeCroquiResponsiveBoardSize } from '../lib/croquiResponsiveLayout';
+import {
+  isZoomInKey,
+  isZoomOutKey,
+  matchesShortcutKey,
+  useKeyboardShortcuts,
+} from '../hooks/useKeyboardShortcuts';
 
 interface CroquiWorkspaceProps {
   project: Project;
@@ -2148,15 +2154,6 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     };
   }, [isCanvasExpanded, basemapMode]);
 
-  useEffect(() => {
-    if (!isCanvasExpanded) return;
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setIsCanvasExpanded(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isCanvasExpanded]);
-
   const isFreeDrawingTool =
     tool === 'DRAW_LINE' ||
     tool === 'DRAW_POLYLINE' ||
@@ -3632,63 +3629,216 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
 
   const spacePressedRef = useRef(false);
 
-  useEffect(() => {
-    const onKeyDown = (ev: KeyboardEvent) => {
-      const target = ev.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT')
-      ) {
-        return;
+  const isCroquiShortcutsEnabled =
+    !a4ModalOpen &&
+    !editingSpan &&
+    !editingFence &&
+    !editingAnnotation &&
+    !sketchModalOpen &&
+    !showQuantitativeModal &&
+    !selectedSection;
+
+  const rotateSelectedItemBy = (deltaDeg: number): boolean => {
+    if (selectedLabelKey && onUpdateProjectCroquiSettings) {
+      const curRot = Math.round(getLabelStyle(selectedLabelKey).rotation ?? 0);
+      const nextRot = ((curRot + deltaDeg + 180) % 360 + 360) % 360 - 180;
+      updateLabelStyle(selectedLabelKey, { rotation: nextRot });
+      return true;
+    }
+    if (selectedBlock) {
+      if (selectedBlock.type === 'MANUAL' && onUpdateCemigBlock) {
+        const manualBlk = cemigBlocks.find((b) => b.id === selectedBlock.id);
+        if (!manualBlk) return false;
+        const norm = ((Math.round(manualBlk.rotationDeg + deltaDeg) % 360) + 360) % 360;
+        void onUpdateCemigBlock({
+          ...manualBlk,
+          rotationDeg: norm,
+          updatedAt: new Date().toISOString(),
+        });
+        return true;
       }
-      if (ev.code === 'Space') {
-        spacePressedRef.current = true;
+      if (selectedBlock.type === 'POLE' && onUpdatePointBlockTransform) {
+        const polePt = pointMap.get(selectedBlock.id);
+        if (!polePt) return false;
+        const baseDeg = polePt.rotationDeg ?? polePt.blockRotationDeg ?? 0;
+        const norm = ((Math.round(baseDeg + deltaDeg) % 360) + 360) % 360;
+        void onUpdatePointBlockTransform(polePt.id, {
+          blockRotationDeg: norm,
+          rotationDeg: norm,
+        });
+        return true;
       }
-      if (ev.key === 'Escape') {
-        setTool('SELECT');
-        setFirstPoint(null);
-        setDimensionStartPt(null);
-        setActiveDrawPoints([]);
-        setSectionVertices([]);
-        setFenceVertices([]);
-        setSelectedBlock(null);
-        return;
+    }
+    return false;
+  };
+
+  const resetSelectedItem = (): boolean => {
+    if (selectedLabelKey && onUpdateProjectCroquiSettings) {
+      resetSingleLabelOffset(selectedLabelKey);
+      return true;
+    }
+    if (selectedBlock) {
+      if (selectedBlock.type === 'MANUAL' && onUpdateCemigBlock) {
+        const manualBlk = cemigBlocks.find((b) => b.id === selectedBlock.id);
+        if (!manualBlk) return false;
+        void onUpdateCemigBlock({
+          ...manualBlk,
+          rotationDeg: 0,
+          updatedAt: new Date().toISOString(),
+        });
+        return true;
       }
-      if (ev.key === 'Delete' || ev.key === 'Backspace') {
-        if (selectedBlock?.type === 'MANUAL' && onDeleteCemigBlock) {
-          ev.preventDefault();
-          const idToDel = selectedBlock.id;
-          setSelectedBlock(null);
-          void onDeleteCemigBlock(idToDel);
-          return;
-        }
+      if (selectedBlock.type === 'POLE' && onUpdatePointBlockTransform) {
+        void onUpdatePointBlockTransform(selectedBlock.id, {
+          blockRotationDeg: 0,
+          rotationDeg: 0,
+        });
+        return true;
       }
-      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
-        ev.preventDefault();
-        if (ev.shiftKey) {
-          void handleRedoCroqui();
-        } else {
-          void handleUndoCroqui();
-        }
-      } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'y') {
-        ev.preventDefault();
+    }
+    return false;
+  };
+
+  useKeyboardShortcuts((ev) => {
+    if (
+      typeof document !== 'undefined' &&
+      document.body.classList.contains('havoc-modal-open')
+    ) {
+      return false;
+    }
+
+    const hasCmd = ev.ctrlKey || ev.metaKey;
+
+    if (ev.code === 'Space') {
+      spacePressedRef.current = true;
+      return false;
+    }
+
+    // Undo / Redo (preserva Ctrl+Shift+Z para o menu rápido de Fotos global)
+    if (hasCmd && !ev.altKey) {
+      if (!ev.shiftKey && matchesShortcutKey(ev, { keys: ['z'], codes: ['KeyZ'] })) {
+        void handleUndoCroqui();
+        return true;
+      }
+      if (!ev.shiftKey && matchesShortcutKey(ev, { keys: ['y'], codes: ['KeyY'] })) {
         void handleRedoCroqui();
+        return true;
       }
-    };
+      return false;
+    }
+
+    if (ev.altKey) {
+      return false;
+    }
+
+    // Escape / X: cancelar ferramenta, desmarcar, fechar gaveta de blocos e sair da tela cheia
+    if (
+      matchesShortcutKey(ev, { keys: ['escape'], codes: ['Escape'] }) ||
+      matchesShortcutKey(ev, { keys: ['x'], codes: ['KeyX'] })
+    ) {
+      setIsCanvasExpanded(false);
+      setTool('SELECT');
+      setFirstPoint(null);
+      setDimensionStartPt(null);
+      setActiveDrawPoints([]);
+      setSectionVertices([]);
+      setFenceVertices([]);
+      setSelectedBlock(null);
+      setSelectedLabelKey(null);
+      setBlocksDrawerOpen(false);
+      return true;
+    }
+
+    // Delete / Backspace: remove bloco manual selecionado
+    if (ev.key === 'Delete' || ev.key === 'Backspace') {
+      if (selectedBlock?.type === 'MANUAL' && onDeleteCemigBlock) {
+        const idToDel = selectedBlock.id;
+        setSelectedBlock(null);
+        void onDeleteCemigBlock(idToDel);
+        return true;
+      }
+      return false;
+    }
+
+    // Expandir / Tela Cheia: M (alternativa Android) ou F11
+    if (
+      matchesShortcutKey(ev, { keys: ['f11'], codes: ['F11'] }) ||
+      matchesShortcutKey(ev, { keys: ['m'], codes: ['KeyM'] })
+    ) {
+      setIsCanvasExpanded((v) => !v);
+      return true;
+    }
+
+    // Ferramentas (funcionam SEM precisar de etiqueta/bloco selecionado)
+    if (matchesShortcutKey(ev, { keys: ['v'], codes: ['KeyV'] })) {
+      toolbarActionsRef.current?.selectTool('SELECT');
+      return true;
+    }
+    if (matchesShortcutKey(ev, { keys: ['d'], codes: ['KeyD'] })) {
+      toolbarActionsRef.current?.selectTool('DRAW_FREEHAND');
+      return true;
+    }
+    if (matchesShortcutKey(ev, { keys: ['p'], codes: ['KeyP'] })) {
+      toolbarActionsRef.current?.selectTool('DRAW_POLYLINE');
+      return true;
+    }
+    if (matchesShortcutKey(ev, { keys: ['l'], codes: ['KeyL'] })) {
+      toolbarActionsRef.current?.selectTool('ADD_SPAN');
+      return true;
+    }
+    if (matchesShortcutKey(ev, { keys: ['t'], codes: ['KeyT'] })) {
+      toolbarActionsRef.current?.selectTool('ADD_TEXT');
+      return true;
+    }
+    if (matchesShortcutKey(ev, { keys: ['b'], codes: ['KeyB'] })) {
+      toolbarActionsRef.current?.toggleBlocksDrawer();
+      return true;
+    }
+
+    // Zoom & Enquadramento
+    if (isZoomInKey(ev)) {
+      toolbarActionsRef.current?.zoomIn();
+      return true;
+    }
+    if (isZoomOutKey(ev)) {
+      toolbarActionsRef.current?.zoomOut();
+      return true;
+    }
+    if (
+      matchesShortcutKey(ev, {
+        keys: ['f', '0'],
+        codes: ['KeyF', 'Digit0', 'Numpad0'],
+      })
+    ) {
+      toolbarActionsRef.current?.resetViewportFit();
+      return true;
+    }
+
+    // Rotação e Reset de rótulo ou bloco selecionado
+    if (matchesShortcutKey(ev, { keys: ['q'], codes: ['KeyQ'] })) {
+      return rotateSelectedItemBy(-15);
+    }
+    if (matchesShortcutKey(ev, { keys: ['e'], codes: ['KeyE'] })) {
+      return rotateSelectedItemBy(15);
+    }
+    if (matchesShortcutKey(ev, { keys: ['r'], codes: ['KeyR'] })) {
+      return resetSelectedItem();
+    }
+
+    return false;
+  }, isCroquiShortcutsEnabled);
+
+  useEffect(() => {
     const onKeyUp = (ev: KeyboardEvent) => {
       if (ev.code === 'Space') {
         spacePressedRef.current = false;
       }
     };
-    window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [handleUndoCroqui, handleRedoCroqui, selectedBlock, onDeleteCemigBlock]);
+  }, []);
 
   const createTechnicalSection = async (
     v1: { easting: number; northing: number },
