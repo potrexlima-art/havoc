@@ -21,6 +21,7 @@ import {
   Magnet,
   Map as MapIcon,
   Maximize2,
+  Minimize2,
   Mic,
   Minus,
   MousePointer,
@@ -245,6 +246,7 @@ import {
   type SatelliteTileSpec,
   type UtmBounds,
 } from '../lib/croquiGeo';
+import { computeCroquiResponsiveBoardSize } from '../lib/croquiResponsiveLayout';
 
 interface CroquiWorkspaceProps {
   project: Project;
@@ -366,6 +368,28 @@ const CROQUI_INTERACTION_PERF_CSS = `
   box-shadow: none !important;
   filter: none !important;
   transition: none !important;
+}
+@media (orientation: landscape) {
+  .croqui-bar-main {
+    padding-top: 0.25rem !important;
+    padding-bottom: 0.25rem !important;
+  }
+  .croqui-bar-main button {
+    padding-top: 0.25rem !important;
+    padding-bottom: 0.25rem !important;
+  }
+  .croqui-bar-basemap {
+    padding-top: 0.125rem !important;
+    padding-bottom: 0.125rem !important;
+  }
+  .croqui-bar-basemap button {
+    padding-top: 0.125rem !important;
+    padding-bottom: 0.125rem !important;
+  }
+  .croqui-bar-bottom {
+    padding-top: 0.125rem !important;
+    padding-bottom: 0.125rem !important;
+  }
 }
 `;
 
@@ -502,7 +526,7 @@ const CroquiMainToolbar = memo<CroquiMainToolbarProps>(({
   actions,
 }) => (
   <div
-    className={`shrink-0 border-b px-2 sm:px-3 py-1.5 flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar flex-nowrap ${
+    className={`croqui-bar-main shrink-0 border-b px-2 sm:px-3 py-1.5 flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar flex-nowrap ${
       sunlightMode
         ? 'bg-white border-slate-300 text-slate-900'
         : 'bg-slate-900 border-slate-800 text-slate-100'
@@ -975,7 +999,7 @@ const CroquiBasemapBar = memo<CroquiBasemapBarProps>(({
   actions,
 }) => (
   <div
-    className={`shrink-0 border-b px-2 sm:px-3 py-1 flex flex-nowrap sm:flex-wrap items-center justify-between gap-2 text-xs overflow-x-auto whitespace-nowrap ${
+    className={`croqui-bar-basemap shrink-0 border-b px-2 sm:px-3 py-1 flex flex-nowrap sm:flex-wrap items-center justify-between gap-2 text-xs overflow-x-auto whitespace-nowrap ${
       sunlightMode
         ? 'bg-slate-100 border-slate-300 text-slate-900'
         : 'bg-slate-950/90 border-slate-800 text-slate-200'
@@ -1470,7 +1494,7 @@ const CroquiBottomSpansBar = memo<CroquiBottomSpansBarProps>(({
   }
 
   return (
-    <div className="px-3 py-1.5 border-t border-slate-800 bg-slate-900/90 flex items-center gap-2 overflow-x-auto text-[11px]">
+    <div className="croqui-bar-bottom px-3 py-1.5 border-t border-slate-800 bg-slate-900/90 flex items-center gap-2 overflow-x-auto text-[11px]">
       <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
       <span className="font-bold shrink-0">Vãos (clique p/ editar cabos):</span>
       {spans.map((sp) => (
@@ -1599,6 +1623,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
   onToggleRepeatLastSpanContinuous,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const svgFrameRef = useRef<HTMLDivElement | null>(null);
+  const [canvasBox, setCanvasBox] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+  const [isCanvasExpanded, setIsCanvasExpanded] = useState(false);
   const cameraLayerRef = useRef<SVGGElement | null>(null);
   const mirrorCameraLayerRef = useRef<SVGGElement | null>(null);
   const cameraPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -2078,11 +2108,54 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     bumpHistory();
   }, [project.id]);
 
-  const W = 920;
-  const H = 650;
+  const { width: W, height: H } = useMemo(
+    () =>
+      computeCroquiResponsiveBoardSize(
+        canvasBox.width,
+        canvasBox.height,
+        Boolean(exportSheetOverride || isExportingPdf),
+      ),
+    [canvasBox.width, canvasBox.height, exportSheetOverride, isExportingPdf],
+  );
   const LEGEND_W = 205;
   const DRAW_W = W - LEGEND_W;
   const PAD = 68;
+
+  useEffect(() => {
+    const el = svgFrameRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      const nextW = Math.round(rect.width);
+      const nextH = Math.round(rect.height);
+      if (nextW <= 0 || nextH <= 0) return;
+      setCanvasBox((prev) =>
+        Math.abs(prev.width - nextW) >= 2 || Math.abs(prev.height - nextH) >= 2
+          ? { width: nextW, height: nextH }
+          : prev,
+      );
+    };
+    measure();
+    const ro =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', measure);
+    window.addEventListener('orientationchange', measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('orientationchange', measure);
+    };
+  }, [isCanvasExpanded, basemapMode]);
+
+  useEffect(() => {
+    if (!isCanvasExpanded) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setIsCanvasExpanded(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isCanvasExpanded]);
 
   const isFreeDrawingTool =
     tool === 'DRAW_LINE' ||
@@ -2393,6 +2466,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     points.length,
     project.utmZone,
     project.utmHemisphere,
+    DRAW_W,
     proj.visibleBounds.minE,
     proj.visibleBounds.maxE,
     proj.visibleBounds.minN,
@@ -5132,10 +5206,17 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
   };
 
   return (
-    <div className="h-full flex flex-col overflow-hidden">
+    <div
+      className={
+        isCanvasExpanded
+          ? 'fixed inset-0 z-50 bg-slate-950 flex flex-col overflow-hidden'
+          : 'h-full flex flex-col overflow-hidden'
+      }
+    >
       <style>{CROQUI_INTERACTION_PERF_CSS}</style>
       {/* Main Toolbar — 100% responsivo com rolagem horizontal suave em celulares < 480px (Memoized) */}
-      <CroquiMainToolbar
+      {!isCanvasExpanded && (
+        <CroquiMainToolbar
         sunlightMode={sunlightMode}
         tool={tool}
         drawLayer={drawLayer}
@@ -5161,10 +5242,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
         paginationFormat={paginationPlan.format}
         gridStyle={gridStyle}
         actions={toolbarActions}
-      />
+        />
+      )}
 
       {/* Georeferenced Basemap Selector Bar (Memoized) */}
-      <CroquiBasemapBar
+      {!isCanvasExpanded && (
+        <CroquiBasemapBar
         sunlightMode={sunlightMode}
         basemapMode={basemapMode}
         isSatView={isSatView}
@@ -5185,10 +5268,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
         manualSketchesCount={manualSketches.length}
         showManualSketches={showManualSketches}
         actions={toolbarActions}
-      />
+        />
+      )}
 
       {/* Contextual sub-bar for span / fence / draw / section / block / text / crosshair */}
-      {(tool === 'ADD_SPAN' ||
+      {!isCanvasExpanded &&
+        (tool === 'ADD_SPAN' ||
         tool === 'PULL_NETWORK' ||
         tool === 'FREE_TRACE' ||
         tool === 'ADD_FENCE' ||
@@ -6599,10 +6684,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       {/* Interactive Georeferenced SVG Croqui Sheet */}
       <div
         data-croqui-interacting={isInteracting ? 'true' : 'false'}
-        className={`flex-1 overflow-auto p-2 bg-slate-950 ${
+        className={`relative flex-1 min-h-0 w-full h-full bg-slate-950 ${
           basemapMode === 'DUAL_SPLIT'
-            ? 'grid grid-cols-1 lg:grid-cols-2 gap-2 items-stretch'
-            : 'flex items-center justify-center overflow-hidden'
+            ? 'overflow-auto p-1 grid grid-cols-1 lg:grid-cols-2 gap-1.5 items-stretch'
+            : 'p-0 flex items-center justify-center overflow-hidden'
         } ${isInteracting ? 'croqui-viewport-interacting' : ''}`}
         style={{
           backfaceVisibility: 'hidden',
@@ -6612,7 +6697,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       >
         <div
           className={`flex flex-col ${
-            basemapMode === 'DUAL_SPLIT' ? 'min-h-[320px]' : 'w-full h-full items-center justify-center'
+            basemapMode === 'DUAL_SPLIT'
+              ? 'min-h-[320px] min-w-0 h-full w-full'
+              : 'flex-1 min-h-0 w-full h-full'
           }`}
         >
           {basemapMode === 'DUAL_SPLIT' && (
@@ -6621,32 +6708,59 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               <span className="opacity-75">Desenhe ruas/lotes aqui →</span>
             </div>
           )}
-          <svg
-            ref={svgRef}
-            viewBox={`0 0 ${W} ${H}`}
-            data-interacting={isInteracting ? 'true' : 'false'}
-            shapeRendering={isInteracting ? 'optimizeSpeed' : 'geometricPrecision'}
-            onClick={handleSvgBackgroundClick}
-            onDoubleClick={handleSvgDoubleClick}
-            onMouseDown={(e) => {
-              if (e.button === 1) e.preventDefault();
-            }}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onMouseUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            onPointerLeave={() => {
-              setHoverSvgPos(null);
-              if (!labelDragRef.current?.active) handlePointerUp();
-            }}
-            onTouchStart={handleTouchStart}
-            onTouchMove={handleTouchMove}
-            onTouchEnd={handleTouchEnd}
-            onWheel={handleWheel}
-            className={`havoc-gpu-layer havoc-croqui-canvas w-full h-full max-w-[1160px] rounded-xl border border-slate-700 select-none touch-none ${
-              tool === 'SELECT' ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'
-            }`}
+          <div ref={svgFrameRef} className="relative flex-1 min-h-0 w-full h-full">
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => setIsCanvasExpanded((v) => !v)}
+              title={
+                isCanvasExpanded
+                  ? 'Restaurar barras do Croqui (Esc)'
+                  : 'Expandir Croqui em tela cheia'
+              }
+              aria-label={
+                isCanvasExpanded
+                  ? 'Restaurar barras do Croqui'
+                  : 'Expandir Croqui em tela cheia'
+              }
+              className="absolute top-2 left-2 z-20 p-1.5 rounded-lg border border-slate-600/80 bg-slate-900/85 hover:bg-slate-800 text-amber-400 shadow-lg backdrop-blur-sm transition"
+            >
+              {isCanvasExpanded ? (
+                <Minimize2 className="w-4 h-4" />
+              ) : (
+                <Maximize2 className="w-4 h-4" />
+              )}
+            </button>
+            <svg
+              ref={svgRef}
+              viewBox={`0 0 ${W} ${H}`}
+              data-interacting={isInteracting ? 'true' : 'false'}
+              shapeRendering={isInteracting ? 'optimizeSpeed' : 'geometricPrecision'}
+              onClick={handleSvgBackgroundClick}
+              onDoubleClick={handleSvgDoubleClick}
+              onMouseDown={(e) => {
+                if (e.button === 1) e.preventDefault();
+              }}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onMouseUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              onPointerLeave={() => {
+                setHoverSvgPos(null);
+                if (!labelDragRef.current?.active) handlePointerUp();
+              }}
+              onTouchStart={handleTouchStart}
+              onTouchMove={handleTouchMove}
+              onTouchEnd={handleTouchEnd}
+              onWheel={handleWheel}
+              className={`havoc-gpu-layer havoc-croqui-canvas block w-full h-full select-none touch-none ${
+                basemapMode === 'DUAL_SPLIT'
+                  ? 'rounded-lg border border-slate-700'
+                  : 'border-y border-slate-800/80'
+              } ${
+                tool === 'SELECT' ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'
+              }`}
             style={{
               background: boardBg,
               transform: 'translate3d(0, 0, 0)',
@@ -9721,11 +9835,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
             annotationsCount={annotations.length}
           />
         </svg>
+          </div>
         </div>
 
         {/* Synchronized Clean White CAD Board Mirror (Prancha Dupla) */}
         {basemapMode === 'DUAL_SPLIT' && (
-          <div className="flex flex-col min-h-[320px]">
+          <div className="flex flex-col min-h-[320px] min-w-0 h-full w-full">
             <div className="text-[10px] font-black uppercase tracking-wider text-emerald-300 mb-1 flex items-center justify-between px-1">
               <span>2. Espelho Croqui CAD Limpo (Fundo Branco)</span>
               <button
@@ -9756,7 +9871,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               onTouchMove={handleTouchMove}
               onTouchEnd={handleTouchEnd}
               onWheel={handleWheel}
-              className="havoc-gpu-layer havoc-croqui-canvas w-full h-full max-w-[1160px] rounded-xl border border-slate-500 select-none touch-none"
+              className="havoc-gpu-layer havoc-croqui-canvas block w-full h-full rounded-lg border border-slate-500 select-none touch-none"
               style={{
                 background: '#FFFFFF',
                 transform: 'translate3d(0, 0, 0)',
@@ -12295,17 +12410,19 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       )}
 
       {/* Quick span/fence/annotation list strip (Memoized) */}
-      <CroquiBottomSpansBar
-        spans={spans}
-        fences={fences}
-        annotations={annotations}
-        pointMap={pointMap}
-        onEditSpan={openSpanEditor}
-        onDeleteSpan={onDeleteSpan}
-        onEditFence={setEditingFence}
-        onDeleteFence={onDeleteFence}
-        onDeleteAnnotation={onDeleteAnnotation}
-      />
+      {!isCanvasExpanded && (
+        <CroquiBottomSpansBar
+          spans={spans}
+          fences={fences}
+          annotations={annotations}
+          pointMap={pointMap}
+          onEditSpan={openSpanEditor}
+          onDeleteSpan={onDeleteSpan}
+          onEditFence={setEditingFence}
+          onDeleteFence={onDeleteFence}
+          onDeleteAnnotation={onDeleteAnnotation}
+        />
+      )}
     </div>
   );
 });
