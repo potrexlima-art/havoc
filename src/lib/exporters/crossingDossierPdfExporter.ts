@@ -2,13 +2,14 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type {
   HighwayOccupationRecord,
+  HighwayTransversalProfile,
   TransmissionCrossingRecord,
 } from '../../types/models';
 import {
   computeHighwayCrossingMetrics,
   computeLtThreeTrackMetrics,
-  createDefaultHighwayProfilePoints,
   createDefaultLtTrackPoints,
+  resolveRecordTransversalProfiles,
 } from '../engineeringProfiles';
 import {
   HAVOC_AUTHORSHIP_FOOTER,
@@ -102,26 +103,24 @@ function drawHighwayPlanAndProfile(
   rec: HighwayOccupationRecord,
   bundle: ExportBundle,
   y: number,
+  profileOverride?: HighwayTransversalProfile,
 ): number {
-  const pts =
-    rec.crossingProfilePoints && rec.crossingProfilePoints.length > 0
-      ? rec.crossingProfilePoints
-      : createDefaultHighwayProfilePoints({
-          roadWidthM: rec.roadWidthM,
-          shoulderWidthM: rec.shoulderWidthM,
-          domainStripWidthM: rec.domainStripWidthM,
-          centerLat: bundle.project.centerLat,
-          centerLng: bundle.project.centerLng,
-          utmZone: bundle.project.utmZone,
-          utmHemisphere: bundle.project.utmHemisphere,
-          baseElevM: bundle.points[0]?.elevation ?? 850,
-        });
+  const activeProfile =
+    profileOverride ??
+    resolveRecordTransversalProfiles(rec, {
+      centerLat: bundle.project.centerLat,
+      centerLng: bundle.project.centerLng,
+      utmZone: bundle.project.utmZone,
+      utmHemisphere: bundle.project.utmHemisphere,
+      baseElevM: bundle.points[0]?.elevation ?? 850,
+    })[0];
 
   const metrics = computeHighwayCrossingMetrics(
-    pts,
-    rec.cableSagM ?? 0.85,
-    rec.minRequiredRoadClearanceM ?? 7.0,
+    activeProfile.points,
+    activeProfile.cableSagM ?? rec.cableSagM ?? 0.85,
+    activeProfile.minRequiredRoadClearanceM ?? rec.minRequiredRoadClearanceM ?? 7.0,
   );
+  const ptCount = metrics.orderedPoints.length;
 
   // Esquerda: Planta Baixa do Cruzamento Rodoviário (125mm x 58mm)
   const planX = 10;
@@ -214,7 +213,7 @@ function drawHighwayPlanAndProfile(
   doc.setTextColor(15, 23, 42);
   drawFittedSingleLineText(
     doc,
-    'PERFIL TRANSVERSAL COTADO (6 PONTOS)',
+    `PERFIL TRANSVERSAL (${ptCount} PONTO${ptCount === 1 ? '' : 'S'})`,
     profX + 3,
     y + 5,
     68,
@@ -237,77 +236,100 @@ function drawHighwayPlanAndProfile(
     'right',
   );
 
-  const zVals = metrics.orderedPoints.map((p) => p.elevationM);
-  const pole1 = metrics.orderedPoints.find((p) => p.role === 'POSTE_LADO_1') ?? metrics.orderedPoints[1];
-  const pole2 = metrics.orderedPoints.find((p) => p.role === 'CERCA_LADO_2') ?? metrics.orderedPoints[metrics.orderedPoints.length - 1];
-  const axisPt = metrics.orderedPoints.find((p) => p.role === 'EIXO_RODOVIA') ?? metrics.orderedPoints[3];
-
-  const minZ = Math.min(...zVals) - 1;
-  const maxZ = Math.max(
-    ...zVals,
-    pole1.elevationM + (pole1.lowestCableHeightM ?? 9.5),
-    pole2.elevationM + (pole2.lowestCableHeightM ?? 9.5),
-  ) + 1.5;
-  const spanZ = Math.max(4, maxZ - minZ);
-  const toProfX = (d: number) => profX + 10 + ((d - minD) / spanD) * (profW - 20);
-  const toProfY = (z: number) => y + boxH - 10 - ((z - minZ) / spanZ) * (boxH - 22);
-
-  // Linha do terreno entre os 6 pontos
-  doc.setDrawColor(100, 116, 139);
-  doc.setLineWidth(0.5);
-  for (let i = 0; i < metrics.orderedPoints.length - 1; i++) {
-    const a = metrics.orderedPoints[i];
-    const b = metrics.orderedPoints[i + 1];
-    doc.line(
-      toProfX(a.distFromStartM),
-      toProfY(a.elevationM),
-      toProfX(b.distFromStartM),
-      toProfY(b.elevationM),
+  if (ptCount >= 2) {
+    const zVals = metrics.orderedPoints.map((p) => p.elevationM);
+    const cablePts = metrics.orderedPoints.filter(
+      (p) => typeof p.lowestCableHeightM === 'number',
     );
-  }
+    const pole1 =
+      metrics.orderedPoints.find((p) => p.role === 'POSTE_LADO_1') ??
+      cablePts[0] ??
+      metrics.orderedPoints[0];
+    const pole2 =
+      [...metrics.orderedPoints].reverse().find((p) => p !== pole1 && p.role === 'CERCA_LADO_2') ??
+      [...cablePts].reverse().find((p) => p !== pole1) ??
+      metrics.orderedPoints[ptCount - 1];
+    const axisPt =
+      metrics.orderedPoints.find((p) => p.role === 'EIXO_RODOVIA') ??
+      metrics.orderedPoints.find((p) => p.label.toLowerCase().includes('eixo')) ??
+      metrics.orderedPoints[Math.floor(ptCount / 2)];
 
-  // Postes nos apoios
-  const p1X = toProfX(pole1.distFromStartM);
-  const p1TopY = toProfY(pole1.elevationM + (pole1.lowestCableHeightM ?? 9.5));
-  const p2X = toProfX(pole2.distFromStartM);
-  const p2TopY = toProfY(pole2.elevationM + (pole2.lowestCableHeightM ?? 9.5));
-  doc.setDrawColor(15, 23, 42);
-  doc.setLineWidth(0.8);
-  doc.line(p1X, toProfY(pole1.elevationM), p1X, p1TopY);
-  doc.line(p2X, toProfY(pole2.elevationM), p2X, p2TopY);
+    const minZ = Math.min(...zVals) - 1;
+    const maxZ = Math.max(
+      ...zVals,
+      pole1.elevationM + (pole1.lowestCableHeightM ?? 9.5),
+      pole2.elevationM + (pole2.lowestCableHeightM ?? 9.5),
+    ) + 1.5;
+    const spanZ = Math.max(4, maxZ - minZ);
+    const toProfX = (d: number) => profX + 10 + ((d - minD) / spanD) * (profW - 20);
+    const toProfY = (z: number) => y + boxH - 10 - ((z - minZ) / spanZ) * (boxH - 22);
 
-  // Catenária aproximada por segmentos com ponto central no eixo
-  const axX = toProfX(axisPt.distFromStartM);
-  const axCableY = toProfY(metrics.cableElevAtAxisM);
-  doc.setDrawColor(239, 68, 68);
-  doc.setLineWidth(0.6);
-  doc.line(p1X, p1TopY, axX, axCableY);
-  doc.line(axX, axCableY, p2X, p2TopY);
+    // Linha do terreno entre os pontos mantidos
+    doc.setDrawColor(100, 116, 139);
+    doc.setLineWidth(0.5);
+    for (let i = 0; i < ptCount - 1; i++) {
+      const a = metrics.orderedPoints[i];
+      const b = metrics.orderedPoints[i + 1];
+      doc.line(
+        toProfX(a.distFromStartM),
+        toProfY(a.elevationM),
+        toProfX(b.distFromStartM),
+        toProfY(b.elevationM),
+      );
+    }
 
-  // Cota vertical livre sobre o eixo
-  const axGroundY = toProfY(axisPt.elevationM);
-  doc.setDrawColor(...badgeCol);
-  doc.setLineWidth(0.5);
-  doc.line(axX, axCableY, axX, axGroundY);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(5.8);
-  doc.setTextColor(...badgeCol);
-  doc.text(
-    `H=${metrics.axisClearanceM.toFixed(2)}m`,
-    axX + 2,
-    (axCableY + axGroundY) / 2,
-  );
+    // Postes nos apoios
+    const p1X = toProfX(pole1.distFromStartM);
+    const p1TopY = toProfY(pole1.elevationM + (pole1.lowestCableHeightM ?? 9.5));
+    const p2X = toProfX(pole2.distFromStartM);
+    const p2TopY = toProfY(pole2.elevationM + (pole2.lowestCableHeightM ?? 9.5));
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.8);
+    doc.line(p1X, toProfY(pole1.elevationM), p1X, p1TopY);
+    if (pole2 !== pole1) {
+      doc.line(p2X, toProfY(pole2.elevationM), p2X, p2TopY);
+    }
 
-  metrics.orderedPoints.forEach((p, idx) => {
-    const px = toProfX(p.distFromStartM);
-    const py = toProfY(p.elevationM);
-    doc.setFillColor(14, 165, 233);
-    doc.circle(px, py, 1.0, 'F');
+    // Catenária aproximada por segmentos com ponto central no eixo
+    const axX = toProfX(axisPt.distFromStartM);
+    const axCableY = toProfY(metrics.cableElevAtAxisM);
+    doc.setDrawColor(239, 68, 68);
+    doc.setLineWidth(0.6);
+    doc.line(p1X, p1TopY, axX, axCableY);
+    doc.line(axX, axCableY, p2X, p2TopY);
+
+    // Cota vertical livre sobre o eixo
+    const axGroundY = toProfY(axisPt.elevationM);
+    doc.setDrawColor(...badgeCol);
+    doc.setLineWidth(0.5);
+    doc.line(axX, axCableY, axX, axGroundY);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(5.8);
+    doc.setTextColor(...badgeCol);
+    doc.text(
+      `H=${metrics.axisClearanceM.toFixed(2)}m`,
+      axX + 2,
+      (axCableY + axGroundY) / 2,
+    );
+
+    metrics.orderedPoints.forEach((p, idx) => {
+      const px = toProfX(p.distFromStartM);
+      const py = toProfY(p.elevationM);
+      doc.setFillColor(14, 165, 233);
+      doc.circle(px, py, 1.0, 'F');
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(5.2);
+      doc.setTextColor(51, 65, 85);
+      doc.text(`${idx + 1}`, px, py + 3.5, { align: 'center' });
+    });
+  } else {
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(5.2);
-    doc.setTextColor(51, 65, 85);
-    doc.text(`${idx + 1}`, px, py + 3.5, { align: 'center' });
-  });
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Mínimo de 2 pontos para traçar o perfil.', profX + profW / 2, y + boxH / 2, {
+      align: 'center',
+    });
+  }
 
   const afterDiagY = y + boxH + 3;
 
@@ -318,7 +340,7 @@ function drawHighwayPlanAndProfile(
     head: [
       [
         '#',
-        'Ponto Obrigatório (Rodovia)',
+        'Ponto / Seção (Rodovia)',
         'Fonte',
         'Dist. (m)',
         'UTM Este (E)',
@@ -328,10 +350,14 @@ function drawHighwayPlanAndProfile(
         'Cabo Inf. (m)',
       ],
     ],
-    body: metrics.orderedPoints.map((p) => [
-      String(p.order),
+    body: metrics.orderedPoints.map((p, idx) => [
+      String(idx + 1),
       p.label.replace(/^\d+\.\s*/, ''),
-      p.captureSource === 'GPS_RTK' ? 'GPS/RTK' : 'Manual',
+      p.captureSource === 'TOTAL_STATION_PRORDR'
+        ? 'Est. Total'
+        : p.captureSource === 'GPS_RTK'
+          ? 'GPS/RTK'
+          : 'Manual',
       p.distFromStartM.toFixed(2),
       p.easting.toFixed(3),
       p.northing.toFixed(3),
@@ -651,33 +677,29 @@ export function generateCrossingDossierPdfBlob(bundle: ExportBundle): Blob {
   y += 3.5;
 
   const summaryRows: string[][] = [
-    ...highways.map((h) => {
-      const pts =
-        h.crossingProfilePoints && h.crossingProfilePoints.length > 0
-          ? h.crossingProfilePoints
-          : createDefaultHighwayProfilePoints({
-              roadWidthM: h.roadWidthM,
-              shoulderWidthM: h.shoulderWidthM,
-              domainStripWidthM: h.domainStripWidthM,
-              centerLat: bundle.project.centerLat,
-              centerLng: bundle.project.centerLng,
-              utmZone: bundle.project.utmZone,
-              utmHemisphere: bundle.project.utmHemisphere,
-            });
-      const m = computeHighwayCrossingMetrics(
-        pts,
-        h.cableSagM ?? 0.85,
-        h.minRequiredRoadClearanceM ?? 7.0,
-      );
-      return [
-        'Rodovia (6 Pontos)',
-        `${h.highwayName} (${h.authority})`,
-        h.concessionaire || h.authority,
-        `km ${h.kmStart}→${h.kmEnd} | Faixa ${h.domainStripWidthM}m`,
-        `${m.axisClearanceM.toFixed(2)} m (Eixo)`,
-        `${m.minRequiredClearanceM.toFixed(2)} m`,
-        m.isCompliant ? 'CONFORME' : 'CORRIGIR',
-      ];
+    ...highways.flatMap((h) => {
+      const profiles = resolveRecordTransversalProfiles(h, {
+        centerLat: bundle.project.centerLat,
+        centerLng: bundle.project.centerLng,
+        utmZone: bundle.project.utmZone,
+        utmHemisphere: bundle.project.utmHemisphere,
+      });
+      return profiles.map((prof) => {
+        const m = computeHighwayCrossingMetrics(
+          prof.points,
+          prof.cableSagM ?? h.cableSagM ?? 0.85,
+          prof.minRequiredRoadClearanceM ?? h.minRequiredRoadClearanceM ?? 7.0,
+        );
+        return [
+          `Rodovia (${m.orderedPoints.length} pts)`,
+          `${h.highwayName} (${h.authority}) — ${prof.name}`,
+          h.concessionaire || h.authority,
+          `km ${h.kmStart}→${h.kmEnd} | Faixa ${h.domainStripWidthM}m`,
+          `${m.axisClearanceM.toFixed(2)} m (Eixo)`,
+          `${m.minRequiredClearanceM.toFixed(2)} m`,
+          m.isCompliant ? 'CONFORME' : 'CORRIGIR',
+        ];
+      });
     }),
     ...lts.map((lt) => {
       const tracks =
@@ -770,17 +792,26 @@ export function generateCrossingDossierPdfBlob(bundle: ExportBundle): Blob {
   });
 
   highways.forEach((h, i) => {
-    doc.addPage();
-    page += 1;
-    lastHeaderPage = doc.getNumberOfPages();
-    let curY = addDossierHeaderFooter(
-      doc,
-      bundle,
-      `Travessia / Ocupação de Rodovia ${i + 1}: ${h.highwayName}`,
-      page,
-    );
-    curY = drawHighwayPlanAndProfile(doc, h, bundle, curY);
-    y = curY;
+    const profiles = resolveRecordTransversalProfiles(h, {
+      centerLat: bundle.project.centerLat,
+      centerLng: bundle.project.centerLng,
+      utmZone: bundle.project.utmZone,
+      utmHemisphere: bundle.project.utmHemisphere,
+      baseElevM: bundle.points[0]?.elevation ?? 850,
+    });
+    profiles.forEach((prof, pIdx) => {
+      doc.addPage();
+      page += 1;
+      lastHeaderPage = doc.getNumberOfPages();
+      let curY = addDossierHeaderFooter(
+        doc,
+        bundle,
+        `Rodovia ${i + 1}: ${h.highwayName} — ${prof.name} (${pIdx + 1}/${profiles.length})`,
+        page,
+      );
+      curY = drawHighwayPlanAndProfile(doc, h, bundle, curY, prof);
+      y = curY;
+    });
   });
 
   lts.forEach((lt, i) => {

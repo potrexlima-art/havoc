@@ -700,11 +700,18 @@ export type HighwayCrossingProfilePointRole =
   | 'BORDA_PISTA_1'
   | 'EIXO_RODOVIA'
   | 'BORDA_PISTA_2'
-  | 'CERCA_LADO_2';
+  | 'CERCA_LADO_2'
+  | 'CUSTOM';
+
+export type HighwayProfileInputMode =
+  | 'GPS_RTK'
+  | 'MANUAL'
+  | 'TOTAL_STATION_PRORDR';
 
 export interface HighwayProfilePoint {
+  id?: string;
   role: HighwayCrossingProfilePointRole;
-  order: 1 | 2 | 3 | 4 | 5 | 6;
+  order: number;
   label: string;
   lat: number;
   lng: number;
@@ -715,7 +722,43 @@ export interface HighwayProfilePoint {
   poleCode?: string;
   structureCode?: string;
   lowestCableHeightM?: number;
-  captureSource: 'GPS_RTK' | 'MANUAL';
+  captureSource: HighwayProfileInputMode;
+  prordrRowId?: string;
+}
+
+export interface HighwayPrordrSightRow {
+  id: string;
+  stationCode: string;
+  instrumentHeightM: number;
+  targetCode: string;
+  sightKind: 'RE' | 'VANTE';
+  hzDms: string;
+  zenithDms: string;
+  fsM: number;
+  fmM: number;
+  fiM: number;
+  horizontalDistM: number;
+  signedDistFromStationM: number;
+  deltaZM: number;
+  elevationM: number;
+  lowestCableHeightM?: number;
+  poleCode?: string;
+  structureCode?: string;
+}
+
+export interface HighwayTransversalProfile {
+  id: string;
+  name: string;
+  linkedPointIds: string[];
+  inputMode: HighwayProfileInputMode;
+  cableSagM: number;
+  minRequiredRoadClearanceM: number;
+  stationCode?: string;
+  stationElevationM?: number;
+  stationInstrumentHeightM?: number;
+  stationCableHeightM?: number;
+  points: HighwayProfilePoint[];
+  prordrRows?: HighwayPrordrSightRow[];
 }
 
 export interface HighwayOccupationRecord {
@@ -733,6 +776,7 @@ export interface HighwayOccupationRecord {
   side: 'ESQUERDO' | 'DIREITO' | 'AMBOS';
   axisOffsetM: number;
   crossingProfilePoints?: HighwayProfilePoint[];
+  transversalProfiles?: HighwayTransversalProfile[];
   cableSagM?: number;
   axisClearanceM?: number;
   minRequiredRoadClearanceM?: number;

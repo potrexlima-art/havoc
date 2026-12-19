@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { latLngToUtm, utmDistanceM, utmToLatLng } from './coords';
+import { formatDegToDm, parseDmToDeg } from './prordrTacheometry';
 import { formatWeatherReportSummary } from './weather';
 import {
   formatPointBtStructureLabel,
@@ -15,6 +16,8 @@ import type {
   HighwayCrossingProfilePointRole,
   HighwayOccupationRecord,
   HighwayProfilePoint,
+  HighwayPrordrSightRow,
+  HighwayTransversalProfile,
   LtTrackPoint,
   LtTrackPointRole,
   Project,
@@ -25,7 +28,7 @@ import type {
 } from '../types/models';
 
 export const HIGHWAY_PROFILE_POINT_SPECS: Array<{
-  role: HighwayCrossingProfilePointRole;
+  role: Exclude<HighwayCrossingProfilePointRole, 'CUSTOM'>;
   order: 1 | 2 | 3 | 4 | 5 | 6;
   label: string;
 }> = [
@@ -71,7 +74,7 @@ export function createDefaultHighwayProfilePoints(
   const baseZ = Number((params.baseElevM ?? 850).toFixed(2));
 
   // Offsets relativos ao eixo da rodovia (m)
-  const offsetsFromAxis: Record<HighwayCrossingProfilePointRole, number> = {
+  const offsetsFromAxis: Record<Exclude<HighwayCrossingProfilePointRole, 'CUSTOM'>, number> = {
     CERCA_LADO_1: -halfDomain,
     POSTE_LADO_1: -Math.max(halfRoad + 3.5, halfDomain - 2.0),
     BORDA_PISTA_1: -edgeOffset,
@@ -90,6 +93,7 @@ export function createDefaultHighwayProfilePoints(
     const isPole1 = spec.role === 'POSTE_LADO_1';
     const isPole2 = spec.role === 'CERCA_LADO_2';
     return {
+      id: `hpt-${spec.role}-${spec.order}`,
       role: spec.role,
       order: spec.order,
       label: spec.label,
@@ -105,6 +109,246 @@ export function createDefaultHighwayProfilePoints(
       captureSource: 'MANUAL',
     };
   });
+}
+
+/**
+ * Recalcula DH, distância com sinal (Ré negativa / Vante positiva), ΔZ e cota Z
+ * de uma visada de Estação Total (PRORDR) na Faixa DER/DNIT.
+ */
+export function computeHighwayPrordrSightRow(
+  row: HighwayPrordrSightRow,
+  stationElevationM: number,
+): HighwayPrordrSightRow {
+  const safeStElev = Number.isFinite(stationElevationM) ? stationElevationM : 0;
+  const hi = Number.isFinite(row.instrumentHeightM) ? row.instrumentHeightM : 1.5;
+  const parsedZen = parseDmToDeg(row.zenithDms);
+  const safeZen = Math.max(1, Math.min(179, parsedZen ?? 90));
+  const zRad = (safeZen * Math.PI) / 180;
+  const sinZ = Math.sin(zRad);
+  const tanZ = Math.tan(zRad);
+  const fs = Number.isFinite(row.fsM) ? row.fsM : 0;
+  const fi = Number.isFinite(row.fiM) ? row.fiM : 0;
+  const fm =
+    Number.isFinite(row.fmM) && row.fmM > 0
+      ? row.fmM
+      : Number(((fs + fi) / 2).toFixed(3));
+  const stadia = Math.max(0, fs - fi);
+  const dh = Number((100 * stadia * sinZ * sinZ).toFixed(2));
+  const deltaZM =
+    dh >= 0.01 && Math.abs(90 - safeZen) > 1e-4 && Math.abs(tanZ) > 1e-6
+      ? Number((dh / tanZ + hi - fm).toFixed(3))
+      : Number((hi - fm).toFixed(3));
+  const elevationM = Number((safeStElev + deltaZM).toFixed(2));
+  const signedDistFromStationM = Number(
+    (row.sightKind === 'RE' ? -dh : dh).toFixed(2),
+  );
+  return {
+    ...row,
+    instrumentHeightM: Number(hi.toFixed(3)),
+    fsM: Number(fs.toFixed(3)),
+    fmM: Number(fm.toFixed(3)),
+    fiM: Number(fi.toFixed(3)),
+    horizontalDistM: dh,
+    signedDistFromStationM,
+    deltaZM,
+    elevationM,
+  };
+}
+
+/**
+ * Fluxo real de Estação Total (PRORDR) na travessia DER/DNIT:
+ * Estação E0 no poste (HI), Ré na cerca atrás (Hz = 00°00', distância negativa)
+ * e Vantes à frente (borda, eixo, borda, cerca/poste oposto).
+ */
+export function createDefaultHighwayPrordrRows(params: {
+  stationCode?: string;
+  instrumentHeightM?: number;
+  stationElevationM?: number;
+  roadWidthM: number;
+  shoulderWidthM: number;
+  domainStripWidthM: number;
+}): HighwayPrordrSightRow[] {
+  const stationCode = (params.stationCode || 'E0 (Poste)').trim() || 'E0 (Poste)';
+  const hi = Number((params.instrumentHeightM ?? 1.5).toFixed(3));
+  const stElev = Number((params.stationElevationM ?? 850).toFixed(2));
+  const halfDomain = Math.max(10, params.domainStripWidthM / 2);
+  const halfRoad = Math.max(3, params.roadWidthM / 2);
+  const edgeOffset = halfRoad + Math.max(0, params.shoulderWidthM);
+  const poleOffset = -Math.max(halfRoad + 3.5, halfDomain - 2.0);
+
+  const makeRow = (
+    id: string,
+    targetCode: string,
+    sightKind: 'RE' | 'VANTE',
+    distM: number,
+    hzDeg: number,
+    extra?: { lowestCableHeightM?: number; poleCode?: string; structureCode?: string },
+  ): HighwayPrordrSightRow => {
+    const safeDist = Math.max(0.5, Number(distM.toFixed(2)));
+    const stadia = safeDist / 100;
+    const fmM = hi;
+    const fsM = Number((fmM + stadia / 2).toFixed(3));
+    const fiM = Number(Math.max(0, fmM - stadia / 2).toFixed(3));
+    return computeHighwayPrordrSightRow(
+      {
+        id,
+        stationCode,
+        instrumentHeightM: hi,
+        targetCode,
+        sightKind,
+        hzDms: formatDegToDm(hzDeg),
+        zenithDms: formatDegToDm(90),
+        fsM,
+        fmM,
+        fiM,
+        horizontalDistM: safeDist,
+        signedDistFromStationM: sightKind === 'RE' ? -safeDist : safeDist,
+        deltaZM: 0,
+        elevationM: stElev,
+        ...extra,
+      },
+      stElev,
+    );
+  };
+
+  return [
+    makeRow('pr-re-1', 'Cerca Atrás (Lado 1)', 'RE', Math.abs(-halfDomain - poleOffset), 0),
+    makeRow('pr-v-1', 'Borda da Pista 1', 'VANTE', Math.abs(-edgeOffset - poleOffset), 180),
+    makeRow('pr-v-2', 'Eixo da Rodovia', 'VANTE', Math.abs(0 - poleOffset), 180),
+    makeRow('pr-v-3', 'Borda da Pista 2', 'VANTE', Math.abs(edgeOffset - poleOffset), 180),
+    makeRow(
+      'pr-v-4',
+      'Cerca / Poste Lado 2',
+      'VANTE',
+      Math.abs(halfDomain - poleOffset),
+      180,
+      { lowestCableHeightM: 9.5, poleCode: 'PT-002', structureCode: 'N3 / CE3' },
+    ),
+  ];
+}
+
+function inferRoleFromLabel(
+  label: string,
+  sightKind: 'RE' | 'VANTE',
+): HighwayCrossingProfilePointRole {
+  const lower = label.toLowerCase();
+  if (lower.includes('eixo')) return 'EIXO_RODOVIA';
+  if (lower.includes('borda') && lower.includes('1')) return 'BORDA_PISTA_1';
+  if (lower.includes('borda') && lower.includes('2')) return 'BORDA_PISTA_2';
+  if (lower.includes('cerca') && (lower.includes('2') || sightKind === 'VANTE')) {
+    return 'CERCA_LADO_2';
+  }
+  if (lower.includes('cerca')) return 'CERCA_LADO_1';
+  if (lower.includes('poste')) return sightKind === 'RE' ? 'POSTE_LADO_1' : 'CERCA_LADO_2';
+  return 'CUSTOM';
+}
+
+export function buildHighwayProfilePointsFromPrordr(
+  rows: HighwayPrordrSightRow[],
+  params: {
+    stationCode: string;
+    stationElevationM: number;
+    stationCableHeightM?: number;
+    centerLat: number;
+    centerLng: number;
+    utmZone: number;
+    utmHemisphere?: 'S' | 'N';
+  },
+): HighwayProfilePoint[] {
+  const baseUtm = latLngToUtm(params.centerLat, params.centerLng, params.utmZone);
+  const hem = params.utmHemisphere ?? baseUtm.hemisphere;
+  const stElev = Number((params.stationElevationM ?? 850).toFixed(2));
+  const stLl = utmToLatLng(baseUtm.easting, baseUtm.northing, params.utmZone, hem);
+
+  const stationPt: HighwayProfilePoint = {
+    id: 'hpt-prordr-station',
+    role: 'POSTE_LADO_1',
+    order: 1,
+    label: `${params.stationCode || 'E0 (Poste)'} — Estação`,
+    lat: Number(stLl.lat.toFixed(7)),
+    lng: Number(stLl.lng.toFixed(7)),
+    easting: Number(baseUtm.easting.toFixed(3)),
+    northing: Number(baseUtm.northing.toFixed(3)),
+    elevationM: stElev,
+    distFromStartM: 0,
+    poleCode: params.stationCode || 'E0',
+    lowestCableHeightM:
+      typeof params.stationCableHeightM === 'number' && Number.isFinite(params.stationCableHeightM)
+        ? params.stationCableHeightM
+        : 9.5,
+    captureSource: 'TOTAL_STATION_PRORDR',
+  };
+
+  const sightPts: HighwayProfilePoint[] = rows.map((rawRow) => {
+    const row = computeHighwayPrordrSightRow(rawRow, stElev);
+    const easting = Number((baseUtm.easting + row.signedDistFromStationM).toFixed(3));
+    const northing = Number(baseUtm.northing.toFixed(3));
+    const ll = utmToLatLng(easting, northing, params.utmZone, hem);
+    return {
+      id: `hpt-pr-${row.id}`,
+      prordrRowId: row.id,
+      role: inferRoleFromLabel(row.targetCode, row.sightKind),
+      order: 1,
+      label: `${row.sightKind === 'RE' ? 'Ré: ' : 'Vante: '}${row.targetCode || 'Ponto'}`,
+      lat: Number(ll.lat.toFixed(7)),
+      lng: Number(ll.lng.toFixed(7)),
+      easting,
+      northing,
+      elevationM: row.elevationM,
+      distFromStartM: row.signedDistFromStationM,
+      poleCode: row.poleCode,
+      structureCode: row.structureCode,
+      lowestCableHeightM: row.lowestCableHeightM,
+      captureSource: 'TOTAL_STATION_PRORDR',
+    };
+  });
+
+  return [...sightPts, stationPt]
+    .sort((a, b) => a.distFromStartM - b.distFromStartM)
+    .map((pt, idx) => ({ ...pt, order: idx + 1 }));
+}
+
+export function resolveRecordTransversalProfiles(
+  record: HighwayOccupationRecord,
+  fallback?: {
+    centerLat: number;
+    centerLng: number;
+    utmZone: number;
+    utmHemisphere?: 'S' | 'N';
+    baseElevM?: number;
+  },
+): HighwayTransversalProfile[] {
+  if (record.transversalProfiles && record.transversalProfiles.length > 0) {
+    return record.transversalProfiles;
+  }
+
+  const pts =
+    record.crossingProfilePoints && record.crossingProfilePoints.length > 0
+      ? record.crossingProfilePoints
+      : fallback
+        ? createDefaultHighwayProfilePoints({
+            roadWidthM: record.roadWidthM,
+            shoulderWidthM: record.shoulderWidthM,
+            domainStripWidthM: record.domainStripWidthM,
+            centerLat: fallback.centerLat,
+            centerLng: fallback.centerLng,
+            utmZone: fallback.utmZone,
+            utmHemisphere: fallback.utmHemisphere,
+            baseElevM: fallback.baseElevM,
+          })
+        : [];
+
+  return [
+    {
+      id: `${record.id}-prof-1`,
+      name: 'Perfil Transversal 1',
+      linkedPointIds: record.linkedPointIds ?? [],
+      inputMode: pts[0]?.captureSource ?? 'MANUAL',
+      cableSagM: record.cableSagM ?? 0.85,
+      minRequiredRoadClearanceM: record.minRequiredRoadClearanceM ?? 7.0,
+      points: pts,
+    },
+  ];
 }
 
 export interface HighwayCrossingMetrics {
@@ -137,8 +381,11 @@ export function computeHighwayCrossingMetrics(
     };
   }
 
-  // Se todos têm coordenadas UTM distintas, calcula distância progressiva UTM; caso contrário mantém distFromStartM
+  // Só recalcula distâncias progressivas por UTM quando TODOS os pontos vierem de GPS/RTK com espalhamento real.
+  // Para Manual e Estação Total (PRORDR), preserva exatamente o distFromStartM (incluindo distâncias negativas de Ré).
+  const allGps = orderedRaw.every((p) => p.captureSource === 'GPS_RTK');
   const hasRealUtmSpread =
+    allGps &&
     orderedRaw.length >= 2 &&
     utmDistanceM(orderedRaw[0], orderedRaw[orderedRaw.length - 1]) > 0.5;
   let accum = 0;
@@ -148,33 +395,44 @@ export function computeHighwayCrossingMetrics(
     }
     return {
       ...p,
+      order: idx + 1,
       distFromStartM: hasRealUtmSpread
         ? Number(accum.toFixed(2))
-        : Number((p.distFromStartM ?? 0).toFixed(2)),
+        : Number((Number.isFinite(p.distFromStartM) ? p.distFromStartM : 0).toFixed(2)),
     };
   });
 
+  const cablePoints = orderedPoints.filter(
+    (p) => typeof p.lowestCableHeightM === 'number' && Number.isFinite(p.lowestCableHeightM),
+  );
   const p1 =
-    orderedPoints.find((p) => p.role === 'POSTE_LADO_1') ?? orderedPoints[1] ?? orderedPoints[0];
+    orderedPoints.find((p) => p.role === 'POSTE_LADO_1') ??
+    cablePoints[0] ??
+    orderedPoints[0];
+  const p2 =
+    [...orderedPoints].reverse().find((p) => p !== p1 && p.role === 'CERCA_LADO_2') ??
+    [...cablePoints].reverse().find((p) => p !== p1) ??
+    orderedPoints[orderedPoints.length - 1];
   const pAxis =
     orderedPoints.find((p) => p.role === 'EIXO_RODOVIA') ??
+    orderedPoints.find((p) => p.label.toLowerCase().includes('eixo')) ??
     orderedPoints[Math.floor(orderedPoints.length / 2)];
-  const p2 =
-    orderedPoints.find((p) => p.role === 'CERCA_LADO_2') ??
-    orderedPoints[orderedPoints.length - 1];
 
   const h1 = p1.lowestCableHeightM ?? 9.5;
   const h2 = p2.lowestCableHeightM ?? h1;
   const cableZ1 = p1.elevationM + h1;
   const cableZ2 = p2.elevationM + h2;
 
-  const spanSupportDist = Math.max(0.1, Math.abs(p2.distFromStartM - p1.distFromStartM));
-  const tRaw = (pAxis.distFromStartM - p1.distFromStartM) / spanSupportDist;
-  const t = Math.max(0, Math.min(1, tRaw));
-  const linearCableZ = cableZ1 + t * (cableZ2 - cableZ1);
-  // Flecha parabólica máxima no meio do vão: 4*sag*t*(1-t)
-  const sagAtAxis = Math.max(0, cableSagM) * (4 * t * (1 - t));
-  const cableElevAtAxisM = Number((linearCableZ - sagAtAxis).toFixed(2));
+  let cableElevAtAxisM = Number((cableZ1 - Math.max(0, cableSagM)).toFixed(2));
+  if (orderedPoints.length >= 2 && p1 !== p2) {
+    const spanSupportDist = Math.max(0.1, Math.abs(p2.distFromStartM - p1.distFromStartM));
+    const tRaw = (pAxis.distFromStartM - p1.distFromStartM) / spanSupportDist;
+    const t = Math.max(0, Math.min(1, tRaw));
+    const linearCableZ = cableZ1 + t * (cableZ2 - cableZ1);
+    // Flecha parabólica máxima no meio do vão: 4*sag*t*(1-t)
+    const sagAtAxis = Math.max(0, cableSagM) * (4 * t * (1 - t));
+    cableElevAtAxisM = Number((linearCableZ - sagAtAxis).toFixed(2));
+  }
   const terrainElevAtAxisM = Number(pAxis.elevationM.toFixed(2));
   const axisClearanceM = Number((cableElevAtAxisM - terrainElevAtAxisM).toFixed(2));
 
@@ -530,22 +788,158 @@ export function generateHighwayOccupationPdfBlob(
     },
   });
 
-  const profile = buildLongitudinalProfileFromPoints(points);
-  if (profile.length > 0) {
-    const nextStartY = getLastAutoTableY(doc, startY + 22) + 8;
+  const transversalProfiles = resolveRecordTransversalProfiles(record, {
+    centerLat: project.centerLat,
+    centerLng: project.centerLng,
+    utmZone: project.utmZone,
+    utmHemisphere: project.utmHemisphere,
+    baseElevM: points[0]?.elevation ?? 850,
+  });
+
+  const pointMap = new Map(points.map((p) => [p.id, p]));
+  let curY = getLastAutoTableY(doc, startY + 22) + 7;
+
+  transversalProfiles.forEach((prof, pIdx) => {
+    const metrics = computeHighwayCrossingMetrics(
+      prof.points,
+      prof.cableSagM ?? record.cableSagM ?? 0.85,
+      prof.minRequiredRoadClearanceM ?? record.minRequiredRoadClearanceM ?? 7.0,
+    );
+    const linkedCodes = (prof.linkedPointIds ?? [])
+      .map((id) => pointMap.get(id)?.code)
+      .filter((c): c is string => Boolean(c));
+    const modeLabel =
+      prof.inputMode === 'TOTAL_STATION_PRORDR'
+        ? 'Estação Total (PRORDR)'
+        : prof.inputMode === 'GPS_RTK'
+          ? 'GPS/RTK'
+          : 'Manual';
+
+    if (pIdx > 0 || curY > 130) {
+      doc.addPage();
+      lastHeaderPage = doc.getNumberOfPages();
+      curY = drawProfileHeader(doc, title, subtitle);
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.8);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      `PERFIL ${pIdx + 1}: ${prof.name} (${metrics.orderedPoints.length} ponto(s) • ${modeLabel})${linkedCodes.length ? ` | Postes: ${linkedCodes.join(', ')}` : ''}`,
+      12,
+      curY,
+    );
+    curY += 3;
+
+    // Gráfico vetorial transversal dinâmico (273mm x 52mm)
+    const boxX = 12;
+    const boxW = 273;
+    const boxH = 52;
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(148, 163, 184);
+    doc.rect(boxX, curY, boxW, boxH, 'FD');
+
+    if (metrics.orderedPoints.length >= 2) {
+      const ds = metrics.orderedPoints.map((p) => p.distFromStartM);
+      const minD = Math.min(...ds);
+      const maxD = Math.max(...ds);
+      const spanD = Math.max(1, maxD - minD);
+      const zVals = metrics.orderedPoints.map((p) => p.elevationM);
+      const cableTops = metrics.orderedPoints
+        .filter((p) => typeof p.lowestCableHeightM === 'number')
+        .map((p) => p.elevationM + (p.lowestCableHeightM ?? 0));
+      const minZ = Math.min(...zVals) - 1;
+      const maxZ = Math.max(...zVals, ...cableTops, minZ + 4) + 1.5;
+      const spanZ = Math.max(4, maxZ - minZ);
+      const toX = (d: number) => boxX + 12 + ((d - minD) / spanD) * (boxW - 24);
+      const toY = (z: number) => curY + boxH - 11 - ((z - minZ) / spanZ) * (boxH - 21);
+
+      // Terreno
+      doc.setDrawColor(71, 85, 105);
+      doc.setLineWidth(0.5);
+      for (let i = 0; i < metrics.orderedPoints.length - 1; i++) {
+        const a = metrics.orderedPoints[i];
+        const b = metrics.orderedPoints[i + 1];
+        doc.line(toX(a.distFromStartM), toY(a.elevationM), toX(b.distFromStartM), toY(b.elevationM));
+      }
+
+      // Postes e catenária se houver ao menos 2 apoios com altura de cabo
+      const supportPts = metrics.orderedPoints.filter(
+        (p) => typeof p.lowestCableHeightM === 'number',
+      );
+      supportPts.forEach((sp) => {
+        const sx = toX(sp.distFromStartM);
+        doc.setDrawColor(15, 23, 42);
+        doc.setLineWidth(0.8);
+        doc.line(sx, toY(sp.elevationM), sx, toY(sp.elevationM + (sp.lowestCableHeightM ?? 0)));
+      });
+      if (supportPts.length >= 2) {
+        const firstSup = supportPts[0];
+        const lastSup = supportPts[supportPts.length - 1];
+        const axisPt =
+          metrics.orderedPoints.find((p) => p.role === 'EIXO_RODOVIA') ??
+          metrics.orderedPoints.find((p) => p.label.toLowerCase().includes('eixo')) ??
+          metrics.orderedPoints[Math.floor(metrics.orderedPoints.length / 2)];
+        const axX = toX(axisPt.distFromStartM);
+        const axCY = toY(metrics.cableElevAtAxisM);
+        doc.setDrawColor(239, 68, 68);
+        doc.setLineWidth(0.6);
+        doc.line(
+          toX(firstSup.distFromStartM),
+          toY(firstSup.elevationM + (firstSup.lowestCableHeightM ?? 0)),
+          axX,
+          axCY,
+        );
+        doc.line(
+          axX,
+          axCY,
+          toX(lastSup.distFromStartM),
+          toY(lastSup.elevationM + (lastSup.lowestCableHeightM ?? 0)),
+        );
+      }
+
+      metrics.orderedPoints.forEach((p, idx) => {
+        const px = toX(p.distFromStartM);
+        const py = toY(p.elevationM);
+        doc.setFillColor(14, 165, 233);
+        doc.circle(px, py, 1.1, 'F');
+        doc.setFontSize(5.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text(`${idx + 1}`, px, py - 2.2, { align: 'center' });
+        doc.setFontSize(4.8);
+        doc.setTextColor(71, 85, 105);
+        doc.text(`${p.distFromStartM.toFixed(1)}m`, px, curY + boxH - 3.2, { align: 'center' });
+      });
+    } else {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(100, 116, 139);
+      doc.text('Adicione ao menos 2 pontos para desenhar o perfil transversal.', boxX + boxW / 2, curY + boxH / 2, { align: 'center' });
+    }
+
+    curY += boxH + 3;
+
     autoTable(doc, {
-      startY: nextStartY,
+      startY: curY,
       margin: { top: startY, bottom: 16, left: 12, right: 12 },
       rowPageBreak: 'avoid',
-      head: [['Ponto', 'Estaca Acumulada (m)', 'Cota Z Levantada (m)']],
-      body: profile.map((p) => [
-        p.code,
-        `${p.distM.toFixed(2)} m`,
-        `${p.elevationM.toFixed(2)} m`,
+      head: [['#', 'Descrição / Seção', 'Fonte', 'Dist. (m)', 'Cota Z (m)', 'Cabo Inf. (m)', 'Poste / Estrutura']],
+      body: metrics.orderedPoints.map((p, idx) => [
+        String(idx + 1),
+        p.label,
+        p.captureSource === 'TOTAL_STATION_PRORDR'
+          ? 'Est. Total'
+          : p.captureSource === 'GPS_RTK'
+            ? 'GPS/RTK'
+            : 'Manual',
+        p.distFromStartM.toFixed(2),
+        p.elevationM.toFixed(2),
+        typeof p.lowestCableHeightM === 'number' ? p.lowestCableHeightM.toFixed(2) : '-',
+        [p.poleCode, p.structureCode].filter(Boolean).join(' • ') || '-',
       ]),
       theme: 'striped',
-      headStyles: { fillColor: [14, 116, 144], fontSize: 7.5, overflow: 'linebreak' },
-      styles: { fontSize: 7.3, overflow: 'linebreak' },
+      headStyles: { fillColor: [14, 116, 144], fontSize: 7.2, overflow: 'linebreak' },
+      styles: { fontSize: 7.0, overflow: 'linebreak' },
       didDrawPage: (data) => {
         if (data.pageNumber > lastHeaderPage) {
           lastHeaderPage = data.pageNumber;
@@ -553,7 +947,41 @@ export function generateHighwayOccupationPdfBlob(
         }
       },
     });
-  }
+    curY = getLastAutoTableY(doc, curY + 20) + 5;
+
+    if (prof.inputMode === 'TOTAL_STATION_PRORDR' && prof.prordrRows && prof.prordrRows.length > 0) {
+      autoTable(doc, {
+        startY: curY,
+        margin: { top: startY, bottom: 16, left: 12, right: 12 },
+        rowPageBreak: 'avoid',
+        head: [['Estação', 'HI (m)', 'Visado', 'Tipo', 'Hz (DM)', 'Z (DM)', 'FS (m)', 'FM (m)', 'FI (m)', 'Dist. (m)', 'ΔZ (m)', 'Cota Z (m)']],
+        body: prof.prordrRows.map((r) => [
+          r.stationCode,
+          r.instrumentHeightM.toFixed(3),
+          r.targetCode,
+          r.sightKind === 'RE' ? 'Ré' : 'Vante',
+          r.hzDms,
+          r.zenithDms,
+          r.fsM.toFixed(3),
+          r.fmM.toFixed(3),
+          r.fiM.toFixed(3),
+          r.signedDistFromStationM.toFixed(2),
+          r.deltaZM.toFixed(3),
+          r.elevationM.toFixed(2),
+        ]),
+        theme: 'grid',
+        headStyles: { fillColor: [15, 23, 42], textColor: [250, 204, 21], fontSize: 6.4 },
+        styles: { fontSize: 6.3, cellPadding: 1.2 },
+        didDrawPage: (data) => {
+          if (data.pageNumber > lastHeaderPage) {
+            lastHeaderPage = data.pageNumber;
+            drawProfileHeader(doc, title, subtitle);
+          }
+        },
+      });
+      curY = getLastAutoTableY(doc, curY + 20) + 6;
+    }
+  });
 
   drawProfileFootersAllPages(doc);
 
