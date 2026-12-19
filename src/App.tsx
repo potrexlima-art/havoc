@@ -3998,6 +3998,18 @@ export function App() {
               );
               showToast(`Travessias Ferrovia salvas (${railwayCrossings.length})!`);
             }}
+            onSaveLtParallelisms={async (ltParallelisms) => {
+              const updated: Project = {
+                ...activeProject,
+                ltParallelisms,
+                updatedAt: new Date().toISOString(),
+              };
+              await db.projects.put(updated);
+              setProjects((prev) =>
+                prev.map((p) => (p.id === updated.id ? updated : p)),
+              );
+              showToast(`Paralelismos LT salvos (${ltParallelisms.length})!`);
+            }}
             onAddPruning={async (pd) => {
               const stamped: PruningRecord = {
                 ...pd,

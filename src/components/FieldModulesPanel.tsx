@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core';
 import { getLiveTelemetry, useLiveTelemetry } from '../lib/telemetryStore';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ArrowUpDown,
   Bluetooth,
   Camera,
@@ -39,6 +40,7 @@ import type {
   FieldPhoto,
   HighwayOccupationRecord,
   LiveTelemetry,
+  LtParallelismRecord,
   ManualSketchRecord,
   NetworkCrossingRecord,
   NetworkSpan,
@@ -128,6 +130,7 @@ import { PhotoExportPanel } from './PhotoExportPanel';
 import { savePhotoToGallery } from '../utils/savePhotoToGallery';
 import { HighwayOccupationPanel } from './HighwayOccupationPanel';
 import { TransmissionCrossingPanel } from './TransmissionCrossingPanel';
+import { LtParallelismPanel } from './LtParallelismPanel';
 import { NetworkCrossingPanel } from './NetworkCrossingPanel';
 import { RailwayCrossingPanel } from './RailwayCrossingPanel';
 import { RoadClearanceReportSection } from './RoadClearanceReportSection';
@@ -154,6 +157,7 @@ export type FieldSubTab =
   | 'CLEARANCE'
   | 'HIGHWAY'
   | 'LT_CROSSING'
+  | 'LT_PARALLELISM'
   | 'MT_BT_CROSSING'
   | 'RAILWAY'
   | 'PRORDR'
@@ -216,6 +220,7 @@ interface FieldModulesPanelProps {
   onSavePrordrRows?: (rows: PrordrTacheometricRow[]) => Promise<void>;
   onSaveNetworkCrossings?: (records: NetworkCrossingRecord[]) => Promise<void>;
   onSaveRailwayCrossings?: (records: RailwayCrossingRecord[]) => Promise<void>;
+  onSaveLtParallelisms?: (records: LtParallelismRecord[]) => Promise<void>;
   onSaveSurveyorProfile?: (
     profile: SurveyorProfile,
     saveAsDefault: boolean,
@@ -424,6 +429,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
   onSavePrordrRows,
   onSaveNetworkCrossings,
   onSaveRailwayCrossings,
+  onSaveLtParallelisms,
   onSaveSurveyorProfile,
   onExportHavocPackage,
   onImportHavocPackage,
@@ -1298,6 +1304,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
             ['CLEARANCE', Ruler, 'Afastamento'],
             ['HIGHWAY', Route, 'Faixa DER/DNIT'],
             ['LT_CROSSING', Zap, 'Travessia LT'],
+            ['LT_PARALLELISM', ArrowLeftRight, 'Paralelismo LT'],
             ['MT_BT_CROSSING', ArrowUpDown, 'Travessia MT × MT'],
             ['RAILWAY', TrainTrack, 'Ferrovia'],
             ['PRORDR', ClipboardList, 'Caderneta PRORDR'],
@@ -1383,6 +1390,20 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
             }}
             onDeleteRecord={async (id) => {
               await onDeleteTransmissionCrossing?.(id);
+            }}
+          />
+        )}
+
+        {/* ================= TRANSMISSION LINE PARALLELISM (PARALELISMO LT) ================= */}
+        {subTab === 'LT_PARALLELISM' && (
+          <LtParallelismPanel
+            project={project}
+            points={points}
+            records={project.ltParallelisms ?? []}
+            sunlightMode={sunlightMode}
+            weather={bundle.weather}
+            onSaveRecords={async (nextRecords) => {
+              await onSaveLtParallelisms?.(nextRecords);
             }}
           />
         )}

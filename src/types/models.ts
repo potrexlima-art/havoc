@@ -255,6 +255,7 @@ export interface Project {
   prordrRows?: PrordrTacheometricRow[];
   networkCrossings?: NetworkCrossingRecord[];
   railwayCrossings?: RailwayCrossingRecord[];
+  ltParallelisms?: LtParallelismRecord[];
   utmZone: number;
   utmHemisphere: 'S' | 'N';
   datum: 'SIRGAS 2000';
@@ -1348,6 +1349,71 @@ export interface RailwayCrossingRecord {
   domainStripWidthM: number;
   crossingAngleDeg: number;
   profiles: RailwayTransversalProfile[];
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type LtParallelismPointRole =
+  | 'LIMITE_FAIXA'
+  | 'CABO_LATERAL_1'
+  | 'CABO_LATERAL_2'
+  | 'EIXO_LT'
+  | 'CERCA_DIVISA'
+  | 'POSTE_REDE'
+  | 'CUSTOM';
+
+export interface LtParallelismMeasurePoint {
+  id: string;
+  role: LtParallelismPointRole;
+  order: number;
+  label: string;
+  distFromOriginM: number;
+  elevationM: number;
+  captureSource: 'MANUAL' | 'TOTAL_STATION_PRORDR';
+  prordrRowId?: string;
+}
+
+export interface LtParallelismPrordrSightRow {
+  id: string;
+  stationCode: string;
+  instrumentHeightM: number;
+  targetCode: string;
+  role: LtParallelismPointRole;
+  sightKind: 'RE' | 'VANTE';
+  hzDms: string;
+  zenithDms: string;
+  fsM: number;
+  fmM: number;
+  fiM: number;
+  horizontalDistM: number;
+  signedDistFromStationM: number;
+  deltaZM: number;
+  elevationM: number;
+}
+
+export interface LtParallelismRecord {
+  id: string;
+  projectId: string;
+  ltName: string;
+  concessionaire: string;
+  ltVoltageKv: 69 | 138 | 230 | 345 | 500;
+  stripWidthM: number;
+  minRequiredDistM: number;
+  parallelLengthM: number;
+  networkType: 'MT' | 'BT' | 'MT_BT';
+  networkStatus: 'EXISTENTE' | 'PROJETADA';
+  startPolePointId?: string;
+  endPolePointId?: string;
+  poleNominalHeightM: number;
+  ltPointIds?: string[];
+  linkedPointIds?: string[];
+  inputMode: 'MANUAL' | 'TOTAL_STATION_PRORDR';
+  stationCode?: string;
+  stationElevationM?: number;
+  stationInstrumentHeightM?: number;
+  points: LtParallelismMeasurePoint[];
+  prordrRows?: LtParallelismPrordrSightRow[];
   notes: string;
   createdAt: string;
   updatedAt: string;
