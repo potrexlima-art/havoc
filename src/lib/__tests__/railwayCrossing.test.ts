@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildRailwayProfilePointsFromPrordr,
   computeRailwayProfileMetrics,
+  computeRailwayPrordrRow,
   createDefaultRailwayProfilePoints,
   createDefaultRailwayPrordrRows,
   generateRailwayCrossingPdfBlob,
@@ -190,5 +191,99 @@ describe('Bloco 4 — Travessia de Ferrovia', () => {
 
     const blob = generateRailwayCrossingPdfBlob(baseProject, record, basePoints);
     expect(blob.size).toBeGreaterThan(3500);
+  });
+
+  it('calcula ΔZ e Cota_Ajustada diretamente por DH, Z, HI e FM a partir de E0 (com fallback legado FS/FI)', () => {
+    const baseRow = createDefaultRailwayPrordrRows({
+      stationCode: 'E0',
+      stationElevationM: 720,
+      instrumentHeightM: 1.5,
+    })[2];
+
+    const aclive = computeRailwayPrordrRow(
+      {
+        ...baseRow,
+        sightKind: 'VANTE',
+        zenithDms: "85°00'",
+        horizontalDistM: 20,
+        signedDistFromStationM: 20,
+        instrumentHeightM: 1.5,
+        fmM: 1.5,
+        fsM: 1.5,
+        fiM: 1.5,
+      },
+      720,
+    );
+    expect(aclive.horizontalDistM).toBeCloseTo(20, 2);
+    expect(aclive.deltaZM).toBeCloseTo(1.75, 2);
+    expect(aclive.elevationM).toBeCloseTo(721.75, 2);
+
+    const declive = computeRailwayPrordrRow(
+      {
+        ...baseRow,
+        sightKind: 'VANTE',
+        zenithDms: "95°00'",
+        horizontalDistM: 20,
+        signedDistFromStationM: 20,
+        instrumentHeightM: 1.5,
+        fmM: 1.5,
+        fsM: 1.5,
+        fiM: 1.5,
+      },
+      720,
+    );
+    expect(declive.deltaZM).toBeCloseTo(-1.75, 2);
+    expect(declive.elevationM).toBeCloseTo(718.25, 2);
+
+    const levelFm = computeRailwayPrordrRow(
+      {
+        ...baseRow,
+        sightKind: 'VANTE',
+        zenithDms: "90°00'",
+        horizontalDistM: 10,
+        signedDistFromStationM: 10,
+        instrumentHeightM: 1.5,
+        fmM: 1.8,
+        fsM: 1.8,
+        fiM: 1.8,
+      },
+      720,
+    );
+    expect(levelFm.deltaZM).toBeCloseTo(-0.3, 3);
+    expect(levelFm.elevationM).toBeCloseTo(719.7, 2);
+
+    // Estação E0 sempre mantém ΔZ = 0,000 m
+    const e0Row = computeRailwayPrordrRow(
+      {
+        ...baseRow,
+        id: 'rw-prordr-e0-poste1',
+        role: 'POSTE_LADO_1',
+        horizontalDistM: 0,
+        signedDistFromStationM: 0,
+        instrumentHeightM: 1.5,
+        fmM: 1.8,
+      },
+      720,
+    );
+    expect(e0Row.deltaZM).toBe(0);
+    expect(e0Row.elevationM).toBe(720);
+
+    // Fallback retroativo para registros antigos com FS/FI e DH zerado
+    const legacy = computeRailwayPrordrRow(
+      {
+        ...baseRow,
+        sightKind: 'VANTE',
+        zenithDms: "85°00'",
+        horizontalDistM: 0,
+        signedDistFromStationM: 0,
+        instrumentHeightM: 1.5,
+        fmM: 1.5,
+        fsM: 1.6,
+        fiM: 1.4,
+      },
+      720,
+    );
+    expect(legacy.horizontalDistM).toBeGreaterThan(19);
+    expect(legacy.deltaZM).toBeGreaterThan(1.5);
   });
 });

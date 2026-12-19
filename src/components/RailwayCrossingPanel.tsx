@@ -23,7 +23,6 @@ import type {
   WeatherSnapshot,
 } from '../types/models';
 import { formatDegToDm, maskAngleDmInput } from '../lib/prordrTacheometry';
-import { derivePrordrStadiaPatchFromDist } from '../lib/engineeringProfiles';
 import {
   RAILWAY_ROLE_LABELS,
   buildRailwayProfilePointsFromPrordr,
@@ -333,11 +332,11 @@ export const RailwayCrossingPanel: React.FC<RailwayCrossingPanelProps> = ({
         sightKind: 'VANTE',
         hzDms: formatDegToDm(180),
         zenithDms: formatDegToDm(90),
-        fsM: 1.56,
+        fsM: 1.5,
         fmM: 1.5,
-        fiM: 1.44,
-        horizontalDistM: 0,
-        signedDistFromStationM: 0,
+        fiM: 1.5,
+        horizontalDistM: 10,
+        signedDistFromStationM: 10,
         deltaZM: 0,
         elevationM: stElev,
       };
@@ -726,128 +725,292 @@ export const RailwayCrossingPanel: React.FC<RailwayCrossingPanelProps> = ({
             </div>
           </div>
 
-          <svg viewBox="0 0 460 165" className="w-full h-40">
+          <svg viewBox="0 0 680 268" className="w-full h-64 sm:h-72">
             {(() => {
               const pts = metrics.orderedPoints;
-              const plotTop = 18;
-              const plotBottom = 132;
+              const plotLeft = 62;
+              const plotRight = 652;
+              const plotTop = 26;
+              const plotBottom = 210;
               if (pts.length === 0) {
                 return (
                   <g>
-                    <line x1={20} y1={plotBottom} x2={440} y2={plotBottom} stroke="#64748B" strokeWidth={1.6} />
-                    <text x={230} y={80} textAnchor="middle" fontSize={10} fill="#94A3B8">
+                    <line x1={plotLeft} y1={plotBottom} x2={plotRight} y2={plotBottom} stroke="#64748B" strokeWidth={1.6} />
+                    <text x={340} y={120} textAnchor="middle" fontSize={10.5} fill="#94A3B8">
                       Nenhum ponto mantido — use "+ Adicionar Trilho" ou "+ Adicionar Ponto / Seção"
                     </text>
                   </g>
                 );
               }
+
               const minD = pts[0].distFromStartM;
               const maxD = pts[pts.length - 1].distFromStartM;
               const spanD = Math.max(0.1, maxD - minD);
-              const allZ = pts.map((p) => p.elevationM);
-              if (metrics.supportStart && metrics.supportEnd) {
-                allZ.push(
-                  metrics.cableElevAtDist(metrics.supportStart.distFromStartM),
-                  metrics.cableElevAtDist(metrics.supportEnd.distFromStartM),
-                  metrics.cableElevAtDist(
-                    (metrics.supportStart.distFromStartM + metrics.supportEnd.distFromStartM) / 2,
-                  ),
-                );
-              }
-              const minZ = Math.min(...allZ) - 1.5;
-              const maxZ = Math.max(...allZ) + 2.0;
-              const spanZ = Math.max(1.0, maxZ - minZ);
+              const plotH = plotBottom - plotTop;
+              const terrainBandBottom = plotBottom - 16;
+              const terrainBandTop = plotBottom - plotH * 0.44;
+
+              const stationPt =
+                pts.find((p) => p.role === 'POSTE_LADO_1') ??
+                pts.find((p) => Math.abs(p.distFromStartM) < 0.01) ??
+                pts[0];
+              const baseElev =
+                activeProfile.inputMode === 'TOTAL_STATION_PRORDR'
+                  ? (activeProfile.stationElevationM ?? stationPt.elevationM)
+                  : stationPt.elevationM;
+
+              const relZs = pts.map((p) => p.elevationM - baseElev);
+              const minRelZ = Math.min(...relZs, 0);
+              const maxRelZ = Math.max(...relZs, 0);
+              const terrainRange = Math.max(0.01, maxRelZ - minRelZ);
+              const terrainExag =
+                terrainRange > 0.02 && terrainRange < 2.5
+                  ? Number(Math.min(3.5, 2.2 / terrainRange).toFixed(1))
+                  : 1.0;
+
+              const exMinZ = minRelZ * terrainExag;
+              const exMaxZ = maxRelZ * terrainExag;
+              const exSpan = Math.max(0.5, exMaxZ - exMinZ);
+              const groundPad = Math.max(0.15, exSpan * 0.16);
+
               const toX = (d: number) =>
                 pts.length === 1 || Math.abs(maxD - minD) < 0.01
-                  ? 230
-                  : 32 + ((d - minD) / spanD) * 396;
-              const toY = (z: number) =>
-                plotBottom - ((z - minZ) / spanZ) * (plotBottom - plotTop);
+                  ? (plotLeft + plotRight) / 2
+                  : plotLeft + ((d - minD) / spanD) * (plotRight - plotLeft);
+              const toGroundY = (elevM: number) => {
+                const rel = (elevM - baseElev) * terrainExag;
+                const norm = (rel - (exMinZ - groundPad)) / (exSpan + groundPad * 2);
+                return terrainBandBottom - norm * (terrainBandBottom - terrainBandTop);
+              };
 
-              // Terreno
-              const terrainPath = pts
-                .map((p, i) => `${i === 0 ? 'M' : 'L'} ${toX(p.distFromStartM).toFixed(1)} ${toY(p.elevationM).toFixed(1)}`)
+              const terrainLinePts = pts
+                .map((p) => `${toX(p.distFromStartM).toFixed(1)},${toGroundY(p.elevationM).toFixed(1)}`)
                 .join(' ');
+              const firstX = toX(pts[0].distFromStartM).toFixed(1);
+              const lastX = toX(pts[pts.length - 1].distFromStartM).toFixed(1);
+              const terrainFillPts = `${firstX},${plotBottom} ${terrainLinePts} ${lastX},${plotBottom}`;
 
-              // Cabo catenária
-              let cablePath = '';
-              if (
-                metrics.supportStart &&
-                metrics.supportEnd &&
-                metrics.supportStart.id !== metrics.supportEnd.id
-              ) {
-                const dA = metrics.supportStart.distFromStartM;
-                const dB = metrics.supportEnd.distFromStartM;
-                const steps = 20;
-                const segs: string[] = [];
-                for (let s = 0; s <= steps; s += 1) {
-                  const d = dA + (s / steps) * (dB - dA);
-                  segs.push(
-                    `${s === 0 ? 'M' : 'L'} ${toX(d).toFixed(1)} ${toY(metrics.cableElevAtDist(d)).toFixed(1)}`,
-                  );
+              const railPts = pts.filter((p) => p.role === 'TRILHO');
+              const supportPts = pts.filter(
+                (p) =>
+                  p.role === 'POSTE_LADO_1' ||
+                  p.role === 'POSTE_LADO_2' ||
+                  typeof p.lowestCableHeightM === 'number',
+              );
+              const maxCableH = Math.max(
+                10,
+                ...supportPts.map((p) => p.lowestCableHeightM ?? 11.5),
+              );
+              const poleTopY = (p: RailwayProfilePoint) => {
+                const gy = toGroundY(p.elevationM);
+                const hPx = Math.max(
+                  46,
+                  Math.min(plotH * 0.5, ((p.lowestCableHeightM ?? 11.5) / maxCableH) * (plotH * 0.45)),
+                );
+                return Math.max(plotTop + 12, gy - hPx);
+              };
+
+              const supStart = supportPts[0];
+              const supEnd = supportPts.length >= 2 ? supportPts[supportPts.length - 1] : undefined;
+              const sagPx = 16;
+              const cableYAtX = (xVal: number, fallbackP: RailwayProfilePoint) => {
+                if (supStart && supEnd && supStart !== supEnd) {
+                  const xA = toX(supStart.distFromStartM);
+                  const xB = toX(supEnd.distFromStartM);
+                  const yA = poleTopY(supStart) + 3;
+                  const yB = poleTopY(supEnd) + 3;
+                  const t = Math.max(0, Math.min(1, (xVal - xA) / Math.max(1, xB - xA)));
+                  return yA + (yB - yA) * t + 4 * sagPx * t * (1 - t);
                 }
-                cablePath = segs.join(' ');
-              }
+                return poleTopY(fallbackP) + 3;
+              };
+
+              const gridTicks = [0, 1, 2, 3].map((i) => {
+                const t = i / 3;
+                const gy = terrainBandBottom - t * (terrainBandBottom - terrainBandTop);
+                const valRel = (exMinZ - groundPad + t * (exSpan + groundPad * 2)) / terrainExag;
+                return { gy, valRel };
+              });
+
+              const prordrMap = new Map<string, RailwayPrordrSightRow>();
+              (activeProfile.prordrRows ?? []).forEach((r) => prordrMap.set(r.id, r));
+              let lastLblX = -999;
 
               return (
                 <g>
-                  <path d={terrainPath} fill="none" stroke="#94A3B8" strokeWidth={2} />
-                  {cablePath && (
-                    <path d={cablePath} fill="none" stroke="#38BDF8" strokeWidth={2.4} />
+                  {/* Eixo Y + grade horizontal (ΔZ relativo a E0 = 0,00 m) */}
+                  {gridTicks.map((tk, ti) => (
+                    <g key={`rw-gy-${ti}`}>
+                      <line
+                        x1={plotLeft}
+                        y1={tk.gy}
+                        x2={plotRight}
+                        y2={tk.gy}
+                        stroke="#334155"
+                        strokeWidth={0.8}
+                        strokeDasharray="3 3"
+                      />
+                      <text
+                        x={plotLeft - 6}
+                        y={tk.gy + 3}
+                        textAnchor="end"
+                        fontSize={8}
+                        fill="#94A3B8"
+                        fontFamily="monospace"
+                      >
+                        {`${tk.valRel > 0.005 ? '+' : ''}${tk.valRel.toFixed(2)}m`}
+                      </text>
+                    </g>
+                  ))}
+                  <line x1={plotLeft} y1={plotTop} x2={plotLeft} y2={plotBottom} stroke="#475569" strokeWidth={1} />
+                  <text x={plotLeft - 6} y={plotTop + 8} textAnchor="end" fontSize={7.5} fontWeight="bold" fill="#CBD5E1">
+                    ΔZ (E0=0)
+                  </text>
+                  {terrainExag > 1.1 && (
+                    <text x={plotRight} y={16} textAnchor="end" fontSize={8.5} fontWeight="bold" fill="#38BDF8">
+                      Exagero Vertical: {terrainExag.toFixed(1)}×
+                    </text>
                   )}
-                  {pts.map((p) => {
+
+                  {/* Solo / sub-base preenchido */}
+                  <polygon
+                    points={terrainFillPts}
+                    fill={sunlightMode ? '#E7DEC8' : 'rgba(214, 198, 165, 0.22)'}
+                  />
+                  <polyline fill="none" stroke="#CBD5E1" strokeWidth={2.2} points={terrainLinePts} />
+
+                  {/* Lastro de brita + Eixo da Ferrovia */}
+                  {railPts.length > 0 && (() => {
+                    const firstRX = toX(railPts[0].distFromStartM);
+                    const lastRX = toX(railPts[railPts.length - 1].distFromStartM);
+                    const avgRY =
+                      railPts.reduce((acc, r) => acc + toGroundY(r.elevationM), 0) / railPts.length;
+                    const topL = Math.max(plotLeft, firstRX - 18);
+                    const topR = Math.min(plotRight, lastRX + 18);
+                    const botL = Math.max(plotLeft, firstRX - 30);
+                    const botR = Math.min(plotRight, lastRX + 30);
+                    const bTopY = avgRY + 1;
+                    const bBotY = Math.min(plotBottom, avgRY + 15);
+                    const axisRailX = (firstRX + lastRX) / 2;
+                    return (
+                      <g>
+                        <polygon
+                          points={`${topL},${bTopY} ${topR},${bTopY} ${botR},${bBotY} ${botL},${bBotY}`}
+                          fill="#6B655B"
+                          stroke="#3F3B35"
+                          strokeWidth={1}
+                        />
+                        {Array.from({ length: Math.max(3, Math.floor((topR - topL) / 14)) }).map((_, bi) => {
+                          const bx = topL + 7 + bi * 14;
+                          return (
+                            <g key={`brita-${bi}`}>
+                              <circle cx={bx} cy={bTopY + 5} r={1.2} fill="#A8A29E" />
+                              <circle cx={Math.min(topR - 4, bx + 6)} cy={Math.min(bBotY - 2, bTopY + 10)} r={1.1} fill="#78716C" />
+                            </g>
+                          );
+                        })}
+                        <line
+                          x1={axisRailX}
+                          y1={plotTop}
+                          x2={axisRailX}
+                          y2={plotBottom}
+                          stroke="#F59E0B"
+                          strokeWidth={1.7}
+                          strokeDasharray="5 4"
+                        />
+                        <text x={axisRailX} y={plotTop - 6} textAnchor="middle" fontSize={8.2} fontWeight="bold" fill="#FBBF24">
+                          EIXO DA FERROVIA
+                        </text>
+                      </g>
+                    );
+                  })()}
+
+                  {/* Cabo aéreo parabólico entre postes */}
+                  {supStart && supEnd && supStart !== supEnd && (() => {
+                    const xA = toX(supStart.distFromStartM);
+                    const yA = poleTopY(supStart) + 3;
+                    const xB = toX(supEnd.distFromStartM);
+                    const yB = poleTopY(supEnd) + 3;
+                    const mx = (xA + xB) / 2;
+                    const my = (yA + yB) / 2 + sagPx * 2;
+                    return (
+                      <path
+                        d={`M ${xA} ${yA} Q ${mx} ${my} ${xB} ${yB}`}
+                        fill="none"
+                        stroke="#38BDF8"
+                        strokeWidth={2.5}
+                      />
+                    );
+                  })()}
+
+                  {/* Postes, Trilhos em aço (dormente + patim/alma/boleto) e rótulos */}
+                  {pts.map((p, idx) => {
                     const px = toX(p.distFromStartM);
-                    const py = toY(p.elevationM);
+                    const py = toGroundY(p.elevationM);
                     const isPole =
                       p.role === 'POSTE_LADO_1' ||
                       p.role === 'POSTE_LADO_2' ||
                       typeof p.lowestCableHeightM === 'number';
                     const isRail = p.role === 'TRILHO';
-                    const cableY = toY(metrics.cableElevAtDist(p.distFromStartM));
+                    const cableY = cableYAtX(px, p);
                     const clr = Number(
                       (metrics.cableElevAtDist(p.distFromStartM) - p.elevationM).toFixed(2),
                     );
                     const ok = clr >= metrics.minRequiredRailClearanceM;
-                    const shortLbl = p.label.length > 12 ? `${p.label.slice(0, 10)}…` : p.label;
+                    const stagger = Math.abs(px - lastLblX) < 58 ? (idx % 2 === 0 ? 0 : 20) : 0;
+                    lastLblX = px;
+                    const shortLbl = p.label.length > 13 ? `${p.label.slice(0, 11)}…` : p.label;
+                    const dz = p.elevationM - baseElev;
+                    const zStr =
+                      activeProfile.inputMode === 'TOTAL_STATION_PRORDR'
+                        ? `${dz >= 0 ? '+' : ''}${dz.toFixed(2)}m`
+                        : `Z:${p.elevationM.toFixed(1)}`;
+                    const prRow = p.prordrRowId ? prordrMap.get(p.prordrRowId) : undefined;
 
                     return (
                       <g key={p.id}>
                         {isPole && (
-                          <line x1={px} y1={py} x2={px} y2={cableY} stroke="#E2E8F0" strokeWidth={3} />
+                          <g>
+                            <line x1={px} y1={py} x2={px} y2={poleTopY(p)} stroke="#F8FAFC" strokeWidth={3.8} />
+                            <line x1={px - 10} y1={poleTopY(p) + 3} x2={px + 10} y2={poleTopY(p) + 3} stroke="#CBD5E1" strokeWidth={2.2} />
+                            <circle cx={px} cy={poleTopY(p) + 3} r={2.8} fill="#38BDF8" />
+                          </g>
                         )}
                         {isRail && (
-                          <>
+                          <g>
                             <line
                               x1={px}
-                              y1={py}
+                              y1={py - 11}
                               x2={px}
                               y2={cableY}
                               stroke={ok ? '#22C55E' : '#EF4444'}
-                              strokeWidth={1.6}
+                              strokeWidth={1.7}
                               strokeDasharray="3 2"
                             />
-                            <rect x={px - 4} y={py - 6} width={8} height={6} fill="#F59E0B" rx={1} />
+                            {/* Dormente */}
+                            <rect x={px - 9} y={py - 1} width={18} height={4.5} fill="#5C4033" rx={0.8} />
+                            {/* Perfil de trilho em aço: patim, alma e boleto */}
+                            <rect x={px - 5} y={py - 3.5} width={10} height={2.5} fill="#94A3B8" />
+                            <rect x={px - 1.6} y={py - 8.5} width={3.2} height={5.2} fill="#CBD5E1" />
+                            <rect x={px - 4} y={py - 11} width={8} height={2.8} fill="#E2E8F0" rx={0.6} />
                             <text
                               x={px}
-                              y={(py + cableY) / 2}
+                              y={(py - 11 + cableY) / 2}
                               textAnchor="middle"
-                              fontSize={6.5}
+                              fontSize={7.8}
                               fontWeight="bold"
                               fill={ok ? '#4ADE80' : '#F87171'}
                             >
-                              {clr.toFixed(1)}m
+                              {clr.toFixed(2)}m
                             </text>
-                          </>
+                          </g>
                         )}
-                        {!isPole && !isRail && <circle cx={px} cy={py} r={3} fill="#CBD5E1" />}
-                        <text x={px} y={plotBottom + 12} textAnchor="middle" fontSize={6.2} fill="#CBD5E1">
+                        {!isPole && !isRail && <circle cx={px} cy={py} r={3.4} fill="#FACC15" stroke="#0F172A" strokeWidth={1} />}
+                        <text x={px} y={plotBottom + 14 + stagger} textAnchor="middle" fontSize={7.2} fontWeight="bold" fill="#E2E8F0">
                           {shortLbl}
                         </text>
-                        <text x={px} y={plotBottom + 20} textAnchor="middle" fontSize={5.8} fill="#94A3B8">
-                          {p.distFromStartM.toFixed(1)}m
-                        </text>
-                        <text x={px} y={plotBottom + 28} textAnchor="middle" fontSize={5.4} fill="#64748B">
-                          Z:{p.elevationM.toFixed(1)}
+                        <text x={px} y={plotBottom + 24 + stagger} textAnchor="middle" fontSize={6.5} fill="#94A3B8">
+                          {`${p.distFromStartM.toFixed(1)}m | ${zStr}${prRow ? ` Z:${prRow.zenithDms}` : ''}`}
                         </text>
                       </g>
                     );
@@ -1061,13 +1224,17 @@ export const RailwayCrossingPanel: React.FC<RailwayCrossingPanelProps> = ({
                             <label className="block truncate leading-tight opacity-70">Tipo</label>
                             <select
                               value={row.sightKind}
-                              onChange={(e) =>
+                              onChange={(e) => {
+                                const nextKind = e.target.value as 'RE' | 'VANTE';
+                                const absDh = Math.abs(calc.horizontalDistM);
                                 handleUpdatePrordrRow(row.id, {
-                                  sightKind: e.target.value as 'RE' | 'VANTE',
+                                  sightKind: nextKind,
+                                  signedDistFromStationM:
+                                    nextKind === 'RE' ? -absDh : absDh,
                                   hzDms:
-                                    e.target.value === 'RE' ? "00°00'" : row.hzDms,
-                                })
-                              }
+                                    nextKind === 'RE' ? "00°00'" : row.hzDms,
+                                });
+                              }}
                               className={`mt-0.5 ${inputCls}`}
                             >
                               <option value="RE">Ré</option>
@@ -1094,19 +1261,24 @@ export const RailwayCrossingPanel: React.FC<RailwayCrossingPanelProps> = ({
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
                           <div className="min-w-0">
-                            <label className="block truncate leading-tight font-bold text-amber-300">Dist. (m)</label>
+                            <label className="block truncate leading-tight font-bold text-amber-300">DH / Dist. (m)</label>
                             <input
                               type="number"
                               step="0.1"
                               value={calc.signedDistFromStationM}
                               onChange={(e) => {
-                                const patch = derivePrordrStadiaPatchFromDist(
-                                  row,
-                                  Number(e.target.value),
-                                );
-                                handleUpdatePrordrRow(row.id, patch);
+                                const v = Number(e.target.value);
+                                const safeV = Number.isFinite(v) ? v : 0;
+                                handleUpdatePrordrRow(row.id, {
+                                  horizontalDistM: Math.abs(safeV),
+                                  signedDistFromStationM: safeV,
+                                  sightKind: safeV < 0 ? 'RE' : 'VANTE',
+                                  hzDms: safeV < 0 ? "00°00'" : row.hzDms,
+                                  fsM: row.fmM,
+                                  fiM: row.fmM,
+                                });
                               }}
                               className={`mt-0.5 font-mono ${inputCls}`}
                               title="Digite distância negativa para Ré ou positiva para Vante"
@@ -1139,37 +1311,13 @@ export const RailwayCrossingPanel: React.FC<RailwayCrossingPanelProps> = ({
                             />
                           </div>
                           <div className="min-w-0">
-                            <label className="block truncate leading-tight opacity-70">FS (m)</label>
-                            <input
-                              type="number"
-                              step="0.001"
-                              value={row.fsM}
-                              onChange={(e) =>
-                                handleUpdatePrordrRow(row.id, { fsM: Number(e.target.value) })
-                              }
-                              className={`mt-0.5 font-mono ${inputCls}`}
-                            />
-                          </div>
-                          <div className="min-w-0">
-                            <label className="block truncate leading-tight opacity-70">FM (m)</label>
+                            <label className="block truncate leading-tight font-bold text-sky-300">FM (m)</label>
                             <input
                               type="number"
                               step="0.001"
                               value={row.fmM}
                               onChange={(e) =>
                                 handleUpdatePrordrRow(row.id, { fmM: Number(e.target.value) })
-                              }
-                              className={`mt-0.5 font-mono ${inputCls}`}
-                            />
-                          </div>
-                          <div className="min-w-0">
-                            <label className="block truncate leading-tight opacity-70">FI (m)</label>
-                            <input
-                              type="number"
-                              step="0.001"
-                              value={row.fiM}
-                              onChange={(e) =>
-                                handleUpdatePrordrRow(row.id, { fiM: Number(e.target.value) })
                               }
                               className={`mt-0.5 font-mono ${inputCls}`}
                             />
