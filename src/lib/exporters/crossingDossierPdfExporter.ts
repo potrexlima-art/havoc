@@ -7,6 +7,7 @@ import type {
 } from '../../types/models';
 import {
   computeHighwayCrossingMetrics,
+  computeLtPrordrSightRow,
   computeLtThreeTrackMetrics,
   createDefaultLtTrackPoints,
   drawLtLongitudinalPerspectiveProfilePdf,
@@ -586,21 +587,22 @@ function drawLtPlanAndProfile(
       startY: fy,
       margin: { left: 10, right: 10, top: Math.max(27, y), bottom: 16 },
       rowPageBreak: 'avoid',
-      head: [['Estação', 'HI (m)', 'Visado', 'Tipo', 'Hz (DM)', 'Z (DM)', 'FS (m)', 'FM (m)', 'FI (m)', 'Dist. (m)', 'ΔZ (m)', 'Cota Z (m)']],
-      body: rec.prordrRows.map((r) => [
-        r.stationCode,
-        r.instrumentHeightM.toFixed(3),
-        r.targetCode,
-        r.sightKind === 'RE' ? 'Ré' : 'Vante',
-        r.hzDms,
-        r.zenithDms,
-        r.fsM.toFixed(3),
-        r.fmM.toFixed(3),
-        r.fiM.toFixed(3),
-        r.signedDistFromStationM.toFixed(2),
-        r.deltaZM.toFixed(3),
-        r.elevationM.toFixed(2),
-      ]),
+      head: [['Estação', 'HI (m)', 'Visado', 'Tipo', 'Hz (DM)', 'Z (DM)', 'FM (m)', 'DH / Dist. (m)', 'dZ (m)', 'Cota Z (m)']],
+      body: rec.prordrRows.map((raw) => {
+        const r = computeLtPrordrSightRow(raw, rec.stationElevationM ?? 850);
+        return [
+          r.stationCode,
+          r.instrumentHeightM.toFixed(3),
+          r.targetCode,
+          r.sightKind === 'RE' ? 'Ré' : 'Vante',
+          r.hzDms,
+          r.zenithDms,
+          r.fmM.toFixed(3),
+          r.signedDistFromStationM.toFixed(2),
+          r.deltaZM.toFixed(3),
+          r.elevationM.toFixed(2),
+        ];
+      }),
       theme: 'grid',
       headStyles: { fillColor: [15, 23, 42], textColor: [250, 204, 21], fontSize: 6.3 },
       styles: { fontSize: 6.1, cellPadding: 1.1 },

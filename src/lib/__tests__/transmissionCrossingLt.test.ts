@@ -176,20 +176,75 @@ describe('Bloco 2 — Travessia LT', () => {
     expect(rows[2].sightKind).toBe('VANTE');
     expect(rows[2].signedDistFromStationM).toBeCloseTo(8.0, 2);
 
-    const customSight = computeLtPrordrSightRow(
+    // Cálculo direto por DH, Z, HI e FM (sem depender de FS/FI)
+    const acliveSight = computeLtPrordrSightRow(
       {
         ...rows[2],
-        id: 'sight-z',
-        zenithDms: '85°00\'',
+        id: 'sight-aclive',
+        zenithDms: "85°00'",
+        horizontalDistM: 20,
+        signedDistFromStationM: 20,
+        instrumentHeightM: 1.5,
+        fmM: 1.5,
+        fsM: 1.5,
+        fiM: 1.5,
+      },
+      850,
+    );
+    expect(acliveSight.horizontalDistM).toBeCloseTo(20, 2);
+    expect(acliveSight.deltaZM).toBeCloseTo(1.75, 2);
+    expect(acliveSight.elevationM).toBeCloseTo(851.75, 2);
+
+    const decliveSight = computeLtPrordrSightRow(
+      {
+        ...rows[2],
+        id: 'sight-declive',
+        zenithDms: "95°00'",
+        horizontalDistM: 20,
+        signedDistFromStationM: 20,
+        instrumentHeightM: 1.5,
+        fmM: 1.5,
+        fsM: 1.5,
+        fiM: 1.5,
+      },
+      850,
+    );
+    expect(decliveSight.deltaZM).toBeCloseTo(-1.75, 2);
+    expect(decliveSight.elevationM).toBeCloseTo(848.25, 2);
+
+    const levelFmSight = computeLtPrordrSightRow(
+      {
+        ...rows[2],
+        id: 'sight-fm',
+        zenithDms: "90°00'",
+        horizontalDistM: 10,
+        signedDistFromStationM: 10,
+        instrumentHeightM: 1.5,
+        fmM: 1.8,
+        fsM: 1.8,
+        fiM: 1.8,
+      },
+      850,
+    );
+    expect(levelFmSight.deltaZM).toBeCloseTo(-0.3, 3);
+
+    // Fallback retroativo para projetos antigos salvos com FS/FI e DH zerado
+    const legacySight = computeLtPrordrSightRow(
+      {
+        ...rows[2],
+        id: 'sight-legacy',
+        zenithDms: "85°00'",
+        horizontalDistM: 0,
+        signedDistFromStationM: 0,
         fsM: 1.6,
         fmM: 1.5,
         fiM: 1.4,
       },
       850,
     );
-    expect(customSight.horizontalDistM).toBeGreaterThan(19);
-    expect(customSight.deltaZM).toBeGreaterThan(1.5);
-    expect(customSight.elevationM).toBeGreaterThan(851.5);
+    expect(legacySight.horizontalDistM).toBeGreaterThan(19);
+    expect(legacySight.deltaZM).toBeGreaterThan(1.5);
+    expect(legacySight.elevationM).toBeGreaterThan(851.5);
 
     const builtTracks = buildLtTrackPointsFromPrordr({
       rows,

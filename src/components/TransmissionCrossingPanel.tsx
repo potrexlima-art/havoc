@@ -30,7 +30,6 @@ import {
   computePoleFreeMountingHeightM,
   createDefaultLtPrordrRows,
   createDefaultLtTrackPoints,
-  derivePrordrStadiaPatchFromDist,
   generateTransmissionCrossingPdfBlob,
   resolveLtLongitudinalPoles,
 } from '../lib/engineeringProfiles';
@@ -361,11 +360,11 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
         sightKind: 'VANTE',
         hzDms: formatDegToDm(180),
         zenithDms: formatDegToDm(90),
-        fsM: 1.55,
+        fsM: 1.5,
         fmM: 1.5,
-        fiM: 1.45,
-        horizontalDistM: 0,
-        signedDistFromStationM: 0,
+        fiM: 1.5,
+        horizontalDistM: 10,
+        signedDistFromStationM: 10,
         deltaZM: 0,
         elevationM: stationElevationM,
         ltCableHeightM: Number(ltLowerCableHeightM) || 14.5,
@@ -1510,13 +1509,17 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                           <label className="block truncate leading-tight opacity-70">Tipo</label>
                           <select
                             value={row.sightKind}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const nextKind = e.target.value as 'RE' | 'VANTE';
+                              const absDh = Math.abs(calc.horizontalDistM);
                               handleUpdatePrordrRow(row.id, {
-                                sightKind: e.target.value as 'RE' | 'VANTE',
+                                sightKind: nextKind,
+                                signedDistFromStationM:
+                                  nextKind === 'RE' ? -absDh : absDh,
                                 hzDms:
-                                  e.target.value === 'RE' ? "00°00'" : row.hzDms,
-                              })
-                            }
+                                  nextKind === 'RE' ? "00°00'" : row.hzDms,
+                              });
+                            }}
                             className={`mt-0.5 ${inputCls}`}
                           >
                             <option value="RE">Ré</option>
@@ -1525,19 +1528,24 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
                         <div className="min-w-0">
-                          <label className="block truncate leading-tight font-bold text-amber-300">Dist. (m)</label>
+                          <label className="block truncate leading-tight font-bold text-amber-300">DH / Dist. (m)</label>
                           <input
                             type="number"
                             step="0.1"
                             value={calc.signedDistFromStationM}
                             onChange={(e) => {
-                              const patch = derivePrordrStadiaPatchFromDist(
-                                row,
-                                Number(e.target.value),
-                              );
-                              handleUpdatePrordrRow(row.id, patch);
+                              const v = Number(e.target.value);
+                              const safeV = Number.isFinite(v) ? v : 0;
+                              handleUpdatePrordrRow(row.id, {
+                                horizontalDistM: Math.abs(safeV),
+                                signedDistFromStationM: safeV,
+                                sightKind: safeV < 0 ? 'RE' : 'VANTE',
+                                hzDms: safeV < 0 ? "00°00'" : row.hzDms,
+                                fsM: row.fmM,
+                                fiM: row.fmM,
+                              });
                             }}
                             className={`mt-0.5 font-mono ${inputCls}`}
                             title="Digite distância negativa para Ré ou positiva para Vante"
@@ -1570,37 +1578,13 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                           />
                         </div>
                         <div className="min-w-0">
-                          <label className="block truncate leading-tight opacity-70">FS (m)</label>
-                          <input
-                            type="number"
-                            step="0.001"
-                            value={row.fsM}
-                            onChange={(e) =>
-                              handleUpdatePrordrRow(row.id, { fsM: Number(e.target.value) })
-                            }
-                            className={`mt-0.5 font-mono ${inputCls}`}
-                          />
-                        </div>
-                        <div className="min-w-0">
-                          <label className="block truncate leading-tight opacity-70">FM (m)</label>
+                          <label className="block truncate leading-tight font-bold text-sky-300">FM (m)</label>
                           <input
                             type="number"
                             step="0.001"
                             value={row.fmM}
                             onChange={(e) =>
                               handleUpdatePrordrRow(row.id, { fmM: Number(e.target.value) })
-                            }
-                            className={`mt-0.5 font-mono ${inputCls}`}
-                          />
-                        </div>
-                        <div className="min-w-0">
-                          <label className="block truncate leading-tight opacity-70">FI (m)</label>
-                          <input
-                            type="number"
-                            step="0.001"
-                            value={row.fiM}
-                            onChange={(e) =>
-                              handleUpdatePrordrRow(row.id, { fiM: Number(e.target.value) })
                             }
                             className={`mt-0.5 font-mono ${inputCls}`}
                           />

@@ -526,20 +526,35 @@ export function computeLtPrordrSightRow(
   row: LtPrordrSightRow,
   stationElevationM: number,
 ): LtPrordrSightRow {
-  const g = Math.max(0, (Number(row.fsM) || 0) - (Number(row.fiM) || 0));
   const parsedZ = parseDmToDeg(row.zenithDms);
-  const zDeg =
+  const rawZDeg =
     parsedZ !== null && Number.isFinite(parsedZ) && parsedZ > 0 && parsedZ < 180
       ? parsedZ
       : 90;
+  const zDeg = Math.min(179.9, Math.max(0.1, rawZDeg));
   const zRad = (zDeg * Math.PI) / 180;
-  const dh = Number((100 * g * Math.sin(zRad) * Math.sin(zRad)).toFixed(2));
+
+  let dh = 0;
+  if (Number.isFinite(row.horizontalDistM) && row.horizontalDistM > 0) {
+    dh = Number(Math.abs(row.horizontalDistM).toFixed(2));
+  } else if (
+    Number.isFinite(row.signedDistFromStationM) &&
+    row.signedDistFromStationM !== 0
+  ) {
+    dh = Number(Math.abs(row.signedDistFromStationM).toFixed(2));
+  } else {
+    // Fallback retroativo apenas para projetos antigos salvos com estádia FS/FI
+    const g = Math.max(0, (Number(row.fsM) || 0) - (Number(row.fiM) || 0));
+    dh = Number((100 * g * Math.sin(zRad) * Math.sin(zRad)).toFixed(2));
+  }
+
   const signedDistFromStationM = Number(
     (row.sightKind === 'RE' ? -dh : dh).toFixed(2),
   );
   const hi = Number(row.instrumentHeightM) || 0;
   const fm = Number(row.fmM) || 0;
-  const deltaZM = Number((50 * g * Math.sin(2 * zRad) + hi - fm).toFixed(3));
+  const cotZ = Math.abs(zDeg - 90) < 1e-6 ? 0 : 1 / Math.tan(zRad);
+  const deltaZM = Number((Math.abs(dh) * cotZ + hi - fm).toFixed(3));
   const elevationM = Number(((Number(stationElevationM) || 0) + deltaZM).toFixed(2));
   return {
     ...row,
@@ -574,8 +589,8 @@ export function createDefaultLtPrordrRows(params: {
       fsM: 1.54,
       fmM: 1.5,
       fiM: 1.46,
-      horizontalDistM: 0,
-      signedDistFromStationM: 0,
+      horizontalDistM: 8.0,
+      signedDistFromStationM: -8.0,
       deltaZM: 0,
       elevationM: stElev,
       ltCableHeightM: Number((ltH + 0.35).toFixed(2)),
@@ -610,8 +625,8 @@ export function createDefaultLtPrordrRows(params: {
       fsM: 1.54,
       fmM: 1.5,
       fiM: 1.46,
-      horizontalDistM: 0,
-      signedDistFromStationM: 0,
+      horizontalDistM: 8.0,
+      signedDistFromStationM: 8.0,
       deltaZM: 0,
       elevationM: stElev,
       ltCableHeightM: Number((ltH + 0.35).toFixed(2)),
@@ -1863,27 +1878,28 @@ export function generateTransmissionCrossingPdfBlob(
     curY = getLastAutoTableY(doc, curY + 20) + 4;
   }
 
-  // Tabela PRORDR completa quando ativo
+  // Tabela PRORDR (FM + DH/Dist. direto, ocultando FS/FI na Travessia LT)
   if (record.trackInputMode === 'TOTAL_STATION_PRORDR' && record.prordrRows && record.prordrRows.length > 0) {
     autoTable(doc, {
       startY: curY,
       margin: { top: startY, bottom: 16, left: 12, right: 12 },
       rowPageBreak: 'avoid',
-      head: [['Estação', 'HI (m)', 'Visado', 'Tipo', 'Hz (DM)', 'Z (DM)', 'FS (m)', 'FM (m)', 'FI (m)', 'Dist. (m)', 'ΔZ (m)', 'Cota Z (m)']],
-      body: record.prordrRows.map((r) => [
-        r.stationCode,
-        r.instrumentHeightM.toFixed(3),
-        r.targetCode,
-        r.sightKind === 'RE' ? 'Ré' : 'Vante',
-        r.hzDms,
-        r.zenithDms,
-        r.fsM.toFixed(3),
-        r.fmM.toFixed(3),
-        r.fiM.toFixed(3),
-        r.signedDistFromStationM.toFixed(2),
-        r.deltaZM.toFixed(3),
-        r.elevationM.toFixed(2),
-      ]),
+      head: [['Estação', 'HI (m)', 'Visado', 'Tipo', 'Hz (DM)', 'Z (DM)', 'FM (m)', 'DH / Dist. (m)', 'dZ (m)', 'Cota Z (m)']],
+      body: record.prordrRows.map((raw) => {
+        const r = computeLtPrordrSightRow(raw, record.stationElevationM ?? 850);
+        return [
+          r.stationCode,
+          r.instrumentHeightM.toFixed(3),
+          r.targetCode,
+          r.sightKind === 'RE' ? 'Ré' : 'Vante',
+          r.hzDms,
+          r.zenithDms,
+          r.fmM.toFixed(3),
+          r.signedDistFromStationM.toFixed(2),
+          r.deltaZM.toFixed(3),
+          r.elevationM.toFixed(2),
+        ];
+      }),
       theme: 'grid',
       headStyles: { fillColor: [15, 23, 42], textColor: [250, 204, 21], fontSize: 6.4 },
       styles: { fontSize: 6.2, cellPadding: 1.2 },
