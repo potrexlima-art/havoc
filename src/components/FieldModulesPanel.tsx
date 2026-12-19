@@ -21,6 +21,7 @@ import {
   Route,
   Ruler,
   Sparkles,
+  TrainTrack,
   Trash2,
   Trees,
   Upload,
@@ -48,6 +49,7 @@ import type {
   PrordrTacheometricRow,
   PruningRecord,
   PruningSeverity,
+  RailwayCrossingRecord,
   RamalDisplacementCondition,
   RamalSide,
   ServiceDropRecord,
@@ -127,6 +129,7 @@ import { savePhotoToGallery } from '../utils/savePhotoToGallery';
 import { HighwayOccupationPanel } from './HighwayOccupationPanel';
 import { TransmissionCrossingPanel } from './TransmissionCrossingPanel';
 import { NetworkCrossingPanel } from './NetworkCrossingPanel';
+import { RailwayCrossingPanel } from './RailwayCrossingPanel';
 import { RoadClearanceReportSection } from './RoadClearanceReportSection';
 import {
   getPruningPhotos,
@@ -152,6 +155,7 @@ export type FieldSubTab =
   | 'HIGHWAY'
   | 'LT_CROSSING'
   | 'MT_BT_CROSSING'
+  | 'RAILWAY'
   | 'PRORDR'
   | 'WEATHER'
   | 'PRUNING'
@@ -211,6 +215,7 @@ interface FieldModulesPanelProps {
   onUpdateProjectWeather?: (weather: WeatherSnapshot) => Promise<void>;
   onSavePrordrRows?: (rows: PrordrTacheometricRow[]) => Promise<void>;
   onSaveNetworkCrossings?: (records: NetworkCrossingRecord[]) => Promise<void>;
+  onSaveRailwayCrossings?: (records: RailwayCrossingRecord[]) => Promise<void>;
   onSaveSurveyorProfile?: (
     profile: SurveyorProfile,
     saveAsDefault: boolean,
@@ -418,6 +423,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
   onUpdateProjectWeather,
   onSavePrordrRows,
   onSaveNetworkCrossings,
+  onSaveRailwayCrossings,
   onSaveSurveyorProfile,
   onExportHavocPackage,
   onImportHavocPackage,
@@ -1293,6 +1299,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
             ['HIGHWAY', Route, 'Faixa DER/DNIT'],
             ['LT_CROSSING', Zap, 'Travessia LT'],
             ['MT_BT_CROSSING', ArrowUpDown, 'Travessia MT × MT'],
+            ['RAILWAY', TrainTrack, 'Ferrovia'],
             ['PRORDR', ClipboardList, 'Caderneta PRORDR'],
             ['WEATHER', CloudLightning, 'Clima'],
             ['PRUNING', Trees, 'Podas'],
@@ -1391,6 +1398,21 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
             weather={bundle.weather}
             onSaveRecords={async (nextRecords) => {
               await onSaveNetworkCrossings?.(nextRecords);
+            }}
+          />
+        )}
+
+        {/* ================= RAILWAY CROSSING (FERROVIA) ================= */}
+        {subTab === 'RAILWAY' && (
+          <RailwayCrossingPanel
+            project={project}
+            points={points}
+            records={project.railwayCrossings ?? []}
+            sunlightMode={sunlightMode}
+            telemetry={telemetry}
+            weather={bundle.weather}
+            onSaveRecords={async (nextRecords) => {
+              await onSaveRailwayCrossings?.(nextRecords);
             }}
           />
         )}

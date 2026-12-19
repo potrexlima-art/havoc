@@ -3986,6 +3986,18 @@ export function App() {
               );
               showToast(`Travessias MT/BT salvas (${networkCrossings.length})!`);
             }}
+            onSaveRailwayCrossings={async (railwayCrossings) => {
+              const updated: Project = {
+                ...activeProject,
+                railwayCrossings,
+                updatedAt: new Date().toISOString(),
+              };
+              await db.projects.put(updated);
+              setProjects((prev) =>
+                prev.map((p) => (p.id === updated.id ? updated : p)),
+              );
+              showToast(`Travessias Ferrovia salvas (${railwayCrossings.length})!`);
+            }}
             onAddPruning={async (pd) => {
               const stamped: PruningRecord = {
                 ...pd,

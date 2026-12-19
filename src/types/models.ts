@@ -254,6 +254,7 @@ export interface Project {
   weatherReport?: WeatherSnapshot;
   prordrRows?: PrordrTacheometricRow[];
   networkCrossings?: NetworkCrossingRecord[];
+  railwayCrossings?: RailwayCrossingRecord[];
   utmZone: number;
   utmHemisphere: 'S' | 'N';
   datum: 'SIRGAS 2000';
@@ -1265,6 +1266,80 @@ export interface NetworkCrossingRecord {
   minRequiredClearanceM: number;
   actualClearanceM: number;
   isCompliant: boolean;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type RailwayProfilePointRole =
+  | 'CERCA_LADO_1'
+  | 'POSTE_LADO_1'
+  | 'TRILHO'
+  | 'POSTE_LADO_2'
+  | 'CERCA_LADO_2'
+  | 'CUSTOM';
+
+export interface RailwayProfilePoint {
+  id: string;
+  role: RailwayProfilePointRole;
+  order: number;
+  label: string;
+  railNumber?: number;
+  lat: number;
+  lng: number;
+  easting: number;
+  northing: number;
+  elevationM: number;
+  distFromStartM: number;
+  lowestCableHeightM?: number;
+  poleCode?: string;
+  captureSource: 'GPS_RTK' | 'MANUAL' | 'TOTAL_STATION_PRORDR';
+  prordrRowId?: string;
+}
+
+export interface RailwayPrordrSightRow {
+  id: string;
+  stationCode: string;
+  instrumentHeightM: number;
+  targetCode: string;
+  role: RailwayProfilePointRole;
+  sightKind: 'RE' | 'VANTE';
+  hzDms: string;
+  zenithDms: string;
+  fsM: number;
+  fmM: number;
+  fiM: number;
+  horizontalDistM: number;
+  signedDistFromStationM: number;
+  deltaZM: number;
+  elevationM: number;
+  lowestCableHeightM?: number;
+}
+
+export interface RailwayTransversalProfile {
+  id: string;
+  name: string;
+  polePointIds: string[];
+  inputMode: 'GPS_RTK' | 'MANUAL' | 'TOTAL_STATION_PRORDR';
+  stationCode?: string;
+  stationElevationM?: number;
+  stationInstrumentHeightM?: number;
+  cableSagM: number;
+  minRequiredRailClearanceM: number;
+  points: RailwayProfilePoint[];
+  prordrRows?: RailwayPrordrSightRow[];
+  notes?: string;
+}
+
+export interface RailwayCrossingRecord {
+  id: string;
+  projectId: string;
+  railwayName: string;
+  concessionaire: string;
+  kmLocation: string;
+  domainStripWidthM: number;
+  crossingAngleDeg: number;
+  profiles: RailwayTransversalProfile[];
   notes: string;
   createdAt: string;
   updatedAt: string;
