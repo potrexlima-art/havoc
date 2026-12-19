@@ -27,7 +27,6 @@ import {
   computeHighwayPrordrSightRow,
   createDefaultHighwayProfilePoints,
   createDefaultHighwayPrordrRows,
-  derivePrordrStadiaPatchFromDist,
   resolveRecordTransversalProfiles,
   generateHighwayOccupationPdfBlob,
 } from '../lib/engineeringProfiles';
@@ -371,9 +370,9 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
           sightKind: 'VANTE',
           hzDms: "180°00'",
           zenithDms: "90°00'",
-          fsM: Number((hi + 0.05).toFixed(3)),
+          fsM: hi,
           fmM: hi,
-          fiM: Number(Math.max(0, hi - 0.05).toFixed(3)),
+          fiM: hi,
           horizontalDistM: 10,
           signedDistFromStationM: 10,
           deltaZM: 0,
@@ -1147,7 +1146,7 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                     Largura: {crossingMetrics.totalSpanWidthM.toFixed(1)} m
                   </span>
                 </div>
-                <svg viewBox="0 0 460 120" className="w-full h-32">
+                <svg viewBox="0 0 680 265" className="w-full h-64 sm:h-72">
                   {crossingMetrics.orderedPoints.length >= 2 ? (
                     (() => {
                       const pts = crossingMetrics.orderedPoints;
@@ -1155,80 +1154,256 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                       const minD = Math.min(...ds);
                       const maxD = Math.max(...ds);
                       const spanD = Math.max(1, maxD - minD);
-                      const zVals = pts.map((p) => p.elevationM);
-                      const cablePts = pts.filter(
-                        (p) => typeof p.lowestCableHeightM === 'number',
-                      );
-                      const cableTops = cablePts.map(
-                        (p) => p.elevationM + (p.lowestCableHeightM ?? 0),
-                      );
-                      const minZ = Math.min(...zVals) - 1;
-                      const maxZ = Math.max(...zVals, ...cableTops, minZ + 4) + 1.5;
-                      const spanZ = Math.max(4, maxZ - minZ);
-                      const toX = (d: number) => 28 + ((d - minD) / spanD) * 404;
-                      const toY = (z: number) => 94 - ((z - minZ) / spanZ) * 70;
-                      const poly = pts
-                        .map((p) => `${toX(p.distFromStartM).toFixed(1)},${toY(p.elevationM).toFixed(1)}`)
+
+                      const stationPt =
+                        pts.find((p) => p.id === 'hpt-prordr-station') ??
+                        pts.find((p) => Math.abs(p.distFromStartM) < 0.01) ??
+                        pts[0];
+                      const baseElev =
+                        activeProfile.inputMode === 'TOTAL_STATION_PRORDR'
+                          ? (activeProfile.stationElevationM ?? stationPt.elevationM)
+                          : stationPt.elevationM;
+
+                      const relZs = pts.map((p) => p.elevationM - baseElev);
+                      const minRelZ = Math.min(...relZs, 0);
+                      const maxRelZ = Math.max(...relZs, 0);
+                      const terrainRange = Math.max(0.01, maxRelZ - minRelZ);
+                      const terrainExag =
+                        terrainRange > 0.02 && terrainRange < 2.5
+                          ? Number(Math.min(3.5, 2.2 / terrainRange).toFixed(1))
+                          : 1.0;
+
+                      const plotLeft = 62;
+                      const plotRight = 652;
+                      const plotTop = 26;
+                      const plotBottom = 212;
+                      const plotH = plotBottom - plotTop;
+                      const terrainBandBottom = plotBottom - 16;
+                      const terrainBandTop = plotBottom - plotH * 0.42;
+
+                      const toX = (d: number) =>
+                        plotLeft + ((d - minD) / spanD) * (plotRight - plotLeft);
+                      const exMinZ = minRelZ * terrainExag;
+                      const exMaxZ = maxRelZ * terrainExag;
+                      const exSpan = Math.max(0.5, exMaxZ - exMinZ);
+                      const groundPad = Math.max(0.15, exSpan * 0.15);
+                      const toGroundY = (elevM: number) => {
+                        const rel = (elevM - baseElev) * terrainExag;
+                        const norm = (rel - (exMinZ - groundPad)) / (exSpan + groundPad * 2);
+                        return terrainBandBottom - norm * (terrainBandBottom - terrainBandTop);
+                      };
+
+                      const terrainLinePts = pts
+                        .map((p) => `${toX(p.distFromStartM).toFixed(1)},${toGroundY(p.elevationM).toFixed(1)}`)
                         .join(' ');
-                      const sup1 = cablePts[0];
-                      const sup2 = cablePts.length >= 2 ? cablePts[cablePts.length - 1] : undefined;
+                      const firstX = toX(pts[0].distFromStartM).toFixed(1);
+                      const lastX = toX(pts[pts.length - 1].distFromStartM).toFixed(1);
+                      const terrainFillPts = `${firstX},${plotBottom} ${terrainLinePts} ${lastX},${plotBottom}`;
+
+                      const edge1 =
+                        pts.find((p) => p.role === 'BORDA_PISTA_1') ??
+                        pts.find((p) => p.label.toLowerCase().includes('borda') && p.label.includes('1'));
+                      const edge2 =
+                        pts.find((p) => p.role === 'BORDA_PISTA_2') ??
+                        pts.find((p) => p.label.toLowerCase().includes('borda') && p.label.includes('2'));
                       const axisPt =
                         pts.find((p) => p.role === 'EIXO_RODOVIA') ??
                         pts.find((p) => p.label.toLowerCase().includes('eixo')) ??
                         pts[Math.floor(pts.length / 2)];
+                      const axX = toX(axisPt.distFromStartM);
+                      const axGY = toGroundY(axisPt.elevationM);
+
+                      const supportPts = pts.filter((p) => typeof p.lowestCableHeightM === 'number');
+                      const maxCableH = Math.max(
+                        9.5,
+                        ...supportPts.map((p) => p.lowestCableHeightM ?? 0),
+                      );
+                      const poleTopY = (p: HighwayProfilePoint) => {
+                        const gy = toGroundY(p.elevationM);
+                        const hPx = Math.max(
+                          42,
+                          Math.min(plotH * 0.48, ((p.lowestCableHeightM ?? 9.5) / maxCableH) * (plotH * 0.44)),
+                        );
+                        return Math.max(plotTop + 12, gy - hPx);
+                      };
+                      const sup1 = supportPts[0];
+                      const sup2 = supportPts.length >= 2 ? supportPts[supportPts.length - 1] : undefined;
+                      const sagPx = 16;
+
+                      const prordrMap = new Map<string, HighwayPrordrSightRow>();
+                      (activeProfile.prordrRows ?? []).forEach((r) => prordrMap.set(r.id, r));
+
+                      const gridTicks = [0, 1, 2, 3].map((i) => {
+                        const t = i / 3;
+                        const gy = terrainBandBottom - t * (terrainBandBottom - terrainBandTop);
+                        const valRel = (exMinZ - groundPad + t * (exSpan + groundPad * 2)) / terrainExag;
+                        return { gy, valRel };
+                      });
+
+                      let lastLblX = -999;
+
                       return (
                         <g>
-                          <line x1={20} y1={94} x2={440} y2={94} stroke="#334155" strokeWidth={1} />
-                          <polyline fill="none" stroke="#94A3B8" strokeWidth={2} points={poly} />
-                          {cablePts.map((cp, ci) => {
-                            const sx = toX(cp.distFromStartM);
-                            return (
+                          {/* Grade horizontal + Eixo Y (ΔZ relativo a E0 = 0,00 m) */}
+                          {gridTicks.map((tk, ti) => (
+                            <g key={`gy-${ti}`}>
                               <line
-                                key={`sup-${ci}`}
-                                x1={sx}
-                                y1={toY(cp.elevationM)}
-                                x2={sx}
-                                y2={toY(cp.elevationM + (cp.lowestCableHeightM ?? 0))}
-                                stroke="#38BDF8"
-                                strokeWidth={2.5}
+                                x1={plotLeft}
+                                y1={tk.gy}
+                                x2={plotRight}
+                                y2={tk.gy}
+                                stroke="#334155"
+                                strokeWidth={0.8}
+                                strokeDasharray="3 3"
                               />
+                              <text
+                                x={plotLeft - 6}
+                                y={tk.gy + 3}
+                                textAnchor="end"
+                                fontSize={8}
+                                fill="#94A3B8"
+                                fontFamily="monospace"
+                              >
+                                {`${tk.valRel > 0.005 ? '+' : ''}${tk.valRel.toFixed(2)}m`}
+                              </text>
+                            </g>
+                          ))}
+                          <line x1={plotLeft} y1={plotTop} x2={plotLeft} y2={plotBottom} stroke="#475569" strokeWidth={1} />
+                          <text x={plotLeft - 6} y={plotTop + 8} textAnchor="end" fontSize={7.5} fontWeight="bold" fill="#CBD5E1">
+                            ΔZ (E0=0)
+                          </text>
+                          {terrainExag > 1.1 && (
+                            <text x={plotRight} y={16} textAnchor="end" fontSize={8.5} fontWeight="bold" fill="#38BDF8">
+                              Exagero Vertical: {terrainExag.toFixed(1)}×
+                            </text>
+                          )}
+
+                          {/* Preenchimento suave de solo/terreno (bege/areia claro) */}
+                          <polygon
+                            points={terrainFillPts}
+                            fill={sunlightMode ? '#E7DEC8' : 'rgba(214, 198, 165, 0.24)'}
+                          />
+                          <polyline fill="none" stroke="#CBD5E1" strokeWidth={2.2} points={terrainLinePts} />
+
+                          {/* Faixa de Asfalto / Rodovia entre Borda 1 e Borda 2 */}
+                          {edge1 && edge2 && edge1 !== edge2 && (() => {
+                            const ex1 = toX(edge1.distFromStartM);
+                            const ey1 = toGroundY(edge1.elevationM);
+                            const ex2 = toX(edge2.distFromStartM);
+                            const ey2 = toGroundY(edge2.elevationM);
+                            return (
+                              <g>
+                                <polygon
+                                  points={`${ex1},${ey1 - 1} ${ex2},${ey2 - 1} ${ex2},${ey2 + 10} ${ex1},${ey1 + 10}`}
+                                  fill="#334155"
+                                  stroke="#0F172A"
+                                  strokeWidth={1.2}
+                                />
+                                <line x1={ex1} y1={ey1 - 1} x2={ex2} y2={ey2 - 1} stroke="#E2E8F0" strokeWidth={1} />
+                                <text
+                                  x={(ex1 + ex2) / 2}
+                                  y={(ey1 + ey2) / 2 + 7.5}
+                                  textAnchor="middle"
+                                  fontSize={7.5}
+                                  fontWeight="bold"
+                                  fill="#F8FAFC"
+                                >
+                                  PISTA / ASFALTO
+                                </text>
+                              </g>
+                            );
+                          })()}
+
+                          {/* Linha vertical tracejada amarela/laranja no Eixo da Rodovia */}
+                          <line
+                            x1={axX}
+                            y1={plotTop}
+                            x2={axX}
+                            y2={plotBottom}
+                            stroke="#F59E0B"
+                            strokeWidth={1.8}
+                            strokeDasharray="5 4"
+                          />
+                          <text x={axX} y={plotTop - 6} textAnchor="middle" fontSize={8.5} fontWeight="bold" fill="#FBBF24">
+                            EIXO DA RODOVIA
+                          </text>
+
+                          {/* Postes com cruzeta simples */}
+                          {supportPts.map((cp, ci) => {
+                            const sx = toX(cp.distFromStartM);
+                            const gy = toGroundY(cp.elevationM);
+                            const ty = poleTopY(cp);
+                            return (
+                              <g key={`sup-${ci}`}>
+                                <line x1={sx} y1={gy} x2={sx} y2={ty} stroke="#F8FAFC" strokeWidth={3.8} />
+                                <line x1={sx - 10} y1={ty + 3} x2={sx + 10} y2={ty + 3} stroke="#CBD5E1" strokeWidth={2.2} />
+                                <circle cx={sx} cy={ty + 3} r={2.8} fill="#38BDF8" />
+                                <text x={sx} y={Math.max(14, ty - 6)} textAnchor="middle" fontSize={8.5} fontWeight="bold" fill="#7DD3FC">
+                                  {cp.poleCode || (ci === 0 ? 'E0' : 'PT-002')}
+                                </text>
+                              </g>
                             );
                           })}
-                          {sup1 && sup2 && sup1 !== sup2 && (
-                            <polyline
-                              fill="none"
-                              stroke="#EF4444"
-                              strokeWidth={1.8}
-                              points={`${toX(sup1.distFromStartM)},${toY(sup1.elevationM + (sup1.lowestCableHeightM ?? 0))} ${toX(axisPt.distFromStartM)},${toY(crossingMetrics.cableElevAtAxisM)} ${toX(sup2.distFromStartM)},${toY(sup2.elevationM + (sup2.lowestCableHeightM ?? 0))}`}
-                            />
-                          )}
+
+                          {/* Cabo aéreo com leve flecha parabólica e gabarito livre */}
+                          {sup1 && sup2 && sup1 !== sup2 && (() => {
+                            const xA = toX(sup1.distFromStartM);
+                            const yA = poleTopY(sup1) + 3;
+                            const xB = toX(sup2.distFromStartM);
+                            const yB = poleTopY(sup2) + 3;
+                            const mx = (xA + xB) / 2;
+                            const my = (yA + yB) / 2 + sagPx * 2;
+                            const tAx = Math.max(0, Math.min(1, (axX - xA) / Math.max(1, xB - xA)));
+                            const axCY = yA + (yB - yA) * tAx + 4 * sagPx * tAx * (1 - tAx);
+                            const col = crossingMetrics.isCompliant ? '#22C55E' : '#EF4444';
+                            return (
+                              <g>
+                                <path d={`M ${xA} ${yA} Q ${mx} ${my} ${xB} ${yB}`} fill="none" stroke="#EF4444" strokeWidth={2.4} />
+                                <line x1={axX} y1={axCY} x2={axX} y2={axGY} stroke={col} strokeWidth={2} />
+                                <rect
+                                  x={axX + 5}
+                                  y={(axCY + axGY) / 2 - 9}
+                                  width={86}
+                                  height={17}
+                                  rx={4}
+                                  fill={crossingMetrics.isCompliant ? '#052E16' : '#450A0A'}
+                                  stroke={col}
+                                  strokeWidth={1}
+                                />
+                                <text
+                                  x={axX + 48}
+                                  y={(axCY + axGY) / 2 + 2.5}
+                                  textAnchor="middle"
+                                  fontSize={8}
+                                  fontWeight="bold"
+                                  fill={crossingMetrics.isCompliant ? '#4ADE80' : '#FCA5A5'}
+                                >
+                                  H = {crossingMetrics.axisClearanceM.toFixed(2)} m
+                                </text>
+                              </g>
+                            );
+                          })()}
+
+                          {/* Rótulos em cada ponto (dist., ΔZ / Cota Z e ângulo Z quando PRORDR) */}
                           {pts.map((p, idx) => {
                             const px = toX(p.distFromStartM);
-                            const py = toY(p.elevationM);
-                            const shortLbl = p.label
-                              .replace(/^\d+\.\s*/, '')
-                              .replace(/^(Ré|Vante):\s*/, '')
-                              .slice(0, 12);
+                            const py = toGroundY(p.elevationM);
+                            const stagger = Math.abs(px - lastLblX) < 58 ? (idx % 2 === 0 ? 0 : 18) : 0;
+                            lastLblX = px;
+                            const dz = p.elevationM - baseElev;
+                            const zText =
+                              activeProfile.inputMode === 'TOTAL_STATION_PRORDR'
+                                ? `${dz >= 0 ? '+' : ''}${dz.toFixed(2)}m`
+                                : `${p.elevationM.toFixed(1)}m`;
+                            const prRow = p.prordrRowId ? prordrMap.get(p.prordrRowId) : undefined;
                             return (
                               <g key={`gp-${p.id ?? idx}`}>
-                                <circle cx={px} cy={py} r={3} fill="#FACC15" />
-                                <text
-                                  x={px}
-                                  y={Math.max(11, py - 6)}
-                                  textAnchor="middle"
-                                  fontSize={6.5}
-                                  fill="#E2E8F0"
-                                >
-                                  {idx + 1}. {shortLbl}
-                                </text>
-                                <text
-                                  x={px}
-                                  y={109}
-                                  textAnchor="middle"
-                                  fontSize={6.2}
-                                  fill="#94A3B8"
-                                >
+                                <circle cx={px} cy={py} r={3.6} fill="#FACC15" stroke="#0F172A" strokeWidth={1} />
+                                <text x={px} y={plotBottom + 14 + stagger} textAnchor="middle" fontSize={7.8} fontWeight="bold" fill="#F8FAFC">
                                   {p.distFromStartM.toFixed(1)}m
+                                </text>
+                                <text x={px} y={plotBottom + 24 + stagger} textAnchor="middle" fontSize={6.8} fill="#CBD5E1">
+                                  {prRow ? `${zText} Z:${prRow.zenithDms}` : zText}
                                 </text>
                               </g>
                             );
@@ -1237,8 +1412,8 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                       );
                     })()
                   ) : (
-                    <text x={230} y={62} textAnchor="middle" fontSize={10} fill="#64748B">
-                      Mantenha ao menos 2 pontos para visualizar o gráfico transversal
+                    <text x={340} y={132} textAnchor="middle" fontSize={11} fill="#64748B">
+                      Mantenha ao menos 2 pontos para visualizar o gráfico transversal ilustrado
                     </text>
                   )}
                 </svg>
@@ -1430,13 +1605,17 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                             <label className="block truncate leading-tight opacity-70">Tipo</label>
                             <select
                               value={row.sightKind}
-                              onChange={(e) =>
+                              onChange={(e) => {
+                                const nextKind = e.target.value as 'RE' | 'VANTE';
+                                const absDh = Math.abs(row.horizontalDistM);
                                 handleUpdatePrordrRow(row.id, {
-                                  sightKind: e.target.value as 'RE' | 'VANTE',
+                                  sightKind: nextKind,
+                                  signedDistFromStationM:
+                                    nextKind === 'RE' ? -absDh : absDh,
                                   hzDms:
-                                    e.target.value === 'RE' ? "00°00'" : row.hzDms,
-                                })
-                              }
+                                    nextKind === 'RE' ? "00°00'" : row.hzDms,
+                                });
+                              }}
                               className={`mt-0.5 ${inputCls}`}
                             >
                               <option value="RE">Ré</option>
@@ -1445,19 +1624,24 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
                           <div className="min-w-0">
-                            <label className="block truncate leading-tight font-bold text-amber-300">Dist. (m)</label>
+                            <label className="block truncate leading-tight font-bold text-amber-300">DH / Dist. (m)</label>
                             <input
                               type="number"
                               step="0.1"
                               value={row.signedDistFromStationM}
                               onChange={(e) => {
-                                const patch = derivePrordrStadiaPatchFromDist(
-                                  row,
-                                  Number(e.target.value),
-                                );
-                                handleUpdatePrordrRow(row.id, patch);
+                                const v = Number(e.target.value);
+                                const safeV = Number.isFinite(v) ? v : 0;
+                                handleUpdatePrordrRow(row.id, {
+                                  horizontalDistM: Math.abs(safeV),
+                                  signedDistFromStationM: safeV,
+                                  sightKind: safeV < 0 ? 'RE' : 'VANTE',
+                                  hzDms: safeV < 0 ? "00°00'" : row.hzDms,
+                                  fsM: row.fmM,
+                                  fiM: row.fmM,
+                                });
                               }}
                               className={`mt-0.5 font-mono ${inputCls}`}
                               title="Digite distância negativa para Ré ou positiva para Vante"
@@ -1495,21 +1679,7 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                             />
                           </div>
                           <div className="min-w-0">
-                            <label className="block truncate leading-tight opacity-70">FS (m)</label>
-                            <input
-                              type="number"
-                              step="0.001"
-                              value={row.fsM}
-                              onChange={(e) =>
-                                handleUpdatePrordrRow(row.id, {
-                                  fsM: Number(e.target.value),
-                                })
-                              }
-                              className={`mt-0.5 font-mono ${inputCls}`}
-                            />
-                          </div>
-                          <div className="min-w-0">
-                            <label className="block truncate leading-tight opacity-70">FM (m)</label>
+                            <label className="block truncate leading-tight font-bold text-sky-300">FM (m)</label>
                             <input
                               type="number"
                               step="0.001"
@@ -1517,20 +1687,6 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                               onChange={(e) =>
                                 handleUpdatePrordrRow(row.id, {
                                   fmM: Number(e.target.value),
-                                })
-                              }
-                              className={`mt-0.5 font-mono ${inputCls}`}
-                            />
-                          </div>
-                          <div className="min-w-0">
-                            <label className="block truncate leading-tight opacity-70">FI (m)</label>
-                            <input
-                              type="number"
-                              step="0.001"
-                              value={row.fiM}
-                              onChange={(e) =>
-                                handleUpdatePrordrRow(row.id, {
-                                  fiM: Number(e.target.value),
                                 })
                               }
                               className={`mt-0.5 font-mono ${inputCls}`}

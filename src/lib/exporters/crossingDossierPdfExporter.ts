@@ -10,6 +10,7 @@ import {
   computeLtPrordrSightRow,
   computeLtThreeTrackMetrics,
   createDefaultLtTrackPoints,
+  drawHighwayIllustratedProfilePdf,
   drawLtLongitudinalPerspectiveProfilePdf,
   resolveRecordTransversalProfiles,
 } from '../engineeringProfiles';
@@ -204,134 +205,18 @@ function drawHighwayPlanAndProfile(
     4.5,
   );
 
-  // Direita: Perfil Transversal Cotado (6 Pontos Obrigatórios) (147mm x 58mm)
+  // Direita: Perfil Transversal Ilustrado (147mm x 58mm)
   const profX = 140;
   const profW = 147;
-  doc.setFillColor(255, 255, 255);
-  doc.setDrawColor(148, 163, 184);
-  doc.rect(profX, y, profW, boxH, 'FD');
-
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
-  drawFittedSingleLineText(
-    doc,
-    `PERFIL TRANSVERSAL (${ptCount} PONTO${ptCount === 1 ? '' : 'S'})`,
-    profX + 3,
-    y + 5,
-    68,
-    7.0,
-    5.0,
-  );
-
-  const badgeCol: [number, number, number] = metrics.isCompliant
-    ? [22, 163, 74]
-    : [220, 38, 38];
-  doc.setTextColor(...badgeCol);
-  drawFittedSingleLineText(
-    doc,
-    `Eixo ΔH = ${metrics.axisClearanceM.toFixed(2)}m (Mín ${metrics.minRequiredClearanceM.toFixed(2)}m) • ${metrics.isCompliant ? 'CONFORME' : 'CORRIGIR'}`,
-    profX + profW - 3,
-    y + 5,
-    70,
-    6.8,
-    4.8,
-    'right',
-  );
-
-  if (ptCount >= 2) {
-    const zVals = metrics.orderedPoints.map((p) => p.elevationM);
-    const cablePts = metrics.orderedPoints.filter(
-      (p) => typeof p.lowestCableHeightM === 'number',
-    );
-    const pole1 =
-      metrics.orderedPoints.find((p) => p.role === 'POSTE_LADO_1') ??
-      cablePts[0] ??
-      metrics.orderedPoints[0];
-    const pole2 =
-      [...metrics.orderedPoints].reverse().find((p) => p !== pole1 && p.role === 'CERCA_LADO_2') ??
-      [...cablePts].reverse().find((p) => p !== pole1) ??
-      metrics.orderedPoints[ptCount - 1];
-    const axisPt =
-      metrics.orderedPoints.find((p) => p.role === 'EIXO_RODOVIA') ??
-      metrics.orderedPoints.find((p) => p.label.toLowerCase().includes('eixo')) ??
-      metrics.orderedPoints[Math.floor(ptCount / 2)];
-
-    const minZ = Math.min(...zVals) - 1;
-    const maxZ = Math.max(
-      ...zVals,
-      pole1.elevationM + (pole1.lowestCableHeightM ?? 9.5),
-      pole2.elevationM + (pole2.lowestCableHeightM ?? 9.5),
-    ) + 1.5;
-    const spanZ = Math.max(4, maxZ - minZ);
-    const toProfX = (d: number) => profX + 10 + ((d - minD) / spanD) * (profW - 20);
-    const toProfY = (z: number) => y + boxH - 10 - ((z - minZ) / spanZ) * (boxH - 22);
-
-    // Linha do terreno entre os pontos mantidos
-    doc.setDrawColor(100, 116, 139);
-    doc.setLineWidth(0.5);
-    for (let i = 0; i < ptCount - 1; i++) {
-      const a = metrics.orderedPoints[i];
-      const b = metrics.orderedPoints[i + 1];
-      doc.line(
-        toProfX(a.distFromStartM),
-        toProfY(a.elevationM),
-        toProfX(b.distFromStartM),
-        toProfY(b.elevationM),
-      );
-    }
-
-    // Postes nos apoios
-    const p1X = toProfX(pole1.distFromStartM);
-    const p1TopY = toProfY(pole1.elevationM + (pole1.lowestCableHeightM ?? 9.5));
-    const p2X = toProfX(pole2.distFromStartM);
-    const p2TopY = toProfY(pole2.elevationM + (pole2.lowestCableHeightM ?? 9.5));
-    doc.setDrawColor(15, 23, 42);
-    doc.setLineWidth(0.8);
-    doc.line(p1X, toProfY(pole1.elevationM), p1X, p1TopY);
-    if (pole2 !== pole1) {
-      doc.line(p2X, toProfY(pole2.elevationM), p2X, p2TopY);
-    }
-
-    // Catenária aproximada por segmentos com ponto central no eixo
-    const axX = toProfX(axisPt.distFromStartM);
-    const axCableY = toProfY(metrics.cableElevAtAxisM);
-    doc.setDrawColor(239, 68, 68);
-    doc.setLineWidth(0.6);
-    doc.line(p1X, p1TopY, axX, axCableY);
-    doc.line(axX, axCableY, p2X, p2TopY);
-
-    // Cota vertical livre sobre o eixo
-    const axGroundY = toProfY(axisPt.elevationM);
-    doc.setDrawColor(...badgeCol);
-    doc.setLineWidth(0.5);
-    doc.line(axX, axCableY, axX, axGroundY);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(5.8);
-    doc.setTextColor(...badgeCol);
-    doc.text(
-      `H=${metrics.axisClearanceM.toFixed(2)}m`,
-      axX + 2,
-      (axCableY + axGroundY) / 2,
-    );
-
-    metrics.orderedPoints.forEach((p, idx) => {
-      const px = toProfX(p.distFromStartM);
-      const py = toProfY(p.elevationM);
-      doc.setFillColor(14, 165, 233);
-      doc.circle(px, py, 1.0, 'F');
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(5.2);
-      doc.setTextColor(51, 65, 85);
-      doc.text(`${idx + 1}`, px, py + 3.5, { align: 'center' });
-    });
-  } else {
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.5);
-    doc.setTextColor(100, 116, 139);
-    doc.text('Mínimo de 2 pontos para traçar o perfil.', profX + profW / 2, y + boxH / 2, {
-      align: 'center',
-    });
-  }
+  drawHighwayIllustratedProfilePdf(doc, {
+    boxX: profX,
+    boxY: y,
+    boxW: profW,
+    boxH,
+    profile: activeProfile,
+    metrics,
+    compact: true,
+  });
 
   const afterDiagY = y + boxH + 3;
 

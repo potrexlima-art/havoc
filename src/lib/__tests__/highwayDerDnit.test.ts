@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildHighwayProfilePointsFromPrordr,
   computeHighwayCrossingMetrics,
+  computeHighwayPrordrSightRow,
   createDefaultHighwayProfilePoints,
   createDefaultHighwayPrordrRows,
   generateHighwayOccupationPdfBlob,
@@ -248,5 +249,86 @@ describe('Bloco 1 — Faixa DER/DNIT (Múltiplos Perfis, Exclusão Livre e Esta�
     };
     const dossier = generateCrossingDossierPdfBlob(bundle);
     expect(dossier.size).toBeGreaterThan(3000);
+  });
+
+  it('calcula ΔZ e Cota_Ajustada diretamente por DH, Z, HI e FM a partir de E0 (com fallback legado FS/FI)', () => {
+    const baseRow = createDefaultHighwayPrordrRows({
+      stationCode: 'E0 (PT-001)',
+      instrumentHeightM: 1.5,
+      stationElevationM: 850,
+      roadWidthM: 7.2,
+      shoulderWidthM: 2.0,
+      domainStripWidthM: 40,
+    })[1];
+
+    const aclive = computeHighwayPrordrSightRow(
+      {
+        ...baseRow,
+        sightKind: 'VANTE',
+        zenithDms: "85°00'",
+        horizontalDistM: 20,
+        signedDistFromStationM: 20,
+        instrumentHeightM: 1.5,
+        fmM: 1.5,
+        fsM: 1.5,
+        fiM: 1.5,
+      },
+      850,
+    );
+    expect(aclive.horizontalDistM).toBeCloseTo(20, 2);
+    expect(aclive.deltaZM).toBeCloseTo(1.75, 2);
+    expect(aclive.elevationM).toBeCloseTo(851.75, 2);
+
+    const declive = computeHighwayPrordrSightRow(
+      {
+        ...baseRow,
+        sightKind: 'VANTE',
+        zenithDms: "95°00'",
+        horizontalDistM: 20,
+        signedDistFromStationM: 20,
+        instrumentHeightM: 1.5,
+        fmM: 1.5,
+        fsM: 1.5,
+        fiM: 1.5,
+      },
+      850,
+    );
+    expect(declive.deltaZM).toBeCloseTo(-1.75, 2);
+    expect(declive.elevationM).toBeCloseTo(848.25, 2);
+
+    const levelFm = computeHighwayPrordrSightRow(
+      {
+        ...baseRow,
+        sightKind: 'VANTE',
+        zenithDms: "90°00'",
+        horizontalDistM: 10,
+        signedDistFromStationM: 10,
+        instrumentHeightM: 1.5,
+        fmM: 1.8,
+        fsM: 1.8,
+        fiM: 1.8,
+      },
+      850,
+    );
+    expect(levelFm.deltaZM).toBeCloseTo(-0.3, 3);
+    expect(levelFm.elevationM).toBeCloseTo(849.7, 2);
+
+    // Fallback retroativo para registros antigos com FS/FI e DH zerado
+    const legacy = computeHighwayPrordrSightRow(
+      {
+        ...baseRow,
+        sightKind: 'VANTE',
+        zenithDms: "85°00'",
+        horizontalDistM: 0,
+        signedDistFromStationM: 0,
+        instrumentHeightM: 1.5,
+        fmM: 1.5,
+        fsM: 1.6,
+        fiM: 1.4,
+      },
+      850,
+    );
+    expect(legacy.horizontalDistM).toBeGreaterThan(19);
+    expect(legacy.deltaZM).toBeGreaterThan(1.5);
   });
 });

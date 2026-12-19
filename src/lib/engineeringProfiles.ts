@@ -174,22 +174,32 @@ export function computeHighwayPrordrSightRow(
   const safeStElev = Number.isFinite(stationElevationM) ? stationElevationM : 0;
   const hi = Number.isFinite(row.instrumentHeightM) ? row.instrumentHeightM : 1.5;
   const parsedZen = parseDmToDeg(row.zenithDms);
-  const safeZen = Math.max(1, Math.min(179, parsedZen ?? 90));
+  const safeZen = Math.max(0.1, Math.min(179.9, parsedZen ?? 90));
   const zRad = (safeZen * Math.PI) / 180;
   const sinZ = Math.sin(zRad);
-  const tanZ = Math.tan(zRad);
   const fs = Number.isFinite(row.fsM) ? row.fsM : 0;
   const fi = Number.isFinite(row.fiM) ? row.fiM : 0;
   const fm =
-    Number.isFinite(row.fmM) && row.fmM > 0
+    Number.isFinite(row.fmM) && row.fmM >= 0
       ? row.fmM
       : Number(((fs + fi) / 2).toFixed(3));
-  const stadia = Math.max(0, fs - fi);
-  const dh = Number((100 * stadia * sinZ * sinZ).toFixed(2));
-  const deltaZM =
-    dh >= 0.01 && Math.abs(90 - safeZen) > 1e-4 && Math.abs(tanZ) > 1e-6
-      ? Number((dh / tanZ + hi - fm).toFixed(3))
-      : Number((hi - fm).toFixed(3));
+
+  let dh = 0;
+  if (Number.isFinite(row.horizontalDistM) && row.horizontalDistM > 0) {
+    dh = Number(Math.abs(row.horizontalDistM).toFixed(2));
+  } else if (
+    Number.isFinite(row.signedDistFromStationM) &&
+    row.signedDistFromStationM !== 0
+  ) {
+    dh = Number(Math.abs(row.signedDistFromStationM).toFixed(2));
+  } else {
+    // Fallback retroativo apenas para projetos antigos salvos com estádia FS/FI
+    const stadia = Math.max(0, fs - fi);
+    dh = Number((100 * stadia * sinZ * sinZ).toFixed(2));
+  }
+
+  const cotZ = Math.abs(safeZen - 90) < 1e-6 ? 0 : 1 / Math.tan(zRad);
+  const deltaZM = Number((Math.abs(dh) * cotZ + hi - fm).toFixed(3));
   const elevationM = Number((safeStElev + deltaZM).toFixed(2));
   const signedDistFromStationM = Number(
     (row.sightKind === 'RE' ? -dh : dh).toFixed(2),
@@ -969,6 +979,324 @@ export function generateTechnicalSectionPdfBlob(
   return doc.output('blob');
 }
 
+export interface DrawHighwayIllustratedProfilePdfOptions {
+  boxX: number;
+  boxY: number;
+  boxW: number;
+  boxH: number;
+  profile: HighwayTransversalProfile;
+  metrics: ReturnType<typeof computeHighwayCrossingMetrics>;
+  compact?: boolean;
+}
+
+/**
+ * Desenha o Perfil Transversal Ilustrado da Faixa DER/DNIT no jsPDF:
+ * - Eixo Y com grade horizontal (dZ relativo a E0 = 0,00 m) e exagero vertical automático;
+ * - Solo preenchido em tom bege/cinza claro abaixo da linha do terreno;
+ * - Pista/asfalto destacada entre Borda 1 e Borda 2 + linha tracejada no Eixo da Rodovia;
+ * - Postes com cruzeta simples e cabo aéreo com leve flecha parabólica;
+ * - Rótulos técnicos sem sobreposição (dist., dZ/Cota Z e ângulo Z quando PRORDR).
+ */
+export function drawHighwayIllustratedProfilePdf(
+  doc: jsPDF,
+  opts: DrawHighwayIllustratedProfilePdfOptions,
+): void {
+  const { boxX, boxY, boxW, boxH, profile, metrics, compact = false } = opts;
+  const pts = metrics.orderedPoints;
+
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.35);
+  doc.rect(boxX, boxY, boxW, boxH, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(15, 23, 42);
+  drawFittedSingleLineText(
+    doc,
+    compact
+      ? `PERFIL ILUSTRADO (${pts.length} PT)`
+      : `PERFIL TRANSVERSAL ILUSTRADO — ${profile.name} (${pts.length} PONTO${pts.length === 1 ? '' : 'S'})`,
+    boxX + 3,
+    boxY + 4.4,
+    boxW * 0.56,
+    compact ? 5.8 : 7.0,
+    4.4,
+  );
+  const badgeCol: [number, number, number] = metrics.isCompliant
+    ? [22, 163, 74]
+    : [220, 38, 38];
+  doc.setTextColor(...badgeCol);
+  drawFittedSingleLineText(
+    doc,
+    `Eixo H=${metrics.axisClearanceM.toFixed(2)}m (Min ${metrics.minRequiredClearanceM.toFixed(2)}m) -> ${metrics.isCompliant ? 'CONFORME' : 'CORRIGIR'}`,
+    boxX + boxW - 3,
+    boxY + 4.4,
+    boxW * 0.42,
+    compact ? 5.5 : 6.6,
+    4.2,
+    'right',
+  );
+
+  if (pts.length < 2) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(compact ? 6.5 : 8.0);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      'Adicione ao menos 2 pontos para desenhar o perfil transversal.',
+      boxX + boxW / 2,
+      boxY + boxH / 2 + 1,
+      { align: 'center' },
+    );
+    return;
+  }
+
+  const ds = pts.map((p) => p.distFromStartM);
+  const minD = Math.min(...ds);
+  const maxD = Math.max(...ds);
+  const spanD = Math.max(1, maxD - minD);
+
+  const stationPt =
+    pts.find((p) => p.id === 'hpt-prordr-station') ??
+    pts.find((p) => Math.abs(p.distFromStartM) < 0.01) ??
+    pts[0];
+  const baseElev =
+    profile.inputMode === 'TOTAL_STATION_PRORDR'
+      ? (profile.stationElevationM ?? stationPt.elevationM)
+      : stationPt.elevationM;
+
+  const relZs = pts.map((p) => p.elevationM - baseElev);
+  const minRelZ = Math.min(...relZs, 0);
+  const maxRelZ = Math.max(...relZs, 0);
+  const terrainRange = Math.max(0.01, maxRelZ - minRelZ);
+  const terrainExag =
+    terrainRange > 0.02 && terrainRange < 2.5
+      ? Number(Math.min(3.5, 2.2 / terrainRange).toFixed(1))
+      : 1.0;
+
+  const plotLeft = boxX + (compact ? 12 : 17);
+  const plotRight = boxX + boxW - (compact ? 7 : 10);
+  const plotTop = boxY + (compact ? 8.5 : 10.5);
+  const plotBottom = boxY + boxH - (compact ? 9.5 : 12.5);
+  const plotH = plotBottom - plotTop;
+  const terrainBandBottom = plotBottom - (compact ? 3.5 : 5);
+  const terrainBandTop = plotBottom - plotH * 0.42;
+
+  const toX = (d: number) => plotLeft + ((d - minD) / spanD) * (plotRight - plotLeft);
+  const exMinZ = minRelZ * terrainExag;
+  const exMaxZ = maxRelZ * terrainExag;
+  const exSpan = Math.max(0.5, exMaxZ - exMinZ);
+  const groundPad = Math.max(0.15, exSpan * 0.15);
+  const toGroundY = (elevM: number) => {
+    const rel = (elevM - baseElev) * terrainExag;
+    const norm = (rel - (exMinZ - groundPad)) / (exSpan + groundPad * 2);
+    return terrainBandBottom - norm * (terrainBandBottom - terrainBandTop);
+  };
+
+  // Eixo Y e grade horizontal (dZ relativo a E0 = 0,00 m)
+  const gridSteps = 3;
+  doc.setDrawColor(226, 232, 240);
+  doc.setLineWidth(0.2);
+  for (let i = 0; i <= gridSteps; i += 1) {
+    const t = i / gridSteps;
+    const gy = terrainBandBottom - t * (terrainBandBottom - terrainBandTop);
+    doc.line(plotLeft, gy, plotRight, gy);
+    const valRel = (exMinZ - groundPad + t * (exSpan + groundPad * 2)) / terrainExag;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(compact ? 3.6 : 4.3);
+    doc.setTextColor(100, 116, 139);
+    const sign = valRel > 0.005 ? '+' : '';
+    doc.text(`${sign}${valRel.toFixed(2)}m`, plotLeft - 1.2, gy + 0.9, { align: 'right' });
+  }
+  if (terrainExag > 1.1) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(compact ? 3.5 : 4.2);
+    doc.setTextColor(14, 116, 144);
+    doc.text(`Exag. Vert. ${terrainExag.toFixed(1)}x`, plotRight, plotTop - 0.8, {
+      align: 'right',
+    });
+  }
+
+  // Solo / terreno preenchido (tom bege/cinza claro) usando triângulos seguros no jsPDF
+  doc.setFillColor(235, 229, 217);
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const x1 = toX(a.distFromStartM);
+    const y1 = toGroundY(a.elevationM);
+    const x2 = toX(b.distFromStartM);
+    const y2 = toGroundY(b.elevationM);
+    doc.triangle(x1, y1, x2, y2, x2, plotBottom, 'F');
+    doc.triangle(x1, y1, x2, plotBottom, x1, plotBottom, 'F');
+  }
+
+  // Linha do contorno do terreno
+  doc.setDrawColor(100, 116, 139);
+  doc.setLineWidth(0.55);
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    doc.line(
+      toX(pts[i].distFromStartM),
+      toGroundY(pts[i].elevationM),
+      toX(pts[i + 1].distFromStartM),
+      toGroundY(pts[i + 1].elevationM),
+    );
+  }
+
+  // Pista / Asfalto entre Borda da Pista 1 e Borda da Pista 2
+  const edge1 =
+    pts.find((p) => p.role === 'BORDA_PISTA_1') ??
+    pts.find((p) => p.label.toLowerCase().includes('borda') && p.label.includes('1'));
+  const edge2 =
+    pts.find((p) => p.role === 'BORDA_PISTA_2') ??
+    pts.find((p) => p.label.toLowerCase().includes('borda') && p.label.includes('2'));
+  if (edge1 && edge2 && edge1 !== edge2) {
+    const ex1 = toX(edge1.distFromStartM);
+    const ey1 = toGroundY(edge1.elevationM);
+    const ex2 = toX(edge2.distFromStartM);
+    const ey2 = toGroundY(edge2.elevationM);
+    const roadThick = compact ? 1.8 : 2.6;
+    doc.setFillColor(51, 65, 85);
+    doc.triangle(ex1, ey1 - 0.3, ex2, ey2 - 0.3, ex2, ey2 + roadThick, 'F');
+    doc.triangle(ex1, ey1 - 0.3, ex2, ey2 + roadThick, ex1, ey1 + roadThick, 'F');
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.4);
+    doc.line(ex1, ey1 - 0.3, ex2, ey2 - 0.3);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(compact ? 3.3 : 4.0);
+    doc.setTextColor(255, 255, 255);
+    doc.text('ASFALTO', (ex1 + ex2) / 2, (ey1 + ey2) / 2 + roadThick * 0.65, {
+      align: 'center',
+    });
+  }
+
+  // Linha tracejada amarela/laranja no Eixo da Rodovia
+  const axisPt =
+    pts.find((p) => p.role === 'EIXO_RODOVIA') ??
+    pts.find((p) => p.label.toLowerCase().includes('eixo')) ??
+    pts[Math.floor(pts.length / 2)];
+  const axX = toX(axisPt.distFromStartM);
+  const axGY = toGroundY(axisPt.elevationM);
+  if (typeof doc.setLineDashPattern === 'function') {
+    doc.setLineDashPattern([1.4, 1.1], 0);
+  }
+  doc.setDrawColor(217, 119, 6);
+  doc.setLineWidth(0.5);
+  doc.line(axX, plotTop + 2, axX, plotBottom);
+  if (typeof doc.setLineDashPattern === 'function') {
+    doc.setLineDashPattern([], 0);
+  }
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(compact ? 3.5 : 4.2);
+  doc.setTextColor(180, 83, 9);
+  doc.text('EIXO', axX, plotTop + 1.5, { align: 'center' });
+
+  // Postes sobre o terreno com cruzeta simples e cabo aéreo com leve flecha
+  const supportPts = pts.filter((p) => typeof p.lowestCableHeightM === 'number');
+  const maxCableH = Math.max(
+    9.5,
+    ...supportPts.map((p) => p.lowestCableHeightM ?? 0),
+  );
+  const poleTopY = (p: HighwayProfilePoint) => {
+    const gy = toGroundY(p.elevationM);
+    const hPx = Math.max(10, Math.min(plotH * 0.48, ((p.lowestCableHeightM ?? 9.5) / maxCableH) * (plotH * 0.44)));
+    return Math.max(plotTop + 3.5, gy - hPx);
+  };
+
+  supportPts.forEach((sp) => {
+    const sx = toX(sp.distFromStartM);
+    const gy = toGroundY(sp.elevationM);
+    const ty = poleTopY(sp);
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(compact ? 0.9 : 1.15);
+    doc.line(sx, gy, sx, ty);
+    doc.setLineWidth(compact ? 0.5 : 0.65);
+    doc.line(sx - (compact ? 2.2 : 3.2), ty + 0.8, sx + (compact ? 2.2 : 3.2), ty + 0.8);
+    doc.setFillColor(37, 99, 235);
+    doc.circle(sx, ty + 0.8, compact ? 0.75 : 0.95, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(compact ? 3.6 : 4.3);
+    doc.setTextColor(15, 23, 42);
+    doc.text(sp.poleCode || 'PT', sx, Math.max(plotTop + 2.5, ty - 1.2), {
+      align: 'center',
+    });
+  });
+
+  if (supportPts.length >= 2) {
+    const sup1 = supportPts[0];
+    const sup2 = supportPts[supportPts.length - 1];
+    const xA = toX(sup1.distFromStartM);
+    const yA = poleTopY(sup1) + 0.8;
+    const xB = toX(sup2.distFromStartM);
+    const yB = poleTopY(sup2) + 0.8;
+    const sagPx = compact ? 3.2 : 4.8;
+    doc.setDrawColor(220, 38, 38);
+    doc.setLineWidth(compact ? 0.55 : 0.75);
+    const segs = 16;
+    for (let s = 0; s < segs; s += 1) {
+      const t0 = s / segs;
+      const t1 = (s + 1) / segs;
+      doc.line(
+        xA + (xB - xA) * t0,
+        yA + (yB - yA) * t0 + 4 * sagPx * t0 * (1 - t0),
+        xA + (xB - xA) * t1,
+        yA + (yB - yA) * t1 + 4 * sagPx * t1 * (1 - t1),
+      );
+    }
+
+    // Gabarito vertical no eixo
+    const tAx = Math.max(0, Math.min(1, (axX - xA) / Math.max(1, xB - xA)));
+    const axCableY = yA + (yB - yA) * tAx + 4 * sagPx * tAx * (1 - tAx);
+    doc.setDrawColor(...badgeCol);
+    doc.setLineWidth(0.5);
+    doc.line(axX, axCableY, axX, axGY);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(compact ? 3.8 : 4.5);
+    doc.setTextColor(...badgeCol);
+    doc.text(
+      `H=${metrics.axisClearanceM.toFixed(2)}m`,
+      axX + 1.5,
+      (axCableY + axGY) / 2,
+      { align: 'left' },
+    );
+  }
+
+  // Rótulos em cada ponto (dist., dZ/Cota Z e ângulo Z quando PRORDR)
+  const prordrMap = new Map<string, HighwayPrordrSightRow>();
+  if (profile.prordrRows) {
+    profile.prordrRows.forEach((r) => prordrMap.set(r.id, r));
+  }
+
+  let lastLblX = -999;
+  pts.forEach((p, idx) => {
+    const px = toX(p.distFromStartM);
+    const py = toGroundY(p.elevationM);
+    doc.setFillColor(14, 165, 233);
+    doc.circle(px, py, compact ? 0.95 : 1.15, 'F');
+    const stagger = Math.abs(px - lastLblX) < (compact ? 11 : 16) ? (idx % 2 === 0 ? 0 : compact ? 2.8 : 3.6) : 0;
+    lastLblX = px;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(compact ? 3.5 : 4.2);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`${p.distFromStartM.toFixed(1)}m`, px, plotBottom + (compact ? 3.0 : 3.6) + stagger, {
+      align: 'center',
+    });
+
+    const dzVal = p.elevationM - baseElev;
+    const dzStr =
+      profile.inputMode === 'TOTAL_STATION_PRORDR'
+        ? `${dzVal >= 0 ? '+' : ''}${dzVal.toFixed(2)}m`
+        : `${p.elevationM.toFixed(1)}m`;
+    const prRow = p.prordrRowId ? prordrMap.get(p.prordrRowId) : undefined;
+    const subStr = prRow ? `${dzStr} Z:${prRow.zenithDms}` : dzStr;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(compact ? 3.1 : 3.8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(subStr, px, plotBottom + (compact ? 5.6 : 6.7) + stagger, {
+      align: 'center',
+    });
+  });
+}
+
 export function generateHighwayOccupationPdfBlob(
   project: Project,
   record: HighwayOccupationRecord,
@@ -1028,7 +1356,29 @@ export function generateHighwayOccupationPdfBlob(
   const pointMap = new Map(points.map((p) => [p.id, p]));
   let curY = getLastAutoTableY(doc, startY + 22) + 7;
 
-  transversalProfiles.forEach((prof, pIdx) => {
+  transversalProfiles.forEach((rawProf, pIdx) => {
+    const prof: HighwayTransversalProfile =
+      rawProf.inputMode === 'TOTAL_STATION_PRORDR' && rawProf.prordrRows?.length
+        ? (() => {
+            const stElev = rawProf.stationElevationM ?? 850;
+            const recomputedRows = rawProf.prordrRows.map((r) =>
+              computeHighwayPrordrSightRow(r, stElev),
+            );
+            return {
+              ...rawProf,
+              prordrRows: recomputedRows,
+              points: buildHighwayProfilePointsFromPrordr(recomputedRows, {
+                stationCode: rawProf.stationCode || 'E0 (Poste)',
+                stationElevationM: stElev,
+                stationCableHeightM: rawProf.stationCableHeightM,
+                centerLat: project.centerLat,
+                centerLng: project.centerLng,
+                utmZone: project.utmZone,
+                utmHemisphere: project.utmHemisphere,
+              }),
+            };
+          })()
+        : rawProf;
     const metrics = computeHighwayCrossingMetrics(
       prof.points,
       prof.cableSagM ?? record.cableSagM ?? 0.85,
@@ -1060,91 +1410,19 @@ export function generateHighwayOccupationPdfBlob(
     );
     curY += 3;
 
-    // Gráfico vetorial transversal dinâmico (273mm x 52mm)
+    // Gráfico vetorial transversal ilustrado (273mm x 66mm)
     const boxX = 12;
     const boxW = 273;
-    const boxH = 52;
-    doc.setFillColor(248, 250, 252);
-    doc.setDrawColor(148, 163, 184);
-    doc.rect(boxX, curY, boxW, boxH, 'FD');
-
-    if (metrics.orderedPoints.length >= 2) {
-      const ds = metrics.orderedPoints.map((p) => p.distFromStartM);
-      const minD = Math.min(...ds);
-      const maxD = Math.max(...ds);
-      const spanD = Math.max(1, maxD - minD);
-      const zVals = metrics.orderedPoints.map((p) => p.elevationM);
-      const cableTops = metrics.orderedPoints
-        .filter((p) => typeof p.lowestCableHeightM === 'number')
-        .map((p) => p.elevationM + (p.lowestCableHeightM ?? 0));
-      const minZ = Math.min(...zVals) - 1;
-      const maxZ = Math.max(...zVals, ...cableTops, minZ + 4) + 1.5;
-      const spanZ = Math.max(4, maxZ - minZ);
-      const toX = (d: number) => boxX + 12 + ((d - minD) / spanD) * (boxW - 24);
-      const toY = (z: number) => curY + boxH - 11 - ((z - minZ) / spanZ) * (boxH - 21);
-
-      // Terreno
-      doc.setDrawColor(71, 85, 105);
-      doc.setLineWidth(0.5);
-      for (let i = 0; i < metrics.orderedPoints.length - 1; i++) {
-        const a = metrics.orderedPoints[i];
-        const b = metrics.orderedPoints[i + 1];
-        doc.line(toX(a.distFromStartM), toY(a.elevationM), toX(b.distFromStartM), toY(b.elevationM));
-      }
-
-      // Postes e catenária se houver ao menos 2 apoios com altura de cabo
-      const supportPts = metrics.orderedPoints.filter(
-        (p) => typeof p.lowestCableHeightM === 'number',
-      );
-      supportPts.forEach((sp) => {
-        const sx = toX(sp.distFromStartM);
-        doc.setDrawColor(15, 23, 42);
-        doc.setLineWidth(0.8);
-        doc.line(sx, toY(sp.elevationM), sx, toY(sp.elevationM + (sp.lowestCableHeightM ?? 0)));
-      });
-      if (supportPts.length >= 2) {
-        const firstSup = supportPts[0];
-        const lastSup = supportPts[supportPts.length - 1];
-        const axisPt =
-          metrics.orderedPoints.find((p) => p.role === 'EIXO_RODOVIA') ??
-          metrics.orderedPoints.find((p) => p.label.toLowerCase().includes('eixo')) ??
-          metrics.orderedPoints[Math.floor(metrics.orderedPoints.length / 2)];
-        const axX = toX(axisPt.distFromStartM);
-        const axCY = toY(metrics.cableElevAtAxisM);
-        doc.setDrawColor(239, 68, 68);
-        doc.setLineWidth(0.6);
-        doc.line(
-          toX(firstSup.distFromStartM),
-          toY(firstSup.elevationM + (firstSup.lowestCableHeightM ?? 0)),
-          axX,
-          axCY,
-        );
-        doc.line(
-          axX,
-          axCY,
-          toX(lastSup.distFromStartM),
-          toY(lastSup.elevationM + (lastSup.lowestCableHeightM ?? 0)),
-        );
-      }
-
-      metrics.orderedPoints.forEach((p, idx) => {
-        const px = toX(p.distFromStartM);
-        const py = toY(p.elevationM);
-        doc.setFillColor(14, 165, 233);
-        doc.circle(px, py, 1.1, 'F');
-        doc.setFontSize(5.5);
-        doc.setTextColor(15, 23, 42);
-        doc.text(`${idx + 1}`, px, py - 2.2, { align: 'center' });
-        doc.setFontSize(4.8);
-        doc.setTextColor(71, 85, 105);
-        doc.text(`${p.distFromStartM.toFixed(1)}m`, px, curY + boxH - 3.2, { align: 'center' });
-      });
-    } else {
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8);
-      doc.setTextColor(100, 116, 139);
-      doc.text('Adicione ao menos 2 pontos para desenhar o perfil transversal.', boxX + boxW / 2, curY + boxH / 2, { align: 'center' });
-    }
+    const boxH = 66;
+    drawHighwayIllustratedProfilePdf(doc, {
+      boxX,
+      boxY: curY,
+      boxW,
+      boxH,
+      profile: prof,
+      metrics,
+      compact: false,
+    });
 
     curY += boxH + 3;
 
@@ -1183,7 +1461,7 @@ export function generateHighwayOccupationPdfBlob(
         startY: curY,
         margin: { top: startY, bottom: 16, left: 12, right: 12 },
         rowPageBreak: 'avoid',
-        head: [['Estação', 'HI (m)', 'Visado', 'Tipo', 'Hz (DM)', 'Z (DM)', 'FS (m)', 'FM (m)', 'FI (m)', 'Dist. (m)', 'ΔZ (m)', 'Cota Z (m)']],
+        head: [['Estação', 'HI (m)', 'Visado', 'Tipo', 'Hz (DM)', 'Z (DM)', 'FM (m)', 'DH / Dist. (m)', 'dZ (m)', 'Cota Z (m)']],
         body: prof.prordrRows.map((r) => [
           r.stationCode,
           r.instrumentHeightM.toFixed(3),
@@ -1191,9 +1469,7 @@ export function generateHighwayOccupationPdfBlob(
           r.sightKind === 'RE' ? 'Ré' : 'Vante',
           r.hzDms,
           r.zenithDms,
-          r.fsM.toFixed(3),
           r.fmM.toFixed(3),
-          r.fiM.toFixed(3),
           r.signedDistFromStationM.toFixed(2),
           r.deltaZM.toFixed(3),
           r.elevationM.toFixed(2),
