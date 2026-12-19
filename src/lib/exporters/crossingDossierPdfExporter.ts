@@ -9,6 +9,7 @@ import {
   computeHighwayCrossingMetrics,
   computeLtThreeTrackMetrics,
   createDefaultLtTrackPoints,
+  drawLtLongitudinalPerspectiveProfilePdf,
   resolveRecordTransversalProfiles,
 } from '../engineeringProfiles';
 import {
@@ -495,137 +496,21 @@ function drawLtPlanAndProfile(
     4.3,
   );
 
-  // Direita: Perfil Vertical Dinâmico das Faixas / Cabos da LT (147mm x 58mm)
+  // Direita: Perfil Longitudinal em Perspectiva (4 postes + LT no meio do vão + cotas acumuladas)
   const profX = 140;
   const profW = 147;
-  doc.setFillColor(255, 255, 255);
-  doc.setDrawColor(148, 163, 184);
-  doc.rect(profX, y, profW, boxH, 'FD');
-
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
-  drawFittedSingleLineText(
-    doc,
-    `PERFIL VERTICAL — ${metrics.orderedTracks.length} FAIXA(S) / CABO(S) LT`,
-    profX + 3,
-    y + 5,
-    72,
-    6.8,
-    4.8,
-  );
-
-  const statusCol: [number, number, number] = metrics.isCompliant
-    ? [22, 163, 74]
-    : [220, 38, 38];
-  doc.setTextColor(...statusCol);
-  drawFittedSingleLineText(
-    doc,
-    `Folga Mín.: ${metrics.minActualClearanceM.toFixed(2)}m (Exig. ${metrics.minRequiredClearanceM.toFixed(2)}m) • ${metrics.isCompliant ? 'CONFORME' : 'CORRIGIR'}`,
-    profX + profW - 3,
-    y + 5,
-    68,
-    6.6,
-    4.6,
-    'right',
-  );
-
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(71, 85, 105);
-  drawFittedSingleLineText(
-    doc,
-    `Rede: ${netLinkText} | Pontos LT: ${ltCodesText}`,
-    profX + 3,
-    y + 9.2,
-    profW - 6,
-    5.2,
-    4.2,
-  );
+  drawLtLongitudinalPerspectiveProfilePdf(doc, {
+    boxX: profX,
+    boxY: y,
+    boxW: profW,
+    boxH,
+    record: rec,
+    points: bundle.points,
+    metrics,
+    compact: true,
+  });
 
   const baseG = metrics.orderedTracks[0]?.elevationM ?? 850;
-  const maxRelH = Math.max(
-    20,
-    ...metrics.orderedTracks.map((t) => Math.max(t.ltCableHeightM, t.distCableHeightM) + 3),
-  );
-  const groundY = y + boxH - 9;
-  const toH = (hRel: number) => groundY - (hRel / maxRelH) * (boxH - 23);
-  doc.setDrawColor(100, 116, 139);
-  doc.setLineWidth(0.5);
-  doc.line(profX + 8, groundY, profX + profW - 8, groundY);
-
-  if (metrics.orderedTracks.length === 0) {
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.2);
-    doc.setTextColor(100, 116, 139);
-    doc.text('Nenhum cabo/faixa mantido neste perfil.', profX + profW / 2, y + boxH / 2 + 2, {
-      align: 'center',
-    });
-  } else {
-    const sortedTracks = [...metrics.orderedTracks].sort(
-      (a, b) => a.distFromTrack1M - b.distFromTrack1M,
-    );
-    const minD = sortedTracks[0].distFromTrack1M;
-    const maxD = sortedTracks[sortedTracks.length - 1].distFromTrack1M;
-    const spanD = Math.max(0.1, maxD - minD);
-    const plotLeft = profX + 16;
-    const plotRight = profX + profW - 16;
-    const toProfX = (d: number) =>
-      sortedTracks.length === 1 || Math.abs(maxD - minD) < 0.01
-        ? profX + profW / 2
-        : plotLeft + ((d - minD) / spanD) * (plotRight - plotLeft);
-
-    const distPtsY = sortedTracks.map((t) => ({
-      x: toProfX(t.distFromTrack1M),
-      yLt: toH(t.ltCableHeightM),
-      yDist: toH(t.distCableHeightM),
-      t,
-    }));
-
-    doc.setDrawColor(37, 99, 235);
-    doc.setLineWidth(0.65);
-    if (distPtsY.length === 1) {
-      doc.line(profX + 10, distPtsY[0].yDist, profX + profW - 10, distPtsY[0].yDist);
-    } else {
-      doc.line(profX + 10, distPtsY[0].yDist, distPtsY[0].x, distPtsY[0].yDist);
-      for (let i = 1; i < distPtsY.length; i += 1) {
-        doc.line(distPtsY[i - 1].x, distPtsY[i - 1].yDist, distPtsY[i].x, distPtsY[i].yDist);
-      }
-      doc.line(
-        distPtsY[distPtsY.length - 1].x,
-        distPtsY[distPtsY.length - 1].yDist,
-        profX + profW - 10,
-        distPtsY[distPtsY.length - 1].yDist,
-      );
-    }
-
-    distPtsY.forEach(({ x, yLt, yDist, t }) => {
-      doc.setFillColor(217, 119, 6);
-      doc.circle(x, yLt, 1.4, 'F');
-      const col: [number, number, number] =
-        t.verticalClearanceM >= metrics.minRequiredClearanceM
-          ? [22, 163, 74]
-          : [220, 38, 38];
-      doc.setDrawColor(...col);
-      doc.setLineWidth(0.45);
-      doc.line(x, yLt, x, yDist);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(4.9);
-      doc.setTextColor(15, 23, 42);
-      doc.text(`LT:${t.ltCableHeightM.toFixed(1)}m`, x, Math.max(y + 12.5, yLt - 1.8), {
-        align: 'center',
-      });
-      doc.setTextColor(...col);
-      doc.text(`ΔV=${t.verticalClearanceM.toFixed(2)}`, x, (yLt + yDist) / 2, {
-        align: 'center',
-      });
-      doc.setTextColor(71, 85, 105);
-      const lbl = t.label.length > 13 ? `${t.label.slice(0, 11)}…` : t.label;
-      doc.text(lbl, x, groundY + 3.4, { align: 'center' });
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(4.5);
-      doc.text(`${t.distFromTrack1M.toFixed(1)}m`, x, groundY + 6.4, { align: 'center' });
-    });
-  }
-
   const afterDiagY = y + boxH + 3;
 
   autoTable(doc, {

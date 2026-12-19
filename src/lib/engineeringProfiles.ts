@@ -1202,6 +1202,529 @@ export function generateHighwayOccupationPdfBlob(
   return doc.output('blob');
 }
 
+export interface LtLongitudinalPoleSlot {
+  point?: SurveyPoint;
+  code: string;
+  roleLabel: string;
+  statusLabel?: string;
+  nominalHeightM: number;
+  signedDistM: number;
+  displayLabel: string;
+}
+
+export interface LtLongitudinalPolesResult {
+  prev: LtLongitudinalPoleSlot;
+  origin: LtLongitudinalPoleSlot;
+  dest: LtLongitudinalPoleSlot;
+  next: LtLongitudinalPoleSlot;
+  distFreeHeightM: number;
+  isPoleCalculated: boolean;
+}
+
+/**
+ * Altura útil livre de montagem da rede após engastamento padrão:
+ * alturaLivre = L - (L / 10 + 0.60)
+ * Ex.: poste 11 m -> 9.30 m; poste 12 m -> 10.20 m.
+ */
+export function computePoleFreeMountingHeightM(poleHeightM: number): number {
+  const L = Number(poleHeightM);
+  if (!Number.isFinite(L) || L <= 0) return 0;
+  const embedmentM = L / 10 + 0.6;
+  return Number(Math.max(0, L - embedmentM).toFixed(2));
+}
+
+function fmtPtBrNum(val: number, decimals = 2): string {
+  return val.toFixed(decimals).replace('.', ',');
+}
+
+/**
+ * Resolve a sequência longitudinal de 4 postes sobre o solo para a Travessia LT:
+ * PT-001 (Anterior / Ré) -> PT-002 (Origem 0,00 m E0) -> PT-003 (Destino) -> PT-004 (Posterior)
+ */
+export function resolveLtLongitudinalPoles(
+  record: Pick<
+    TransmissionCrossingRecord,
+    | 'distPrevPointId'
+    | 'distOriginPointId'
+    | 'distDestinationPointId'
+    | 'distNextPointId'
+    | 'ltPointIds'
+    | 'distCableHeightM'
+    | 'distHeightCalculatedFromPole'
+    | 'ltTrackPoints'
+  >,
+  points: SurveyPoint[],
+): LtLongitudinalPolesResult {
+  const ltIdSet = new Set(record.ltPointIds ?? []);
+  const sortedNetPoints = [...points]
+    .filter((p) => !ltIdSet.has(p.id))
+    .sort((a, b) => a.sequenceNumber - b.sequenceNumber);
+
+  const originPt = points.find((p) => p.id === record.distOriginPointId);
+  const destPt = points.find((p) => p.id === record.distDestinationPointId);
+
+  let prevPt = record.distPrevPointId
+    ? points.find((p) => p.id === record.distPrevPointId)
+    : undefined;
+  if (!prevPt && originPt) {
+    const originIdx = sortedNetPoints.findIndex((p) => p.id === originPt.id);
+    if (originIdx > 0) {
+      const candidate = sortedNetPoints[originIdx - 1];
+      if (candidate.id !== destPt?.id) prevPt = candidate;
+    }
+  }
+
+  let nextPt = record.distNextPointId
+    ? points.find((p) => p.id === record.distNextPointId)
+    : undefined;
+  if (!nextPt && destPt) {
+    const destIdx = sortedNetPoints.findIndex((p) => p.id === destPt.id);
+    if (destIdx >= 0 && destIdx < sortedNetPoints.length - 1) {
+      const candidate = sortedNetPoints[destIdx + 1];
+      if (candidate.id !== originPt?.id) nextPt = candidate;
+    }
+  }
+
+  const originRawH = Number(originPt?.poleHeightM ?? 0);
+  const destRawH = Number(destPt?.poleHeightM ?? 0);
+  const prevRawH = Number(prevPt?.poleHeightM ?? 0);
+  const nextRawH = Number(nextPt?.poleHeightM ?? 0);
+
+  const originH = Number.isFinite(originRawH) && originRawH > 0 ? originRawH : 11;
+  const destH = Number.isFinite(destRawH) && destRawH > 0 ? destRawH : originH;
+  const prevH = Number.isFinite(prevRawH) && prevRawH > 0 ? prevRawH : originH;
+  const nextH = Number.isFinite(nextRawH) && nextRawH > 0 ? nextRawH : destH;
+
+  const negTrackDist = (record.ltTrackPoints ?? [])
+    .map((t) => t.distFromTrack1M)
+    .find((d) => Number.isFinite(d) && d < -0.05);
+
+  const prevSignedDistM =
+    prevPt && originPt
+      ? -Number(Math.max(1, utmDistanceM(prevPt, originPt)).toFixed(2))
+      : typeof negTrackDist === 'number'
+        ? Number(negTrackDist.toFixed(2))
+        : -8.0;
+
+  const destSignedDistM =
+    originPt && destPt
+      ? Number(Math.max(1, utmDistanceM(originPt, destPt)).toFixed(2))
+      : 25.0;
+
+  const nextSignedDistM =
+    destPt && nextPt
+      ? Number((destSignedDistM + Math.max(1, utmDistanceM(destPt, nextPt))).toFixed(2))
+      : Number((destSignedDistM + 12.0).toFixed(2));
+
+  const prevCode = prevPt?.code ?? 'PT-001';
+  const originCode = originPt?.code ?? 'PT-002';
+  const destCode = destPt?.code ?? 'PT-003';
+  const nextCode = nextPt?.code ?? 'PT-004';
+  const destStatusLabel =
+    destPt?.status === 'IMPLANTAR'
+      ? 'Projetado'
+      : destPt?.status === 'RETIRAR'
+        ? 'Retirar'
+        : destPt?.status === 'DESLOCAR'
+          ? 'Deslocar'
+          : 'Existente';
+
+  const derivedFromPole =
+    record.distHeightCalculatedFromPole ?? Boolean(originRawH > 0 || destRawH > 0);
+  const rawFreeH =
+    originRawH > 0
+      ? computePoleFreeMountingHeightM(originRawH)
+      : destRawH > 0
+        ? computePoleFreeMountingHeightM(destRawH)
+        : 9.3;
+  const distFreeHeightM =
+    Number.isFinite(record.distCableHeightM) && record.distCableHeightM > 0
+      ? Number(record.distCableHeightM.toFixed(2))
+      : rawFreeH;
+
+  return {
+    prev: {
+      point: prevPt,
+      code: prevCode,
+      roleLabel: 'Poste Anterior / Ré',
+      nominalHeightM: prevH,
+      signedDistM: prevSignedDistM,
+      displayLabel: `${prevCode} (Poste Anterior / Ré — ${prevH} m)*`,
+    },
+    origin: {
+      point: originPt,
+      code: originCode,
+      roleLabel: 'Poste Origem',
+      nominalHeightM: originH,
+      signedDistM: 0,
+      displayLabel: `${originCode} (Poste Origem — 0,00 m E0)*`,
+    },
+    dest: {
+      point: destPt,
+      code: destCode,
+      roleLabel: 'Poste Destino',
+      statusLabel: destStatusLabel,
+      nominalHeightM: destH,
+      signedDistM: destSignedDistM,
+      displayLabel: `${destCode} (Poste Destino — ${destStatusLabel} ${destH} m)*`,
+    },
+    next: {
+      point: nextPt,
+      code: nextCode,
+      roleLabel: 'Poste Posterior',
+      nominalHeightM: nextH,
+      signedDistM: nextSignedDistM,
+      displayLabel: `${nextCode} (Poste Posterior — ${nextH} m)*`,
+    },
+    distFreeHeightM,
+    isPoleCalculated: derivedFromPole,
+  };
+}
+
+export interface DrawLtPerspectiveProfilePdfOptions {
+  boxX: number;
+  boxY: number;
+  boxW: number;
+  boxH: number;
+  record: TransmissionCrossingRecord;
+  points: SurveyPoint[];
+  metrics: ReturnType<typeof computeLtThreeTrackMetrics>;
+  compact?: boolean;
+}
+
+/**
+ * Desenha o perfil longitudinal em perspectiva da Travessia LT no jsPDF:
+ * - Sequência de 4 postes sobre a linha do solo (PT-001 -> PT-002 E0 -> PT-003 -> PT-004);
+ * - Cabo contínuo da rede de distribuição com leve flecha parabólica;
+ * - Cabos da LT em perspectiva estritamente no meio do vão entre Origem e Destino;
+ * - Cotas horizontais acumuladas escalonadas saindo de 0,00 m (E0);
+ * - Folga vertical ΔV em destaque com parecer.
+ */
+export function drawLtLongitudinalPerspectiveProfilePdf(
+  doc: jsPDF,
+  opts: DrawLtPerspectiveProfilePdfOptions,
+): void {
+  const { boxX, boxY, boxW, boxH, record, points, metrics, compact = false } = opts;
+  const poles = resolveLtLongitudinalPoles(
+    {
+      ...record,
+      ltTrackPoints: metrics.orderedTracks,
+    },
+    points,
+  );
+
+  const minActual =
+    metrics.orderedTracks.length > 0
+      ? metrics.minActualClearanceM
+      : record.actualClearanceM;
+  const minReq = metrics.minRequiredClearanceM;
+  const compliant =
+    metrics.orderedTracks.length > 0
+      ? metrics.isCompliant
+      : record.isCompliant;
+
+  const sortedTracks = [...metrics.orderedTracks].sort(
+    (a, b) => a.distFromTrack1M - b.distFromTrack1M,
+  );
+
+  // Fundo e borda
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.35);
+  doc.rect(boxX, boxY, boxW, boxH, 'FD');
+
+  // Cabeçalho do gráfico
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(15, 23, 42);
+  const netTitle = `${poles.origin.code} -> ${poles.dest.code}`;
+  drawFittedSingleLineText(
+    doc,
+    compact
+      ? `PERFIL LONG. PERSPECTIVA — ${netTitle} x LT ${record.ltVoltageKv} kV`
+      : `PERFIL LONGITUDINAL EM PERSPECTIVA — REDE ${netTitle} x LT ${record.ltVoltageKv} kV`,
+    boxX + 3,
+    boxY + 4.8,
+    boxW * 0.62,
+    compact ? 6.0 : 7.3,
+    4.6,
+  );
+  doc.setTextColor(compliant ? 22 : 220, compliant ? 163 : 38, compliant ? 74 : 38);
+  drawFittedSingleLineText(
+    doc,
+    `DV=${minActual.toFixed(2)}m* (Exig. ${minReq.toFixed(2)}m) -> ${compliant ? 'CONFORME' : 'NAO CONFORME'}`,
+    boxX + boxW - 3,
+    boxY + 4.8,
+    boxW * 0.36,
+    compact ? 5.7 : 7.0,
+    4.4,
+    'right',
+  );
+
+  // Geometria interna
+  const trackCount = sortedTracks.length;
+  const stepGap = compact
+    ? Math.max(2.6, Math.min(3.5, 11 / Math.max(1, trackCount)))
+    : Math.max(3.1, Math.min(4.8, 19 / Math.max(1, trackCount)));
+  const bottomCotasH = compact
+    ? Math.max(15, 10 + trackCount * stepGap)
+    : Math.max(24, 14 + trackCount * stepGap);
+  const topHeaderH = compact ? 10.5 : 13.5;
+
+  const groundY = boxY + boxH - bottomCotasH;
+  const plotLeft = boxX + (compact ? 6 : 12);
+  const plotRight = boxX + boxW - (compact ? 6 : 12);
+  const plotW = plotRight - plotLeft;
+
+  const xP1 = plotLeft + 0.06 * plotW;
+  const xP2 = plotLeft + 0.25 * plotW; // 0,00 m (E0)
+  const xP3 = plotLeft + 0.77 * plotW;
+  const xP4 = plotLeft + 0.94 * plotW;
+  const spanPx = xP3 - xP2;
+
+  const distCableH = poles.distFreeHeightM;
+  const maxCableH = Math.max(
+    distCableH + 6,
+    record.ltLowerCableHeightM + 3,
+    ...sortedTracks.map((t) => Math.max(t.ltCableHeightM, t.distCableHeightM) + 2.5),
+    18,
+  );
+  const usablePlotH = Math.max(22, groundY - (boxY + topHeaderH));
+  const toY = (hM: number) => groundY - (Math.max(0, hM) / maxCableH) * usablePlotH;
+
+  // Linha do solo
+  doc.setDrawColor(100, 116, 139);
+  doc.setLineWidth(0.5);
+  doc.line(plotLeft - 2, groundY, plotRight + 2, groundY);
+
+  // Linha vertical tracejada de referência 0,00 m (E0)
+  if (typeof doc.setLineDashPattern === 'function') {
+    doc.setLineDashPattern([1.2, 1.2], 0);
+  }
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.25);
+  doc.line(xP2, groundY, xP2, boxY + boxH - 2);
+  if (typeof doc.setLineDashPattern === 'function') {
+    doc.setLineDashPattern([], 0);
+  }
+
+  // Cabo contínuo da rede de distribuição com leve flecha parabólica pelos 4 postes
+  const yDistTop = toY(distCableH);
+  const drawSaggedSpan = (xA: number, xB: number, sagPx: number) => {
+    const steps = 16;
+    for (let s = 0; s < steps; s += 1) {
+      const t0 = s / steps;
+      const t1 = (s + 1) / steps;
+      const xa = xA + (xB - xA) * t0;
+      const xb = xA + (xB - xA) * t1;
+      const ya = yDistTop + 4 * sagPx * t0 * (1 - t0);
+      const yb = yDistTop + 4 * sagPx * t1 * (1 - t1);
+      doc.line(xa, ya, xb, yb);
+    }
+  };
+
+  doc.setDrawColor(37, 99, 235);
+  doc.setLineWidth(compact ? 0.65 : 0.85);
+  drawSaggedSpan(xP1, xP2, compact ? 1.8 : 2.6);
+  drawSaggedSpan(xP2, xP3, compact ? 2.8 : 4.2);
+  drawSaggedSpan(xP3, xP4, compact ? 1.8 : 2.6);
+
+  // 4 Postes sobre a linha do solo
+  const poleSpecs: Array<{ x: number; slot: LtLongitudinalPoleSlot; shortRole: string }> = [
+    { x: xP1, slot: poles.prev, shortRole: `${poles.prev.nominalHeightM}m*` },
+    { x: xP2, slot: poles.origin, shortRole: `0,00m E0` },
+    { x: xP3, slot: poles.dest, shortRole: `${poles.dest.statusLabel ?? 'Exist.'} ${poles.dest.nominalHeightM}m*` },
+    { x: xP4, slot: poles.next, shortRole: `${poles.next.nominalHeightM}m*` },
+  ];
+
+  poleSpecs.forEach(({ x, slot, shortRole }) => {
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(compact ? 0.9 : 1.15);
+    doc.line(x, groundY, x, yDistTop - 0.8);
+    // Pequena cruzeta
+    doc.setLineWidth(compact ? 0.55 : 0.7);
+    doc.line(x - (compact ? 2.2 : 3.2), yDistTop, x + (compact ? 2.2 : 3.2), yDistTop);
+    doc.setFillColor(37, 99, 235);
+    doc.circle(x, yDistTop, compact ? 0.9 : 1.15, 'F');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(compact ? 4.3 : 5.2);
+    doc.setTextColor(15, 23, 42);
+    doc.text(slot.code, x, groundY + (compact ? 2.9 : 3.5), { align: 'center' });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(compact ? 3.8 : 4.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(shortRole, x, groundY + (compact ? 5.2 : 6.4), { align: 'center' });
+  });
+
+  // Rótulo da altura da rede de distribuição
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(compact ? 4.3 : 5.3);
+  doc.setTextColor(29, 78, 216);
+  doc.text(
+    `Altura: ${fmtPtBrNum(distCableH)} m*`,
+    xP2 + spanPx * 0.14,
+    Math.min(groundY - 2, yDistTop + (compact ? 5.2 : 6.5)),
+    { align: 'center' },
+  );
+
+  // Cota negativa à esquerda (PT-001 até PT-002)
+  const leftDimY = groundY + (compact ? 8.2 : 10.2);
+  doc.setDrawColor(100, 116, 139);
+  doc.setLineWidth(0.3);
+  doc.line(xP1, leftDimY, xP2, leftDimY);
+  doc.line(xP1, leftDimY - 1.1, xP1, leftDimY + 1.1);
+  doc.line(xP2, leftDimY - 1.1, xP2, leftDimY + 1.1);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(compact ? 3.9 : 4.8);
+  doc.setTextColor(51, 65, 85);
+  doc.text(
+    `${poles.prev.code} (${fmtPtBrNum(poles.prev.signedDistM)} m)`,
+    (xP1 + xP2) / 2,
+    leftDimY + (compact ? 2.4 : 3.0),
+    { align: 'center' },
+  );
+
+  // Cabos da LT em perspectiva estritamente no meio do vão entre PT-002 e PT-003
+  const corridorLeft = xP2 + 0.22 * spanPx;
+  const corridorRight = xP3 - 0.22 * spanPx;
+  const corridorCenter = (corridorLeft + corridorRight) / 2;
+  const clampMinX = xP2 + 0.13 * spanPx;
+  const clampMaxX = xP3 - 0.13 * spanPx;
+
+  // Banner da LT centralizado acima do vão central
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(compact ? 4.4 : 5.5);
+  doc.setTextColor(180, 83, 9);
+  doc.text(
+    `LINHA DE TRANSMISSAO LT ${record.ltVoltageKv} kV`,
+    corridorCenter,
+    boxY + (compact ? 8.4 : 10.2),
+    { align: 'center' },
+  );
+
+  if (sortedTracks.length === 0) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(compact ? 5.2 : 7.0);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      'Nenhum cabo/faixa adicionado ao vão.',
+      corridorCenter,
+      (yDistTop + boxY + topHeaderH) / 2 + 2,
+      { align: 'center' },
+    );
+    return;
+  }
+
+  const innerLeft = corridorLeft + (corridorRight - corridorLeft) * 0.12;
+  const innerRight = corridorRight - (corridorRight - corridorLeft) * 0.12;
+  const dxPersp = compact ? Math.min(7.5, spanPx * 0.09) : Math.min(13, spanPx * 0.1);
+  const dyPersp = compact ? 3.8 : 6.2;
+
+  let minGapEntry: { cx: number; yLt: number; yDistMid: number; dv: number } | null = null;
+
+  sortedTracks.forEach((tr, idx) => {
+    const frac = sortedTracks.length === 1 ? 0.5 : idx / (sortedTracks.length - 1);
+    const cx = innerLeft + (innerRight - innerLeft) * frac;
+    const yLt = toY(tr.ltCableHeightM);
+    const spanT = (cx - xP2) / spanPx;
+    const sagPx = compact ? 2.8 : 4.2;
+    const yDistMid = toY(tr.distCableHeightM) + 4 * sagPx * spanT * (1 - spanT);
+
+    // Garante que o cabo em perspectiva nunca encoste nem passe sobre PT-002 ou PT-003
+    const x1 = Math.max(clampMinX, cx - dxPersp);
+    const x2 = Math.min(clampMaxX, cx + dxPersp);
+    const y1 = Math.max(boxY + topHeaderH - 1.5, yLt - dyPersp);
+    const y2 = Math.min(groundY - 4, yLt + dyPersp);
+
+    doc.setDrawColor(217, 119, 6);
+    doc.setLineWidth(compact ? 0.55 : 0.75);
+    doc.line(x1, y1, x2, y2);
+
+    doc.setFillColor(217, 119, 6);
+    doc.circle(cx, yLt, compact ? 1.15 : 1.5, 'F');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(compact ? 3.8 : 4.7);
+    doc.setTextColor(120, 53, 15);
+    doc.text(`${fmtPtBrNum(tr.ltCableHeightM, 1)}m`, cx, Math.max(boxY + topHeaderH, yLt - (compact ? 2.1 : 2.8)), {
+      align: 'center',
+    });
+
+    // Linha de chamada vertical pontilhada descendo para a cota escalonada na base
+    const dimY = groundY + (compact ? 7.8 : 10.2) + idx * stepGap;
+    if (typeof doc.setLineDashPattern === 'function') {
+      doc.setLineDashPattern([0.9, 1.0], 0);
+    }
+    doc.setDrawColor(100, 116, 139);
+    doc.setLineWidth(0.22);
+    doc.line(cx, yLt + 1.2, cx, dimY);
+    if (typeof doc.setLineDashPattern === 'function') {
+      doc.setLineDashPattern([], 0);
+    }
+
+    // Cota horizontal acumulada em escada saindo de 0,00 m (xP2)
+    doc.setDrawColor(71, 85, 105);
+    doc.setLineWidth(0.28);
+    doc.line(xP2, dimY, cx, dimY);
+    doc.line(xP2, dimY - 0.9, xP2, dimY + 0.9);
+    doc.line(cx, dimY - 0.9, cx, dimY + 0.9);
+
+    const shortLbl = tr.label.length > (compact ? 14 : 22)
+      ? `${tr.label.slice(0, compact ? 12 : 20)}...`
+      : tr.label;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(compact ? 3.6 : 4.4);
+    doc.setTextColor(30, 41, 59);
+    doc.text(
+      `${fmtPtBrNum(tr.distFromTrack1M)} m (${shortLbl})`,
+      cx + 1.4,
+      dimY + (compact ? 0.9 : 1.1),
+      { align: 'left' },
+    );
+
+    if (!minGapEntry || tr.verticalClearanceM < minGapEntry.dv) {
+      minGapEntry = { cx, yLt, yDistMid, dv: tr.verticalClearanceM };
+    }
+  });
+
+  // Cota vertical ΔV em destaque no ponto crítico
+  if (minGapEntry) {
+    const gap = minGapEntry as { cx: number; yLt: number; yDistMid: number; dv: number };
+    const col: [number, number, number] = compliant ? [22, 163, 74] : [220, 38, 38];
+    doc.setDrawColor(...col);
+    doc.setLineWidth(compact ? 0.55 : 0.75);
+    doc.line(gap.cx, gap.yLt + 1.5, gap.cx, gap.yDistMid - 0.5);
+    // Pequenas setas verticais
+    doc.line(gap.cx - 1.1, gap.yLt + 2.8, gap.cx, gap.yLt + 1.4);
+    doc.line(gap.cx + 1.1, gap.yLt + 2.8, gap.cx, gap.yLt + 1.4);
+    doc.line(gap.cx - 1.1, gap.yDistMid - 1.8, gap.cx, gap.yDistMid - 0.4);
+    doc.line(gap.cx + 1.1, gap.yDistMid - 1.8, gap.cx, gap.yDistMid - 0.4);
+
+    const midY = (gap.yLt + gap.yDistMid) / 2;
+    const badgeTxt = `DV = ${gap.dv.toFixed(2)} m* (Exig.: ${minReq.toFixed(2)} m) -> ${compliant ? 'CONFORME' : 'NAO CONFORME'}`;
+    const badgeW = compact ? 50 : 66;
+    const badgeH = compact ? 4.4 : 5.4;
+    const bx = Math.min(boxX + boxW - badgeW - 2, Math.max(boxX + 2, corridorCenter - badgeW / 2));
+    const by = Math.min(groundY - badgeH - 1.5, Math.max(boxY + topHeaderH, midY - badgeH / 2));
+    doc.setFillColor(compliant ? 240 : 254, compliant ? 253 : 242, compliant ? 244 : 242);
+    doc.setDrawColor(...col);
+    doc.setLineWidth(0.3);
+    doc.rect(bx, by, badgeW, badgeH, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(...col);
+    drawFittedSingleLineText(
+      doc,
+      badgeTxt,
+      bx + badgeW / 2,
+      by + (compact ? 3.0 : 3.7),
+      badgeW - 2,
+      compact ? 4.0 : 4.8,
+      3.4,
+      'center',
+    );
+  }
+}
+
 export function generateTransmissionCrossingPdfBlob(
   project: Project,
   record: TransmissionCrossingRecord,
@@ -1285,120 +1808,21 @@ export function generateTransmissionCrossingPdfBlob(
     },
   });
 
-  // Gráfico Vetorial do Perfil Vertical da Janela LT (dinâmico para 0..N faixas)
+  // Gráfico Vetorial do Perfil Longitudinal em Perspectiva (4 postes + cabos LT no meio do vão + cotas acumuladas)
   let curY = getLastAutoTableY(doc, startY + 22) + 4;
   const boxX = 12;
   const boxW = 273;
-  const boxH = 56;
-  doc.setFillColor(248, 250, 252);
-  doc.setDrawColor(148, 163, 184);
-  doc.rect(boxX, curY, boxW, boxH, 'FD');
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
-  drawFittedSingleLineText(
-    doc,
-    `PERFIL VERTICAL — REDE ${netLinkText} × LT (${ltCodesText}) • ${metrics.orderedTracks.length} FAIXA(S)`,
-    boxX + 4,
-    curY + 5.5,
-    185,
-    7.6,
-    5.4,
-  );
-  doc.setTextColor(compliant ? 22 : 220, compliant ? 163 : 38, compliant ? 74 : 38);
-  drawFittedSingleLineText(
-    doc,
-    `Folga Mín.: ${minActual.toFixed(2)} m (Exig. ${metrics.minRequiredClearanceM.toFixed(2)} m) • ${compliant ? 'CONFORME' : 'CORRIGIR'}`,
-    boxX + boxW - 4,
-    curY + 5.5,
-    80,
-    7.2,
-    5.2,
-    'right',
-  );
-
-  const groundY = curY + boxH - 11;
-  doc.setDrawColor(100, 116, 139);
-  doc.setLineWidth(0.5);
-  doc.line(boxX + 10, groundY, boxX + boxW - 10, groundY);
-
-  if (metrics.orderedTracks.length === 0) {
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.2);
-    doc.setTextColor(100, 116, 139);
-    doc.text(
-      'Nenhum cabo/faixa mantido neste perfil.',
-      boxX + boxW / 2,
-      curY + boxH / 2 + 2,
-      { align: 'center' },
-    );
-  } else {
-    const sortedForPlot = [...metrics.orderedTracks].sort(
-      (a, b) => a.distFromTrack1M - b.distFromTrack1M,
-    );
-    const minD = sortedForPlot[0].distFromTrack1M;
-    const maxD = sortedForPlot[sortedForPlot.length - 1].distFromTrack1M;
-    const spanD = Math.max(0.1, maxD - minD);
-    const maxRelH = Math.max(
-      20,
-      ...sortedForPlot.map((t) => Math.max(t.ltCableHeightM, t.distCableHeightM) + 3),
-    );
-    const plotLeft = boxX + 24;
-    const plotRight = boxX + boxW - 24;
-    const toX = (d: number) =>
-      sortedForPlot.length === 1 || Math.abs(maxD - minD) < 0.01
-        ? boxX + boxW / 2
-        : plotLeft + ((d - minD) / spanD) * (plotRight - plotLeft);
-    const toH = (hRel: number) => groundY - (hRel / maxRelH) * (boxH - 24);
-
-    // Linha da Rede de Distribuição (Origem → Destino)
-    const firstYDist = toH(sortedForPlot[0].distCableHeightM);
-    const lastYDist = toH(sortedForPlot[sortedForPlot.length - 1].distCableHeightM);
-    doc.setDrawColor(37, 99, 235);
-    doc.setLineWidth(0.75);
-    if (sortedForPlot.length === 1) {
-      doc.line(boxX + 14, firstYDist, boxX + boxW - 14, firstYDist);
-    } else {
-      for (let i = 1; i < sortedForPlot.length; i += 1) {
-        doc.line(
-          toX(sortedForPlot[i - 1].distFromTrack1M),
-          toH(sortedForPlot[i - 1].distCableHeightM),
-          toX(sortedForPlot[i].distFromTrack1M),
-          toH(sortedForPlot[i].distCableHeightM),
-        );
-      }
-      doc.line(boxX + 14, firstYDist, toX(sortedForPlot[0].distFromTrack1M), firstYDist);
-      doc.line(toX(sortedForPlot[sortedForPlot.length - 1].distFromTrack1M), lastYDist, boxX + boxW - 14, lastYDist);
-    }
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(5.5);
-    doc.setTextColor(37, 99, 235);
-    doc.text(originPt?.code || 'Origem', boxX + 14, Math.min(groundY - 2, firstYDist + 4), { align: 'left' });
-    doc.text(destPt?.code || 'Destino', boxX + boxW - 14, Math.min(groundY - 2, lastYDist + 4), { align: 'right' });
-
-    sortedForPlot.forEach((t) => {
-      const px = toX(t.distFromTrack1M);
-      const yLt = toH(t.ltCableHeightM);
-      const yDist = toH(t.distCableHeightM);
-      const ok = t.verticalClearanceM >= metrics.minRequiredClearanceM;
-      doc.setFillColor(217, 119, 6);
-      doc.circle(px, yLt, 1.7, 'F');
-      doc.setDrawColor(ok ? 22 : 220, ok ? 163 : 38, ok ? 74 : 38);
-      doc.setLineWidth(0.55);
-      doc.line(px, yLt, px, yDist);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(5.5);
-      doc.setTextColor(15, 23, 42);
-      doc.text(`LT ${t.ltCableHeightM.toFixed(1)}m`, px, Math.max(curY + 10, yLt - 2.3), { align: 'center' });
-      doc.setTextColor(ok ? 22 : 220, ok ? 163 : 38, ok ? 74 : 38);
-      doc.text(`ΔV ${t.verticalClearanceM.toFixed(2)}m`, px, (yLt + yDist) / 2, { align: 'center' });
-      doc.setTextColor(51, 65, 85);
-      const shortLbl = t.label.length > 18 ? `${t.label.slice(0, 16)}…` : t.label;
-      doc.text(shortLbl, px, groundY + 4, { align: 'center' });
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(5.0);
-      doc.text(`${t.distFromTrack1M.toFixed(2)}m`, px, groundY + 7.5, { align: 'center' });
-    });
-  }
+  const boxH = 82;
+  drawLtLongitudinalPerspectiveProfilePdf(doc, {
+    boxX,
+    boxY: curY,
+    boxW,
+    boxH,
+    record,
+    points,
+    metrics,
+    compact: false,
+  });
   curY += boxH + 4;
 
   // Tabela dinâmica de Cabos / Faixas
@@ -1407,7 +1831,7 @@ export function generateTransmissionCrossingPdfBlob(
       startY: curY,
       margin: { top: startY, bottom: 16, left: 12, right: 12 },
       rowPageBreak: 'avoid',
-      head: [['#', 'Cabo / Faixa', 'Fonte', 'Dist. (m)', 'Cota Z (m)', 'Cabo LT (m)', 'Rede Dist. (m)', 'Folga ΔV (m)', 'Status']],
+      head: [['#', 'Cabo / Faixa', 'Fonte', 'Dist. (m)', 'Cota Z (m)', 'Cabo LT (m)', 'Altura Rede Dist. (m)*', 'Folga ΔV (m)*', 'Status']],
       body: metrics.orderedTracks.map((t, idx) => {
         const ok = t.verticalClearanceM >= metrics.minRequiredClearanceM;
         return [

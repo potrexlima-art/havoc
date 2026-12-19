@@ -844,6 +844,9 @@ export interface TransmissionCrossingRecord {
   ltTrackPoints?: LtTrackPoint[];
   distOriginPointId?: string;
   distDestinationPointId?: string;
+  distPrevPointId?: string;
+  distNextPointId?: string;
+  distHeightCalculatedFromPole?: boolean;
   ltPointIds?: string[];
   trackInputMode?: 'GPS_RTK' | 'MANUAL' | 'TOTAL_STATION_PRORDR';
   stationCode?: string;

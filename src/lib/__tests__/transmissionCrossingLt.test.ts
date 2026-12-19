@@ -3,9 +3,11 @@ import {
   buildLtTrackPointsFromPrordr,
   computeLtPrordrSightRow,
   computeLtThreeTrackMetrics,
+  computePoleFreeMountingHeightM,
   createDefaultLtPrordrRows,
   createDefaultLtTrackPoints,
   generateTransmissionCrossingPdfBlob,
+  resolveLtLongitudinalPoles,
 } from '../engineeringProfiles';
 import { generateCrossingDossierPdfBlob } from '../exporters/crossingDossierPdfExporter';
 import type { Project, SurveyPoint, TransmissionCrossingRecord } from '../../types/models';
@@ -282,5 +284,60 @@ describe('Bloco 2 — Travessia LT', () => {
       transmissionCrossings: [recPrordr, recEmpty],
     });
     expect(dossier.size).toBeGreaterThan(4000);
+  });
+
+  it('calcula altura livre da rede pelo poste (L - (L/10 + 0,60)) e resolve sequência de 4 postes', () => {
+    expect(computePoleFreeMountingHeightM(11)).toBeCloseTo(9.3, 2);
+    expect(computePoleFreeMountingHeightM(12)).toBeCloseTo(10.2, 2);
+    expect(computePoleFreeMountingHeightM(10)).toBeCloseTo(8.4, 2);
+    expect(computePoleFreeMountingHeightM(0)).toBe(0);
+
+    const fourPoles: SurveyPoint[] = [
+      { ...basePoints[0], id: 'p-1', code: 'PT-001', sequenceNumber: 1, poleHeightM: 11, northing: 7797108 },
+      { ...basePoints[0], id: 'p-2', code: 'PT-002', sequenceNumber: 2, poleHeightM: 11, northing: 7797100 },
+      { ...basePoints[1], id: 'p-3', code: 'PT-003', sequenceNumber: 3, poleHeightM: 11, northing: 7797067, status: 'EXISTENTE' },
+      { ...basePoints[1], id: 'p-4', code: 'PT-004', sequenceNumber: 4, poleHeightM: 12, northing: 7797040 },
+    ];
+
+    const resolved = resolveLtLongitudinalPoles(
+      {
+        distOriginPointId: 'p-2',
+        distDestinationPointId: 'p-3',
+        ltPointIds: ['pt-lt-15', 'pt-lt-16'],
+        distCableHeightM: computePoleFreeMountingHeightM(11),
+        distHeightCalculatedFromPole: true,
+        ltTrackPoints: [],
+      },
+      [...fourPoles, basePoints[2], basePoints[3]],
+    );
+
+    expect(resolved.prev.code).toBe('PT-001');
+    expect(resolved.prev.signedDistM).toBeCloseTo(-8.0, 1);
+    expect(resolved.origin.code).toBe('PT-002');
+    expect(resolved.origin.signedDistM).toBe(0);
+    expect(resolved.dest.code).toBe('PT-003');
+    expect(resolved.dest.signedDistM).toBeCloseTo(33.0, 1);
+    expect(resolved.next.code).toBe('PT-004');
+    expect(resolved.next.nominalHeightM).toBe(12);
+    expect(resolved.distFreeHeightM).toBeCloseTo(9.3, 2);
+    expect(resolved.isPoleCalculated).toBe(true);
+
+    // Fallback limpo quando só existem 2 pontos
+    const fallback = resolveLtLongitudinalPoles(
+      {
+        distOriginPointId: 'pt-1',
+        distDestinationPointId: 'pt-2',
+        ltPointIds: [],
+        distCableHeightM: 0,
+        ltTrackPoints: [],
+      },
+      [basePoints[0], basePoints[1]],
+    );
+    expect(fallback.prev.code).toBe('PT-001');
+    expect(fallback.prev.signedDistM).toBeCloseTo(-8.0, 1);
+    expect(fallback.origin.code).toBe('PT-001');
+    expect(fallback.dest.code).toBe('PT-002');
+    expect(fallback.next.code).toBe('PT-004');
+    expect(fallback.distFreeHeightM).toBeCloseTo(9.3, 2);
   });
 });

@@ -27,10 +27,12 @@ import {
   computeLtPrordrSightRow,
   computeLtThreeTrackMetrics,
   computeMinLtClearanceM,
+  computePoleFreeMountingHeightM,
   createDefaultLtPrordrRows,
   createDefaultLtTrackPoints,
   derivePrordrStadiaPatchFromDist,
   generateTransmissionCrossingPdfBlob,
+  resolveLtLongitudinalPoles,
 } from '../lib/engineeringProfiles';
 import { generateCrossingDossierPdfBlob } from '../lib/exporters/crossingDossierPdfExporter';
 import type { ExportBundle } from '../lib/exporters/types';
@@ -93,6 +95,9 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
   // Vínculo Rede de Distribuição × Linhas de Transmissão (LT)
   const [distOriginPointId, setDistOriginPointId] = useState<string>('');
   const [distDestinationPointId, setDistDestinationPointId] = useState<string>('');
+  const [distPrevPointId, setDistPrevPointId] = useState<string>('');
+  const [distNextPointId, setDistNextPointId] = useState<string>('');
+  const [distHeightCalculatedFromPole, setDistHeightCalculatedFromPole] = useState<boolean>(false);
   const [ltPointIds, setLtPointIds] = useState<string[]>([]);
   const [linkedPointIds, setLinkedPointIds] = useState<string[]>([]);
 
@@ -186,6 +191,67 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
       ? trackMetrics.minActualClearanceM
       : Number((ltLowerCableHeightM - distCableHeightM).toFixed(2));
   const isCompliant = actualClearanceM >= minRequiredClearanceM;
+
+  const longitudinalPoles = useMemo(
+    () =>
+      resolveLtLongitudinalPoles(
+        {
+          distPrevPointId: distPrevPointId || undefined,
+          distOriginPointId: distOriginPointId || undefined,
+          distDestinationPointId: distDestinationPointId || undefined,
+          distNextPointId: distNextPointId || undefined,
+          ltPointIds,
+          distCableHeightM,
+          distHeightCalculatedFromPole,
+          ltTrackPoints: trackMetrics.orderedTracks,
+        },
+        points,
+      ),
+    [
+      distPrevPointId,
+      distOriginPointId,
+      distDestinationPointId,
+      distNextPointId,
+      ltPointIds,
+      distCableHeightM,
+      distHeightCalculatedFromPole,
+      trackMetrics.orderedTracks,
+      points,
+    ],
+  );
+
+  const propagateDistCableHeight = (nextHeightM: number) => {
+    const safeH = Number.isFinite(nextHeightM) ? Number(nextHeightM.toFixed(2)) : 0;
+    setDistCableHeightM(safeH);
+    setLtTrackPoints((prev) =>
+      prev.map((t, idx) => {
+        const item = ensureTrackId(t, idx);
+        return {
+          ...item,
+          distCableHeightM: safeH,
+          verticalClearanceM: Number((item.ltCableHeightM - safeH).toFixed(2)),
+        };
+      }),
+    );
+    setPrordrRows((prev) =>
+      prev.map((r) =>
+        computeLtPrordrSightRow({ ...r, distCableHeightM: safeH }, stationElevationM),
+      ),
+    );
+  };
+
+  const applyPoleDerivedDistHeight = (nextOriginId: string, nextDestId: string) => {
+    const oPt = points.find((p) => p.id === nextOriginId);
+    const dPt = points.find((p) => p.id === nextDestId);
+    const oH = Number(oPt?.poleHeightM ?? 0);
+    const dH = Number(dPt?.poleHeightM ?? 0);
+    const nominalL = Number.isFinite(oH) && oH > 0 ? oH : Number.isFinite(dH) && dH > 0 ? dH : 0;
+    if (nominalL > 0) {
+      const freeH = computePoleFreeMountingHeightM(nominalL);
+      propagateDistCableHeight(freeH);
+      setDistHeightCalculatedFromPole(true);
+    }
+  };
 
   const updateTrackPointById = (
     targetId: string,
@@ -362,6 +428,9 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
     setHasGuyWire(true);
     setDistOriginPointId('');
     setDistDestinationPointId('');
+    setDistPrevPointId('');
+    setDistNextPointId('');
+    setDistHeightCalculatedFromPole(false);
     setLtPointIds([]);
     setLinkedPointIds([]);
     setTrackInputMode('MANUAL');
@@ -409,6 +478,9 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
     setHasGuyWire(rec.hasGuyWire);
     setDistOriginPointId(rec.distOriginPointId ?? '');
     setDistDestinationPointId(rec.distDestinationPointId ?? '');
+    setDistPrevPointId(rec.distPrevPointId ?? '');
+    setDistNextPointId(rec.distNextPointId ?? '');
+    setDistHeightCalculatedFromPole(Boolean(rec.distHeightCalculatedFromPole));
     setLtPointIds(rec.ltPointIds ?? []);
     setLinkedPointIds(rec.linkedPointIds ?? []);
     setTrackInputMode(rec.trackInputMode ?? 'MANUAL');
@@ -477,6 +549,9 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
       ltTrackPoints: trackMetrics.orderedTracks,
       distOriginPointId: distOriginPointId || undefined,
       distDestinationPointId: distDestinationPointId || undefined,
+      distPrevPointId: distPrevPointId || undefined,
+      distNextPointId: distNextPointId || undefined,
+      distHeightCalculatedFromPole,
       ltPointIds,
       trackInputMode,
       stationCode: stationCode.trim() || 'E0',
@@ -706,18 +781,42 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
             <div>
-              <label className="font-bold opacity-75">Poste Origem (Rede Dist.)</label>
+              <label className="font-bold opacity-75">Poste Anterior / Ré (Auto)</label>
+              <select
+                value={distPrevPointId}
+                onChange={(e) => setDistPrevPointId(e.target.value)}
+                className={`mt-1 ${inputCls}`}
+              >
+                <option value="">
+                  Auto ({longitudinalPoles.prev.code} — {longitudinalPoles.prev.nominalHeightM} m)
+                </option>
+                {points.map((pt) => (
+                  <option key={pt.id} value={pt.id}>
+                    {pt.code}
+                    {pt.poleHeightM ? ` — ${pt.poleHeightM} m` : ''}
+                    {pt.structureMt ? ` (${pt.structureMt})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="font-bold opacity-75">Poste Origem (E0 — 0,00 m)</label>
               <select
                 value={distOriginPointId}
-                onChange={(e) => setDistOriginPointId(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDistOriginPointId(val);
+                  applyPoleDerivedDistHeight(val, distDestinationPointId);
+                }}
                 className={`mt-1 ${inputCls}`}
               >
                 <option value="">— Selecione o poste de origem —</option>
                 {points.map((pt) => (
                   <option key={pt.id} value={pt.id}>
                     {pt.code}
+                    {pt.poleHeightM ? ` — ${pt.poleHeightM} m` : ''}
                     {pt.structureMt ? ` (${pt.structureMt})` : ''}
                   </option>
                 ))}
@@ -727,13 +826,37 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
               <label className="font-bold opacity-75">Poste Destino (Rede Dist.)</label>
               <select
                 value={distDestinationPointId}
-                onChange={(e) => setDistDestinationPointId(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDistDestinationPointId(val);
+                  applyPoleDerivedDistHeight(distOriginPointId, val);
+                }}
                 className={`mt-1 ${inputCls}`}
               >
                 <option value="">— Selecione o poste de destino —</option>
                 {points.map((pt) => (
                   <option key={pt.id} value={pt.id}>
                     {pt.code}
+                    {pt.poleHeightM ? ` — ${pt.poleHeightM} m` : ''}
+                    {pt.structureMt ? ` (${pt.structureMt})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="font-bold opacity-75">Poste Posterior (Auto)</label>
+              <select
+                value={distNextPointId}
+                onChange={(e) => setDistNextPointId(e.target.value)}
+                className={`mt-1 ${inputCls}`}
+              >
+                <option value="">
+                  Auto ({longitudinalPoles.next.code} — {longitudinalPoles.next.nominalHeightM} m)
+                </option>
+                {points.map((pt) => (
+                  <option key={pt.id} value={pt.id}>
+                    {pt.code}
+                    {pt.poleHeightM ? ` — ${pt.poleHeightM} m` : ''}
                     {pt.structureMt ? ` (${pt.structureMt})` : ''}
                   </option>
                 ))}
@@ -785,12 +908,24 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
             />
           </div>
           <div>
-            <label className="font-bold opacity-75">Cabo Sup. Dist. (m)</label>
+            <label className="font-bold opacity-75">
+              Altura Rede Dist. (m)*{' '}
+              <span className="text-[10px] font-semibold text-sky-400">
+                {distHeightCalculatedFromPole
+                  ? '(Calculado pelo Poste)'
+                  : '(Ajuste Manual)'}
+              </span>
+            </label>
             <input
               type="number"
-              step="0.1"
+              step="0.01"
               value={distCableHeightM}
-              onChange={(e) => setDistCableHeightM(Number(e.target.value))}
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                setDistHeightCalculatedFromPole(false);
+                propagateDistCableHeight(val);
+              }}
+              title="Calculado automaticamente por L - (L/10 + 0,60). Editável manualmente."
               className={`mt-1 font-mono ${inputCls}`}
             />
           </div>
@@ -870,9 +1005,9 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                 Pontos LT: <strong>{ltCodesLabel}</strong>
               </span>
               <span>
-                Folga Mín.:{' '}
+                Folga Vertical ΔV (m)*:{' '}
                 <strong className={isCompliant ? 'text-emerald-300' : 'text-rose-300'}>
-                  {actualClearanceM.toFixed(2)} m
+                  {actualClearanceM.toFixed(2)} m*
                 </strong>
               </span>
               <span>
@@ -884,102 +1019,254 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
             </div>
           </div>
 
-          <svg viewBox="0 0 460 150" className="w-full h-36">
+          <svg viewBox="0 0 680 270" className="w-full h-64 sm:h-72">
             {(() => {
               const tracks = [...trackMetrics.orderedTracks].sort(
                 (a, b) => a.distFromTrack1M - b.distFromTrack1M,
               );
-              const groundY = 122;
-              if (tracks.length === 0) {
-                return (
-                  <g>
-                    <line x1={20} y1={groundY} x2={440} y2={groundY} stroke="#64748B" strokeWidth={1.8} />
-                    <text x={230} y={76} textAnchor="middle" fontSize={10} fill="#94A3B8">
-                      Nenhum cabo/faixa adicionado — use "+ Adicionar Cabo / Faixa"
-                    </text>
-                  </g>
-                );
-              }
-              const minD = tracks[0].distFromTrack1M;
-              const maxD = tracks[tracks.length - 1].distFromTrack1M;
-              const spanD = Math.max(0.1, maxD - minD);
-              const toX = (d: number) =>
-                tracks.length === 1 || Math.abs(maxD - minD) < 0.01
-                  ? 230
-                  : 82 + ((d - minD) / spanD) * 296;
+              const fmtBr = (v: number, d = 2) => v.toFixed(d).replace('.', ',');
+              const plotLeft = 24;
+              const plotRight = 656;
+              const plotW = plotRight - plotLeft;
+              const xP1 = plotLeft + 0.06 * plotW;
+              const xP2 = plotLeft + 0.25 * plotW; // 0,00 m (E0)
+              const xP3 = plotLeft + 0.77 * plotW;
+              const xP4 = plotLeft + 0.94 * plotW;
+              const spanPx = xP3 - xP2;
+
+              const stepGap = Math.max(13, Math.min(20, 68 / Math.max(1, tracks.length)));
+              const bottomArea = Math.max(82, 46 + tracks.length * stepGap);
+              const topArea = 30;
+              const groundY = 270 - bottomArea;
+
+              const distH = longitudinalPoles.distFreeHeightM;
               const maxH = Math.max(
-                20,
-                ...tracks.map((t) => Math.max(t.ltCableHeightM, t.distCableHeightM) + 4),
+                distH + 6,
+                ltLowerCableHeightM + 3,
+                ...tracks.map((t) => Math.max(t.ltCableHeightM, t.distCableHeightM) + 3),
+                18,
               );
-              const toY = (hM: number) => groundY - (hM / maxH) * 96;
-              const firstDistY = toY(tracks[0].distCableHeightM);
-              const lastDistY = toY(tracks[tracks.length - 1].distCableHeightM);
+              const usableH = Math.max(60, groundY - topArea);
+              const toY = (hM: number) => groundY - (Math.max(0, hM) / maxH) * usableH;
+
+              const yDistTop = toY(distH);
+              const sagMain = 14;
+              const sagSide = 9;
+              const quadPath = (xA: number, xB: number, sag: number) =>
+                `M ${xA} ${yDistTop} Q ${(xA + xB) / 2} ${yDistTop + sag * 2} ${xB} ${yDistTop}`;
+
+              const corridorLeft = xP2 + 0.22 * spanPx;
+              const corridorRight = xP3 - 0.22 * spanPx;
+              const corridorCenter = (corridorLeft + corridorRight) / 2;
+              const clampMinX = xP2 + 0.13 * spanPx;
+              const clampMaxX = xP3 - 0.13 * spanPx;
+              const innerLeft = corridorLeft + (corridorRight - corridorLeft) * 0.12;
+              const innerRight = corridorRight - (corridorRight - corridorLeft) * 0.12;
+              const dxPersp = Math.min(34, spanPx * 0.1);
+              const dyPersp = 18;
+
+              let criticalGap: { cx: number; yLt: number; yDistMid: number; dv: number } | null =
+                null;
+              const trackCoords = tracks.map((t, idx) => {
+                const frac = tracks.length === 1 ? 0.5 : idx / (tracks.length - 1);
+                const cx = innerLeft + (innerRight - innerLeft) * frac;
+                const yLt = toY(t.ltCableHeightM);
+                const spanT = (cx - xP2) / spanPx;
+                const yDistMid = toY(t.distCableHeightM) + 4 * sagMain * spanT * (1 - spanT);
+                if (!criticalGap || t.verticalClearanceM < criticalGap.dv) {
+                  criticalGap = { cx, yLt, yDistMid, dv: t.verticalClearanceM };
+                }
+                return { t, idx, cx, yLt, yDistMid };
+              });
+
+              const polesSpec = [
+                {
+                  x: xP1,
+                  code: longitudinalPoles.prev.code,
+                  line2: `Anterior / Ré — ${longitudinalPoles.prev.nominalHeightM} m*`,
+                },
+                {
+                  x: xP2,
+                  code: longitudinalPoles.origin.code,
+                  line2: `Origem — 0,00 m E0*`,
+                },
+                {
+                  x: xP3,
+                  code: longitudinalPoles.dest.code,
+                  line2: `Destino — ${longitudinalPoles.dest.statusLabel ?? 'Existente'} ${longitudinalPoles.dest.nominalHeightM} m*`,
+                },
+                {
+                  x: xP4,
+                  code: longitudinalPoles.next.code,
+                  line2: `Posterior — ${longitudinalPoles.next.nominalHeightM} m*`,
+                },
+              ];
+
+              const leftDimY = groundY + 34;
+
               return (
                 <g>
-                  <line x1={20} y1={groundY} x2={440} y2={groundY} stroke="#64748B" strokeWidth={1.8} />
-                  {/* Postes Origem e Destino da Rede */}
-                  <line x1={42} y1={firstDistY} x2={42} y2={groundY} stroke="#38BDF8" strokeWidth={3} />
-                  <line x1={418} y1={lastDistY} x2={418} y2={groundY} stroke="#38BDF8" strokeWidth={3} />
-                  <text x={42} y={Math.max(12, firstDistY - 5)} textAnchor="middle" fontSize={7.5} fontWeight="bold" fill="#38BDF8">
-                    {originPoint?.code || 'Origem'}
+                  {/* Linha do solo */}
+                  <line x1={plotLeft - 6} y1={groundY} x2={plotRight + 6} y2={groundY} stroke="#64748B" strokeWidth={2} />
+
+                  {/* Referência vertical 0,00 m E0 */}
+                  <line
+                    x1={xP2}
+                    y1={groundY}
+                    x2={xP2}
+                    y2={264}
+                    stroke="#64748B"
+                    strokeWidth={1}
+                    strokeDasharray="3 3"
+                  />
+
+                  {/* Banner da LT acima do vão central livre */}
+                  <text
+                    x={corridorCenter}
+                    y={16}
+                    textAnchor="middle"
+                    fontSize={10.5}
+                    fontWeight="bold"
+                    fill="#FBBF24"
+                  >
+                    LINHA DE TRANSMISSÃO LT {ltVoltageKv} kV
                   </text>
-                  <text x={418} y={Math.max(12, lastDistY - 5)} textAnchor="middle" fontSize={7.5} fontWeight="bold" fill="#38BDF8">
-                    {destPoint?.code || 'Destino'}
+
+                  {/* Cabo contínuo da Rede de Distribuição com leve flecha pelos 4 postes */}
+                  <path d={quadPath(xP1, xP2, sagSide)} fill="none" stroke="#38BDF8" strokeWidth={2.4} />
+                  <path d={quadPath(xP2, xP3, sagMain)} fill="none" stroke="#38BDF8" strokeWidth={2.8} />
+                  <path d={quadPath(xP3, xP4, sagSide)} fill="none" stroke="#38BDF8" strokeWidth={2.4} />
+                  <text
+                    x={xP2 + spanPx * 0.14}
+                    y={Math.min(groundY - 6, yDistTop + 18)}
+                    textAnchor="middle"
+                    fontSize={9}
+                    fontWeight="bold"
+                    fill="#7DD3FC"
+                  >
+                    Altura: {fmtBr(distH)} m*
                   </text>
-                  {/* Linha da Rede de Distribuição */}
-                  {tracks.length === 1 ? (
-                    <line x1={42} y1={firstDistY} x2={418} y2={firstDistY} stroke="#38BDF8" strokeWidth={2.2} />
+
+                  {/* 4 Postes sobre o solo */}
+                  {polesSpec.map((p) => (
+                    <g key={p.code + p.x}>
+                      <line x1={p.x} y1={groundY} x2={p.x} y2={yDistTop - 2} stroke="#E2E8F0" strokeWidth={4} />
+                      <line x1={p.x - 10} y1={yDistTop} x2={p.x + 10} y2={yDistTop} stroke="#CBD5E1" strokeWidth={2.5} />
+                      <circle cx={p.x} cy={yDistTop} r={3.5} fill="#38BDF8" />
+                      <text x={p.x} y={groundY + 13} textAnchor="middle" fontSize={9.5} fontWeight="bold" fill="#F8FAFC">
+                        {p.code}
+                      </text>
+                      <text x={p.x} y={groundY + 23} textAnchor="middle" fontSize={7.2} fill="#94A3B8">
+                        {p.line2}
+                      </text>
+                    </g>
+                  ))}
+
+                  {/* Cota negativa à esquerda (PT-001 até PT-002 E0) */}
+                  <line x1={xP1} y1={leftDimY} x2={xP2} y2={leftDimY} stroke="#94A3B8" strokeWidth={1.1} />
+                  <line x1={xP1} y1={leftDimY - 4} x2={xP1} y2={leftDimY + 4} stroke="#94A3B8" strokeWidth={1.1} />
+                  <line x1={xP2} y1={leftDimY - 4} x2={xP2} y2={leftDimY + 4} stroke="#94A3B8" strokeWidth={1.1} />
+                  <text
+                    x={(xP1 + xP2) / 2}
+                    y={leftDimY + 11}
+                    textAnchor="middle"
+                    fontSize={8.2}
+                    fontWeight="bold"
+                    fill="#CBD5E1"
+                  >
+                    {longitudinalPoles.prev.code} ({fmtBr(longitudinalPoles.prev.signedDistM)} m)
+                  </text>
+
+                  {/* Cabos da LT em perspectiva estritamente no meio do vão */}
+                  {trackCoords.length === 0 ? (
+                    <text
+                      x={corridorCenter}
+                      y={(topArea + yDistTop) / 2 + 6}
+                      textAnchor="middle"
+                      fontSize={10}
+                      fill="#94A3B8"
+                    >
+                      Nenhum cabo/faixa adicionado — use "+ Adicionar Cabo / Faixa"
+                    </text>
                   ) : (
-                    <>
-                      <line x1={42} y1={firstDistY} x2={toX(tracks[0].distFromTrack1M)} y2={firstDistY} stroke="#38BDF8" strokeWidth={2.2} />
-                      {tracks.slice(1).map((t, i) => (
-                        <line
-                          key={`dist-seg-${t.id ?? i}`}
-                          x1={toX(tracks[i].distFromTrack1M)}
-                          y1={toY(tracks[i].distCableHeightM)}
-                          x2={toX(t.distFromTrack1M)}
-                          y2={toY(t.distCableHeightM)}
-                          stroke="#38BDF8"
-                          strokeWidth={2.2}
-                        />
-                      ))}
-                      <line x1={toX(tracks[tracks.length - 1].distFromTrack1M)} y1={lastDistY} x2={418} y2={lastDistY} stroke="#38BDF8" strokeWidth={2.2} />
-                    </>
+                    trackCoords.map(({ t, idx, cx, yLt }) => {
+                      const x1 = Math.max(clampMinX, cx - dxPersp);
+                      const x2 = Math.min(clampMaxX, cx + dxPersp);
+                      const y1 = Math.max(topArea - 6, yLt - dyPersp);
+                      const y2 = Math.min(groundY - 10, yLt + dyPersp);
+                      const dimY = groundY + 34 + idx * stepGap;
+                      const shortLbl = t.label.length > 22 ? `${t.label.slice(0, 20)}…` : t.label;
+                      return (
+                        <g key={t.id ?? idx}>
+                          <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#F59E0B" strokeWidth={2.4} />
+                          <circle cx={cx} cy={yLt} r={4.5} fill="#FBBF24" stroke="#0F172A" strokeWidth={1} />
+                          <text
+                            x={cx}
+                            y={Math.max(topArea, yLt - 9)}
+                            textAnchor="middle"
+                            fontSize={8.5}
+                            fontWeight="bold"
+                            fill="#FDE047"
+                          >
+                            {fmtBr(t.ltCableHeightM, 1)} m
+                          </text>
+                          {/* Linha de chamada vertical pontilhada descendo até a cota em escada */}
+                          <line
+                            x1={cx}
+                            y1={yLt + 5}
+                            x2={cx}
+                            y2={dimY}
+                            stroke="#64748B"
+                            strokeWidth={1}
+                            strokeDasharray="2.5 2.5"
+                          />
+                          {/* Cota horizontal acumulada saindo de 0,00 m (E0) */}
+                          <line x1={xP2} y1={dimY} x2={cx} y2={dimY} stroke="#CBD5E1" strokeWidth={1.1} />
+                          <line x1={xP2} y1={dimY - 3.5} x2={xP2} y2={dimY + 3.5} stroke="#CBD5E1" strokeWidth={1.1} />
+                          <line x1={cx} y1={dimY - 3.5} x2={cx} y2={dimY + 3.5} stroke="#CBD5E1" strokeWidth={1.1} />
+                          <text
+                            x={cx + 6}
+                            y={dimY + 3}
+                            textAnchor="start"
+                            fontSize={8.2}
+                            fontWeight="bold"
+                            fill="#E2E8F0"
+                          >
+                            {fmtBr(t.distFromTrack1M)} m ({shortLbl})
+                          </text>
+                        </g>
+                      );
+                    })
                   )}
-                  {/* Cabos / Faixas LT */}
-                  {tracks.map((t, idx) => {
-                    const px = toX(t.distFromTrack1M);
-                    const yLt = toY(t.ltCableHeightM);
-                    const yDist = toY(t.distCableHeightM);
-                    const ok = t.verticalClearanceM >= minRequiredClearanceM;
-                    const shortLbl = t.label.length > 14 ? `${t.label.slice(0, 12)}…` : t.label;
+
+                  {/* Cota vertical ΔV em destaque no ponto crítico */}
+                  {criticalGap && (() => {
+                    const g = criticalGap as { cx: number; yLt: number; yDistMid: number; dv: number };
+                    const strokeCol = isCompliant ? '#22C55E' : '#EF4444';
+                    const fillBg = isCompliant ? '#052E16' : '#450A0A';
+                    const midY = (g.yLt + g.yDistMid) / 2;
+                    const badgeW = 246;
+                    const bx = Math.min(plotRight - badgeW, Math.max(plotLeft, corridorCenter - badgeW / 2));
+                    const by = Math.min(groundY - 22, Math.max(topArea + 2, midY - 9));
                     return (
-                      <g key={t.id ?? idx}>
-                        <line
-                          x1={px}
-                          y1={yLt}
-                          x2={px}
-                          y2={yDist}
-                          stroke={ok ? '#22C55E' : '#EF4444'}
-                          strokeWidth={2}
-                          strokeDasharray="3 2"
-                        />
-                        <circle cx={px} cy={yLt} r={4} fill="#F59E0B" />
-                        <text x={px} y={Math.max(11, yLt - 6)} textAnchor="middle" fontSize={7.2} fontWeight="bold" fill="#FACC15">
-                          {t.ltCableHeightM.toFixed(1)}m
-                        </text>
-                        <text x={px} y={(yLt + yDist) / 2 + 2} textAnchor="middle" fontSize={7} fontWeight="bold" fill={ok ? '#4ADE80' : '#F87171'}>
-                          ΔV {t.verticalClearanceM.toFixed(2)}m
-                        </text>
-                        <text x={px} y={groundY + 11} textAnchor="middle" fontSize={6.8} fill="#CBD5E1">
-                          {shortLbl}
-                        </text>
-                        <text x={px} y={groundY + 20} textAnchor="middle" fontSize={6.3} fill="#94A3B8">
-                          {t.distFromTrack1M.toFixed(2)}m
+                      <g>
+                        <line x1={g.cx} y1={g.yLt + 5} x2={g.cx} y2={g.yDistMid - 2} stroke={strokeCol} strokeWidth={2.2} />
+                        <polygon points={`${g.cx},${g.yLt + 4} ${g.cx - 4},${g.yLt + 11} ${g.cx + 4},${g.yLt + 11}`} fill={strokeCol} />
+                        <polygon points={`${g.cx},${g.yDistMid - 1} ${g.cx - 4},${g.yDistMid - 8} ${g.cx + 4},${g.yDistMid - 8}`} fill={strokeCol} />
+                        <rect x={bx} y={by} width={badgeW} height={18} rx={4} fill={fillBg} stroke={strokeCol} strokeWidth={1.2} />
+                        <text
+                          x={bx + badgeW / 2}
+                          y={by + 12}
+                          textAnchor="middle"
+                          fontSize={8.5}
+                          fontWeight="bold"
+                          fill={isCompliant ? '#4ADE80' : '#FCA5A5'}
+                        >
+                          {`ΔV = ${g.dv.toFixed(2)} m* (Exigido: ${minRequiredClearanceM.toFixed(2)} m) → ${isCompliant ? 'CONFORME' : 'NÃO CONFORME'}`}
                         </text>
                       </g>
                     );
-                  })}
+                  })()}
                 </g>
               );
             })()}
@@ -1333,7 +1620,7 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                           />
                         </div>
                         <div className="min-w-0">
-                          <label className="block truncate leading-tight opacity-70">Rede Dist. (m)</label>
+                          <label className="block truncate leading-tight opacity-70">Altura Rede Dist. (m)*</label>
                           <input
                             type="number"
                             step="0.1"
@@ -1460,7 +1747,7 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                           />
                         </div>
                         <div>
-                          <label className="text-[9px] opacity-70">Rede Dist. (m)</label>
+                          <label className="text-[9px] opacity-70">Altura Rede Dist. (m)*</label>
                           <input
                             type="number"
                             step="0.1"
@@ -1481,7 +1768,7 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                             : 'bg-rose-500/20 text-rose-300'
                         }`}
                       >
-                        Folga ΔV: {tr.verticalClearanceM.toFixed(2)} m (Mín {minRequiredClearanceM.toFixed(2)} m)
+                        Folga Vertical ΔV (m)*: {tr.verticalClearanceM.toFixed(2)} m (Mín {minRequiredClearanceM.toFixed(2)} m)
                       </div>
                     </div>
                   );
