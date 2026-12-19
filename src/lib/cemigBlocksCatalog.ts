@@ -381,7 +381,76 @@ export const CEMIG_EXTENDED_CAD_BLOCKS: CemigBlockDefinition[] = [
     dxfLayer: 'CHAVES',
     defaultLabel: 'S2',
   },
+  {
+    kind: 'FLY_TAP_MT',
+    category: 'MANOBRA_IP',
+    name: 'Fly-Tap MT (Derivação no Vão)',
+    shortLabel: 'Fly-Tap MT',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'FLY_TAP_MT',
+    dxfLayer: 'REDE_MT',
+    defaultLabel: 'FT MT Nova',
+  },
+  {
+    kind: 'FLY_TAP_BT',
+    category: 'MANOBRA_IP',
+    name: 'Fly-Tap BT (Derivação no Vão)',
+    shortLabel: 'Fly-Tap BT',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'FLY_TAP_BT',
+    dxfLayer: 'REDE_BT',
+    defaultLabel: 'FT BT Nova',
+  },
 ];
+
+export function isFlyTapBlockKind(
+  kind: CemigBlockKind,
+): kind is 'FLY_TAP_MT' | 'FLY_TAP_BT' {
+  return kind === 'FLY_TAP_MT' || kind === 'FLY_TAP_BT';
+}
+
+export function resolveFlyTapStatusColor(status: PoleStatus): string {
+  switch (status) {
+    case 'EXISTENTE':
+      return '#0F172A'; // Preto
+    case 'IMPLANTAR':
+      return '#EF4444'; // Vermelho
+    case 'RETIRAR':
+      return '#16A34A'; // Verde
+    case 'DESLOCAR':
+      return '#F59E0B'; // Laranja
+    default:
+      return '#0F172A';
+  }
+}
+
+export function resolveFlyTapStatusRgb(
+  status: PoleStatus,
+): [number, number, number] {
+  switch (status) {
+    case 'EXISTENTE':
+      return [15, 23, 42];
+    case 'IMPLANTAR':
+      return [239, 68, 68];
+    case 'RETIRAR':
+      return [22, 163, 74];
+    case 'DESLOCAR':
+      return [245, 158, 11];
+    default:
+      return [15, 23, 42];
+  }
+}
+
+export function formatDefaultFlyTapLabel(
+  kind: 'FLY_TAP_MT' | 'FLY_TAP_BT',
+  status: PoleStatus,
+): string {
+  const lvl = kind === 'FLY_TAP_MT' ? 'MT' : 'BT';
+  if (status === 'EXISTENTE') return `FT ${lvl} Exist.`;
+  if (status === 'IMPLANTAR') return `FT ${lvl} Nova`;
+  if (status === 'RETIRAR') return `FT ${lvl} Ret.`;
+  return `FT ${lvl} Desl.`;
+}
 
 export const ALL_CEMIG_CAD_BLOCKS: CemigBlockDefinition[] = [
   ...CEMIG_BLOCK_CATALOG,

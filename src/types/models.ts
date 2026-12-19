@@ -1184,7 +1184,9 @@ export type CemigBlockKind =
   | 'FIM_REDE_R'
   | 'FIM_REDE_R1'
   | 'FIM_REDE_R2'
-  | 'FIM_REDE_S2';
+  | 'FIM_REDE_S2'
+  | 'FLY_TAP_MT'
+  | 'FLY_TAP_BT';
 
 export interface PlacedCemigBlock {
   id: string;
@@ -1192,6 +1194,8 @@ export interface PlacedCemigBlock {
   kind: CemigBlockKind;
   status: PoleStatus;
   label?: string;
+  labelOffsetX?: number;
+  labelOffsetY?: number;
   easting: number;
   northing: number;
   lat: number;

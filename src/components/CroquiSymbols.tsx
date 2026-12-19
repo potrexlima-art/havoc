@@ -57,6 +57,7 @@ import {
   isDeadEndStructure,
   resolvePointGuyingAnchors,
 } from '../lib/remoCemigFormatting';
+import { resolveFlyTapStatusColor } from '../lib/cemigBlocksCatalog';
 
 export const CAD_COLORS = {
   BLUE: '#0000FF',
@@ -1758,7 +1759,8 @@ export const CemigBlockSymbol: React.FC<{
   kva?: number;
   powerW?: number;
   scale?: number;
-}> = ({ kind, status, label, kva, powerW, scale = 1 }) => {
+  hideLabel?: boolean;
+}> = ({ kind, status, label, kva, powerW, scale = 1, hideLabel = false }) => {
   const color = resolveCadStatusColor(status);
   const scaleT = scale !== 1 ? `scale(${scale})` : undefined;
 
@@ -1953,10 +1955,23 @@ export const CemigBlockSymbol: React.FC<{
           </text>
         </g>
       )}
-      {label &&
+      {(kind === 'FLY_TAP_MT' || kind === 'FLY_TAP_BT') && (
+        <circle
+          cx={0}
+          cy={0}
+          r={kind === 'FLY_TAP_MT' ? 5.2 : 4.2}
+          fill={resolveFlyTapStatusColor(status)}
+          stroke="#FFFFFF"
+          strokeWidth={1.35}
+        />
+      )}
+      {!hideLabel &&
+        label &&
         kind !== 'LUMINARIA_LED' &&
         kind !== 'FLUXO_CIRCUITO' &&
-        kind !== 'SETA_NORTE' && (
+        kind !== 'SETA_NORTE' &&
+        kind !== 'FLY_TAP_MT' &&
+        kind !== 'FLY_TAP_BT' && (
           <text
             x={0}
             y={20}

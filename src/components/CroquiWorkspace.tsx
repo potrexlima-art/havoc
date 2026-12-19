@@ -155,6 +155,9 @@ import {
   ALL_CEMIG_CAD_BLOCKS,
   CEMIG_BLOCK_CATEGORY_LABELS,
   findCemigBlockDefinition,
+  formatDefaultFlyTapLabel,
+  isFlyTapBlockKind,
+  resolveFlyTapStatusColor,
 } from '../lib/cemigBlocksCatalog';
 import {
   buildPolylineSvgD,
@@ -1414,7 +1417,14 @@ const CroquiTitleblockPanel = memo<CroquiTitleblockPanelProps>(({
         Chave Câmara Extinção (+)
       </text>
 
-      <line x1={10} y1={504} x2={195} y2={504} stroke="#334155" />
+      <circle cx={15} cy={502} r={3.6} fill="#0F172A" stroke="#FFFFFF" strokeWidth={0.8} />
+      <circle cx={24} cy={502} r={3.6} fill="#EF4444" stroke="#FFFFFF" strokeWidth={0.8} />
+      <circle cx={33} cy={502} r={3.6} fill="#16A34A" stroke="#FFFFFF" strokeWidth={0.8} />
+      <text x={44} y={505} fontSize={7.6} fontWeight="600" fill={textMain}>
+        Fly-Tap (Derivação no Vão)
+      </text>
+
+      <line x1={10} y1={511} x2={195} y2={511} stroke="#334155" />
 
       <text x={12} y={520} fontSize={9.2} fontWeight="bold" fill={textMain}>
         RESUMO DA REDE
@@ -4238,12 +4248,16 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       const def = findCemigBlockDefinition(placingBlockKind);
       const ll = utmToLatLng(utm.easting, utm.northing, project.utmZone, project.utmHemisphere);
       const now = new Date().toISOString();
+      const isFt = isFlyTapBlockKind(placingBlockKind);
       const newBlock: PlacedCemigBlock = {
         id: `cblk-${Date.now()}-${Math.round(Math.random() * 999)}`,
         projectId: project.id,
         kind: placingBlockKind,
         status: placingBlockStatus,
-        label: def.defaultLabel,
+        label: isFt
+          ? formatDefaultFlyTapLabel(placingBlockKind, placingBlockStatus)
+          : def.defaultLabel,
+        ...(isFt ? { labelOffsetX: 0, labelOffsetY: 0 } : {}),
         easting: Number(utm.easting.toFixed(3)),
         northing: Number(utm.northing.toFixed(3)),
         lat: Number(ll.lat.toFixed(7)),
@@ -4917,6 +4931,18 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
         onUpdateProjectCroquiSettings?.({
           labelOffsets: nextOffsets,
         });
+        if (activeLbl.key.startsWith('flytap:') && onUpdateCemigBlock) {
+          const ftId = activeLbl.key.slice('flytap:'.length);
+          const ftBlk = cemigBlocks.find((b) => b.id === ftId);
+          if (ftBlk) {
+            void onUpdateCemigBlock({
+              ...ftBlk,
+              labelOffsetX: Number(finalOffset.worldOffsetX.toFixed(3)),
+              labelOffsetY: Number(finalOffset.worldOffsetY.toFixed(3)),
+              updatedAt: new Date().toISOString(),
+            });
+          }
+        }
       }
       setDraggingLabel(null);
       return;
@@ -6272,6 +6298,45 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center gap-1.5 pb-1">
+            <span className="text-[10px] font-bold text-amber-300">Atalho Fly-Tap:</span>
+            {(
+              [
+                ['FLY_TAP_MT', 'EXISTENTE', 'Fly-Tap MT Exist.', '#0F172A'],
+                ['FLY_TAP_MT', 'IMPLANTAR', 'Fly-Tap MT Nova', '#EF4444'],
+                ['FLY_TAP_BT', 'EXISTENTE', 'Fly-Tap BT Exist.', '#0F172A'],
+                ['FLY_TAP_BT', 'IMPLANTAR', 'Fly-Tap BT Nova', '#EF4444'],
+              ] as const
+            ).map(([k, st, lbl, dotColor]) => {
+              const isAct =
+                tool === 'PLACE_BLOCK' &&
+                placingBlockKind === k &&
+                placingBlockStatus === st;
+              return (
+                <button
+                  key={`${k}-${st}`}
+                  type="button"
+                  onClick={() => {
+                    setPlacingBlockKind(k);
+                    setPlacingBlockStatus(st);
+                    setTool('PLACE_BLOCK');
+                  }}
+                  className={`px-2 py-0.5 rounded-full border text-[10px] font-bold flex items-center gap-1 ${
+                    isAct
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                      : 'border-slate-700 bg-slate-950/70 hover:border-sky-400'
+                  }`}
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full border border-white shrink-0"
+                    style={{ backgroundColor: dotColor }}
+                  />
+                  {lbl}
+                </button>
+              );
+            })}
+          </div>
+
           <div className="flex gap-2 overflow-x-auto pb-1 havoc-scroll">
             {ALL_CEMIG_CAD_BLOCKS.filter(
               (b) =>
@@ -6696,7 +6761,40 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                 </div>
 
                 {isManual && manualBlk && onUpdateCemigBlock && (
-                  <div className="flex items-center gap-1 border-l border-slate-700 pl-2">
+                  <div className="flex flex-wrap items-center gap-1 border-l border-slate-700 pl-2">
+                    {isFlyTapBlockKind(manualBlk.kind) && (
+                      <div className="flex items-center gap-0.5 mr-1">
+                        {(['FLY_TAP_MT', 'FLY_TAP_BT'] as const).map((ftKind) => (
+                          <button
+                            key={ftKind}
+                            type="button"
+                            onClick={() => {
+                              const prevDefault = formatDefaultFlyTapLabel(
+                                manualBlk.kind as 'FLY_TAP_MT' | 'FLY_TAP_BT',
+                                manualBlk.status,
+                              );
+                              const nextLbl =
+                                !manualBlk.label || manualBlk.label === prevDefault
+                                  ? formatDefaultFlyTapLabel(ftKind, manualBlk.status)
+                                  : manualBlk.label;
+                              void onUpdateCemigBlock({
+                                ...manualBlk,
+                                kind: ftKind,
+                                label: nextLbl,
+                                updatedAt: new Date().toISOString(),
+                              });
+                            }}
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-black ${
+                              manualBlk.kind === ftKind
+                                ? 'bg-amber-500 text-slate-950 border-amber-300'
+                                : 'border-slate-700 opacity-75'
+                            }`}
+                          >
+                            {ftKind === 'FLY_TAP_MT' ? 'MT' : 'BT'}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     <input
                       type="text"
                       value={manualBlk.label ?? ''}
@@ -6707,21 +6805,69 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           updatedAt: new Date().toISOString(),
                         })
                       }
-                      placeholder="Etiqueta..."
+                      placeholder={isFlyTapBlockKind(manualBlk.kind) ? 'FT / Rótulo...' : 'Etiqueta...'}
                       className="w-24 rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[11px]"
                     />
+                    {isFlyTapBlockKind(manualBlk.kind) && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void onUpdateCemigBlock({
+                              ...manualBlk,
+                              label: 'FT',
+                              updatedAt: new Date().toISOString(),
+                            })
+                          }
+                          className="px-1.5 py-0.5 rounded border border-slate-700 text-[10px] font-bold"
+                          title="Usar rótulo curto FT"
+                        >
+                          FT
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const key = `flytap:${manualBlk.id}`;
+                            const nextOffsets = { ...latestLabelOffsetsRef.current };
+                            delete nextOffsets[key];
+                            latestLabelOffsetsRef.current = nextOffsets;
+                            onUpdateProjectCroquiSettings?.({ labelOffsets: nextOffsets });
+                            void onUpdateCemigBlock({
+                              ...manualBlk,
+                              labelOffsetX: 0,
+                              labelOffsetY: 0,
+                              updatedAt: new Date().toISOString(),
+                            });
+                          }}
+                          className="px-1.5 py-0.5 rounded border border-slate-700 text-[10px] font-bold"
+                          title="Resetar posição da etiqueta"
+                        >
+                          Reset Texto
+                        </button>
+                      </>
+                    )}
                     <select
                       value={manualBlk.status}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const nextStatus = e.target.value as PoleStatus;
+                        const nextPatch: Partial<PlacedCemigBlock> = {
+                          status: nextStatus,
+                          updatedAt: new Date().toISOString(),
+                        };
+                        if (isFlyTapBlockKind(manualBlk.kind)) {
+                          const prevDef = formatDefaultFlyTapLabel(manualBlk.kind, manualBlk.status);
+                          if (!manualBlk.label || manualBlk.label === prevDef) {
+                            nextPatch.label = formatDefaultFlyTapLabel(manualBlk.kind, nextStatus);
+                          }
+                        }
                         void onUpdateCemigBlock({
                           ...manualBlk,
-                          status: e.target.value as PoleStatus,
-                          updatedAt: new Date().toISOString(),
-                        })
-                      }
+                          ...nextPatch,
+                        });
+                      }}
                       className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[10px] font-bold"
                     >
-                      <option value="IMPLANTAR">IMPLANTAR</option>
+                      <option value="IMPLANTAR">{isFlyTapBlockKind(manualBlk.kind) ? 'NOVA / PROPOSTA' : 'IMPLANTAR'}</option>
                       <option value="EXISTENTE">EXISTENTE</option>
                       <option value="RETIRAR">RETIRAR</option>
                       <option value="DESLOCAR">DESLOCAR</option>
@@ -7098,6 +7244,14 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       <FenceLegendPreview fenceType="FAL" color={CAD_COLORS.BLUE} />
                     </svg>
                     <span className="opacity-90">Cerca FAL</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 pt-0.5">
+                    <span className="inline-flex items-center gap-0.5 shrink-0">
+                      <span className="w-2.5 h-2.5 rounded-full bg-[#0F172A] border border-white" />
+                      <span className="w-2.5 h-2.5 rounded-full bg-[#EF4444] border border-white" />
+                      <span className="w-2.5 h-2.5 rounded-full bg-[#16A34A] border border-white" />
+                    </span>
+                    <span className="opacity-90">Fly-Tap (Derivação no Vão)</span>
                   </div>
                 </div>
 
@@ -9696,8 +9850,32 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               const hx = Math.cos(rad) * handleR;
               const hy = Math.sin(rad) * handleR;
 
+              const isFlyTap = isFlyTapBlockKind(blk.kind);
+              const ftColor = isFlyTap ? resolveFlyTapStatusColor(blk.status) : '';
+              const ftLabelKey = `flytap:${blk.id}`;
+              const ftLabelText = (blk.label ?? '').trim();
+              const ftEntry = isFlyTap ? labelOffsets[ftLabelKey] : undefined;
+              const ftOffX =
+                ftEntry?.manualOffsetUtmX ??
+                ftEntry?.worldOffsetX ??
+                blk.labelOffsetX ??
+                0;
+              const ftOffY =
+                ftEntry?.manualOffsetUtmY ??
+                ftEntry?.worldOffsetY ??
+                blk.labelOffsetY ??
+                0;
+              const hasFtOffset = Math.hypot(ftOffX, ftOffY) > 0.01;
+              const ftLblSvg = isFlyTap
+                ? hasFtOffset
+                  ? proj.toSvg(effE + ftOffX, effN + ftOffY)
+                  : { x: x + 16, y: y - 14 }
+                : { x, y };
+              const ftLblW = Math.max(24, ftLabelText.length * 5.6 + 10);
+
               return (
-                <g key={blk.id} data-drag-target={`block-${blk.id}`}>
+                <React.Fragment key={blk.id}>
+                <g data-drag-target={`block-${blk.id}`}>
                 <g
                   transform={`translate(${x}, ${y})`}
                   onPointerDown={(ev) => {
@@ -9726,7 +9904,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   }}
                   className="cursor-move"
                 >
-                  <circle r={Math.max(14, 14 * blk.scale)} fill="transparent" />
+                  <circle
+                    r={isFlyTap ? Math.max(10, 10 * blk.scale) : Math.max(14, 14 * blk.scale)}
+                    fill="transparent"
+                    pointerEvents="all"
+                  />
                   <g transform={`rotate(${effRot})`}>
                     <CemigBlockSymbol
                       kind={blk.kind}
@@ -9735,6 +9917,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       kva={blk.kva}
                       powerW={blk.powerW}
                       scale={blk.scale * visualZoomScale}
+                      hideLabel={isFlyTap}
                     />
                   </g>
                   {isBlkSel && (
@@ -9802,6 +9985,75 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   )}
                 </g>
                 </g>
+                {isFlyTap && ftLabelText.length > 0 && (
+                  <>
+                    {Math.hypot(ftLblSvg.x - x, ftLblSvg.y - y) > 16 && (
+                      <line
+                        x1={x}
+                        y1={y}
+                        x2={ftLblSvg.x}
+                        y2={ftLblSvg.y}
+                        stroke={ftColor === '#0F172A' && !isLightPaper ? '#E2E8F0' : ftColor}
+                        strokeWidth={0.9}
+                        strokeDasharray="2 2"
+                        pointerEvents="none"
+                      />
+                    )}
+                    <g
+                      data-drag-target={`label-${ftLabelKey}`}
+                      transform={`translate(${ftLblSvg.x}, ${ftLblSvg.y})`}
+                      className="cursor-move"
+                      onPointerDown={(ev) => {
+                        if (tool !== 'SELECT') return;
+                        ev.stopPropagation();
+                        labelDragRef.current = {
+                          active: true,
+                          key: ftLabelKey,
+                          startX: ev.clientX,
+                          startY: ev.clientY,
+                          baseWorldX: effE,
+                          baseWorldY: effN,
+                          origWorldOffsetX: hasFtOffset ? ftOffX : (ftLblSvg.x - x) / proj.scalePxPerM,
+                          origWorldOffsetY: hasFtOffset ? ftOffY : -(ftLblSvg.y - y) / proj.scalePxPerM,
+                          activeSvgEl: svgRef.current,
+                          moved: false,
+                        };
+                      }}
+                      onClick={(ev) => {
+                        if (isDrawingOrPlacingTool) return;
+                        ev.stopPropagation();
+                        if (justDraggedLabelRef.current) return;
+                        setTool('SELECT');
+                        setSelectedBlock({ type: 'MANUAL', id: blk.id });
+                      }}
+                    >
+                      <rect
+                        x={-ftLblW / 2}
+                        y={-7.5}
+                        width={ftLblW}
+                        height={15}
+                        rx={3.5}
+                        fill="#FFFFFF"
+                        fillOpacity={0.95}
+                        stroke={ftColor}
+                        strokeWidth={1.1}
+                        pointerEvents="all"
+                      />
+                      <text
+                        x={0}
+                        y={2.8}
+                        textAnchor="middle"
+                        fontSize={8.2}
+                        fontWeight="800"
+                        fill={ftColor}
+                        pointerEvents="none"
+                      >
+                        {ftLabelText}
+                      </text>
+                    </g>
+                  </>
+                )}
+                </React.Fragment>
               );
             })}
 

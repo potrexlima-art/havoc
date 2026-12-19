@@ -34,6 +34,10 @@ import { computeSatelliteTileGrid, fetchTileAsDataUrl } from '../croquiGeo';
 import { resolveLabelWorldOffset } from '../croquiViewport';
 import { resolveEffectiveSpanLengthM } from '../deflectionAndSummary';
 import {
+  isFlyTapBlockKind,
+  resolveFlyTapStatusRgb,
+} from '../cemigBlocksCatalog';
+import {
   HAVOC_AUTHORSHIP_FOOTER,
   HAVOC_CEMIG_HEADER_TITLE,
   buildCroquiPoleBlockLines,
@@ -3044,6 +3048,59 @@ function renderCroquiPdfPages(
       const bRad = ((blk.rotationDeg ?? 0) * Math.PI) / 180;
       const k = blk.kind;
 
+      if (isFlyTapBlockKind(k)) {
+        const ftRgb = resolveFlyTapStatusRgb(blk.status);
+        const r = (k === 'FLY_TAP_MT' ? 1.4 : 1.1) * bSc;
+        // Anel branco suave para contraste nítido sobre satélite e papel branco
+        doc.setFillColor(255, 255, 255);
+        doc.circle(c.x, c.y, r + 0.32, 'F');
+        // Bolinha sólida preenchida na cor do status (Preto/Vermelho/Verde/Laranja)
+        doc.setFillColor(...ftRgb);
+        doc.circle(c.x, c.y, r, 'F');
+
+        const ftLabel = (blk.label ?? '').trim();
+        if (ftLabel.length > 0) {
+          const ftEntry = labelOffsets[`flytap:${blk.id}`];
+          const offX =
+            ftEntry?.manualOffsetUtmX ??
+            ftEntry?.worldOffsetX ??
+            blk.labelOffsetX ??
+            0;
+          const offY =
+            ftEntry?.manualOffsetUtmY ??
+            ftEntry?.worldOffsetY ??
+            blk.labelOffsetY ??
+            0;
+          const hasOff = Math.hypot(offX, offY) > 0.01;
+          const lblFontPt = Number(Math.max(4.4, Math.min(6.0, 4.9 * labelScale)).toFixed(1));
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(lblFontPt);
+          const tw = doc.getTextWidth(ftLabel);
+          const bw = tw + 2.2;
+          const bh = 3.0;
+          const lx = hasOff
+            ? Math.max(drawX + 1.0, Math.min(drawX + drawW - bw - 1.0, toMm(blk.easting + offX, blk.northing + offY).x - bw / 2))
+            : Math.max(drawX + 1.0, Math.min(drawX + drawW - bw - 1.0, c.x + 2.0 * bSc));
+          const ly = hasOff
+            ? Math.max(drawY + 1.0, Math.min(drawY + drawH - bh - 1.0, toMm(blk.easting + offX, blk.northing + offY).y - bh / 2))
+            : Math.max(drawY + 1.0, Math.min(drawY + drawH - bh - 1.0, c.y - 3.4 * bSc));
+          const cxLbl = lx + bw / 2;
+          const cyLbl = ly + bh / 2;
+          if (hasOff && Math.hypot(cxLbl - c.x, cyLbl - c.y) > 2.2) {
+            doc.setDrawColor(...ftRgb);
+            doc.setLineWidth(0.18);
+            doc.line(c.x, c.y, cxLbl, cyLbl);
+          }
+          doc.setFillColor(255, 255, 255);
+          doc.setDrawColor(...ftRgb);
+          doc.setLineWidth(0.22);
+          doc.roundedRect(lx, ly, bw, bh, 0.7, 0.7, 'FD');
+          doc.setTextColor(...ftRgb);
+          doc.text(ftLabel, cxLbl, cyLbl + lblFontPt * 0.11, { align: 'center' });
+        }
+        continue;
+      }
+
       doc.setDrawColor(...bRgb);
       doc.setFillColor(...boxFill);
       doc.setLineWidth(0.32);
@@ -3555,6 +3612,33 @@ function renderCroquiPdfPages(
     doc.setFontSize(6.2);
     doc.setTextColor(15, 23, 42);
     doc.text('N', northX, northY - 4.4, { align: 'center' });
+
+    // Legenda fixa compacta de Fly-Tap (Derivação no Vão) no canto inferior esquerdo interno
+    {
+      const lgX = drawX + 2.4;
+      const lgY = drawY + drawH - 7.6;
+      const lgW = 79;
+      const lgH = 5.4;
+      doc.setFillColor(255, 255, 255);
+      doc.setDrawColor(15, 23, 42);
+      doc.setLineWidth(0.28);
+      doc.roundedRect(lgX, lgY, lgW, lgH, 0.8, 0.8, 'FD');
+      const dotY = lgY + lgH / 2;
+      doc.setFillColor(15, 23, 42);
+      doc.circle(lgX + 3.0, dotY, 1.05, 'F');
+      doc.setFillColor(239, 68, 68);
+      doc.circle(lgX + 6.0, dotY, 1.05, 'F');
+      doc.setFillColor(22, 163, 74);
+      doc.circle(lgX + 9.0, dotY, 1.05, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(4.7);
+      doc.setTextColor(15, 23, 42);
+      doc.text(
+        'Fly-Tap (Derivação no Vão): Preto=Exist. | Verm.=Nova | Verde=Ret.',
+        lgX + 11.4,
+        dotY + 0.8,
+      );
+    }
 
     // Moldura técnica externa exata da janela útil
     doc.setDrawColor(15, 23, 42);
