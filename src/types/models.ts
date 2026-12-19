@@ -253,6 +253,7 @@ export interface Project {
   roadProfile?: ProjectRoadProfile;
   weatherReport?: WeatherSnapshot;
   prordrRows?: PrordrTacheometricRow[];
+  networkCrossings?: NetworkCrossingRecord[];
   utmZone: number;
   utmHemisphere: 'S' | 'N';
   datum: 'SIRGAS 2000';
@@ -1198,6 +1199,73 @@ export interface PlacedCemigBlock {
   scale: number;
   kva?: number;
   powerW?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type NetworkCrossingLevel = 'MT' | 'BT';
+export type NetworkCrossingStatus = 'EXISTENTE' | 'IMPLANTAR' | 'RETIRAR';
+
+export interface NetworkCrossingPhasePoint {
+  id: string;
+  order: number;
+  label: string;
+  lat: number;
+  lng: number;
+  easting: number;
+  northing: number;
+  elevationM: number;
+  distFromStartM: number;
+  upperCableHeightM: number;
+  lowerCableHeightM: number;
+  verticalClearanceM: number;
+  captureSource: 'GPS_RTK' | 'MANUAL' | 'TOTAL_STATION_PRORDR';
+  prordrRowId?: string;
+}
+
+export interface NetworkCrossingPrordrSightRow {
+  id: string;
+  stationCode: string;
+  instrumentHeightM: number;
+  targetCode: string;
+  sightKind: 'RE' | 'VANTE';
+  hzDms: string;
+  zenithDms: string;
+  fsM: number;
+  fmM: number;
+  fiM: number;
+  horizontalDistM: number;
+  signedDistFromStationM: number;
+  deltaZM: number;
+  elevationM: number;
+  upperCableHeightM: number;
+  lowerCableHeightM: number;
+}
+
+export interface NetworkCrossingRecord {
+  id: string;
+  projectId: string;
+  title: string;
+  upperNetworkLevel: NetworkCrossingLevel;
+  upperNetworkStatus: NetworkCrossingStatus;
+  upperOriginPointId?: string;
+  upperDestinationPointId?: string;
+  lowerNetworkLevel: NetworkCrossingLevel;
+  lowerNetworkStatus: NetworkCrossingStatus;
+  lowerOriginPointId?: string;
+  lowerDestinationPointId?: string;
+  hasFlyTap: boolean;
+  crossingAngleDeg: number;
+  inputMode: 'GPS_RTK' | 'MANUAL' | 'TOTAL_STATION_PRORDR';
+  stationCode?: string;
+  stationElevationM?: number;
+  stationInstrumentHeightM?: number;
+  prordrRows?: NetworkCrossingPrordrSightRow[];
+  phases: NetworkCrossingPhasePoint[];
+  minRequiredClearanceM: number;
+  actualClearanceM: number;
+  isCompliant: boolean;
+  notes: string;
   createdAt: string;
   updatedAt: string;
 }

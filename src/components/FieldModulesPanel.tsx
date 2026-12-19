@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core';
 import { getLiveTelemetry, useLiveTelemetry } from '../lib/telemetryStore';
 import {
   AlertTriangle,
+  ArrowUpDown,
   Bluetooth,
   Camera,
   CheckCircle,
@@ -38,6 +39,7 @@ import type {
   HighwayOccupationRecord,
   LiveTelemetry,
   ManualSketchRecord,
+  NetworkCrossingRecord,
   NetworkSpan,
   PlacedCemigBlock,
   PoleServiceDropItem,
@@ -124,6 +126,7 @@ import { PhotoExportPanel } from './PhotoExportPanel';
 import { savePhotoToGallery } from '../utils/savePhotoToGallery';
 import { HighwayOccupationPanel } from './HighwayOccupationPanel';
 import { TransmissionCrossingPanel } from './TransmissionCrossingPanel';
+import { NetworkCrossingPanel } from './NetworkCrossingPanel';
 import { RoadClearanceReportSection } from './RoadClearanceReportSection';
 import {
   getPruningPhotos,
@@ -148,6 +151,7 @@ export type FieldSubTab =
   | 'CLEARANCE'
   | 'HIGHWAY'
   | 'LT_CROSSING'
+  | 'MT_BT_CROSSING'
   | 'PRORDR'
   | 'WEATHER'
   | 'PRUNING'
@@ -206,6 +210,7 @@ interface FieldModulesPanelProps {
   onUpdateProjectRoadProfile?: (profile: ProjectRoadProfile) => Promise<void>;
   onUpdateProjectWeather?: (weather: WeatherSnapshot) => Promise<void>;
   onSavePrordrRows?: (rows: PrordrTacheometricRow[]) => Promise<void>;
+  onSaveNetworkCrossings?: (records: NetworkCrossingRecord[]) => Promise<void>;
   onSaveSurveyorProfile?: (
     profile: SurveyorProfile,
     saveAsDefault: boolean,
@@ -412,6 +417,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
   onUpdateProjectRoadProfile,
   onUpdateProjectWeather,
   onSavePrordrRows,
+  onSaveNetworkCrossings,
   onSaveSurveyorProfile,
   onExportHavocPackage,
   onImportHavocPackage,
@@ -1286,6 +1292,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
             ['CLEARANCE', Ruler, 'Afastamento'],
             ['HIGHWAY', Route, 'Faixa DER/DNIT'],
             ['LT_CROSSING', Zap, 'Travessia LT'],
+            ['MT_BT_CROSSING', ArrowUpDown, 'Travessia MT × MT'],
             ['PRORDR', ClipboardList, 'Caderneta PRORDR'],
             ['WEATHER', CloudLightning, 'Clima'],
             ['PRUNING', Trees, 'Podas'],
@@ -1369,6 +1376,21 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
             }}
             onDeleteRecord={async (id) => {
               await onDeleteTransmissionCrossing?.(id);
+            }}
+          />
+        )}
+
+        {/* ================= NETWORK CROSSING (MT × MT / BT) ================= */}
+        {subTab === 'MT_BT_CROSSING' && (
+          <NetworkCrossingPanel
+            project={project}
+            points={points}
+            records={project.networkCrossings ?? []}
+            sunlightMode={sunlightMode}
+            telemetry={telemetry}
+            weather={bundle.weather}
+            onSaveRecords={async (nextRecords) => {
+              await onSaveNetworkCrossings?.(nextRecords);
             }}
           />
         )}

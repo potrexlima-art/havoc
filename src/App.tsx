@@ -3974,6 +3974,18 @@ export function App() {
               );
               showToast(`Caderneta PRORDR salva (${prordrRows.length} visadas)!`);
             }}
+            onSaveNetworkCrossings={async (networkCrossings) => {
+              const updated: Project = {
+                ...activeProject,
+                networkCrossings,
+                updatedAt: new Date().toISOString(),
+              };
+              await db.projects.put(updated);
+              setProjects((prev) =>
+                prev.map((p) => (p.id === updated.id ? updated : p)),
+              );
+              showToast(`Travessias MT/BT salvas (${networkCrossings.length})!`);
+            }}
             onAddPruning={async (pd) => {
               const stamped: PruningRecord = {
                 ...pd,
