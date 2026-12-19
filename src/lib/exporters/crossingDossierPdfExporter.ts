@@ -397,19 +397,18 @@ function drawLtPlanAndProfile(
   bundle: ExportBundle,
   y: number,
 ): number {
-  const tracks =
-    rec.ltTrackPoints && rec.ltTrackPoints.length > 0
-      ? rec.ltTrackPoints
-      : createDefaultLtTrackPoints({
-          ltLowerCableHeightM: rec.ltLowerCableHeightM,
-          distCableHeightM: rec.distCableHeightM,
-          ltStripWidthM: rec.ltStripWidthM ?? 20,
-          centerLat: bundle.project.centerLat,
-          centerLng: bundle.project.centerLng,
-          utmZone: bundle.project.utmZone,
-          utmHemisphere: bundle.project.utmHemisphere,
-          baseElevM: bundle.points[0]?.elevation ?? 850,
-        });
+  const tracks = Array.isArray(rec.ltTrackPoints)
+    ? rec.ltTrackPoints
+    : createDefaultLtTrackPoints({
+        ltLowerCableHeightM: rec.ltLowerCableHeightM,
+        distCableHeightM: rec.distCableHeightM,
+        ltStripWidthM: rec.ltStripWidthM ?? 20,
+        centerLat: bundle.project.centerLat,
+        centerLng: bundle.project.centerLng,
+        utmZone: bundle.project.utmZone,
+        utmHemisphere: bundle.project.utmHemisphere,
+        baseElevM: bundle.points[0]?.elevation ?? 850,
+      });
 
   const metrics = computeLtThreeTrackMetrics(
     tracks,
@@ -417,7 +416,14 @@ function drawLtPlanAndProfile(
     rec.distNetworkType,
   );
 
-  // Esquerda: Planta Baixa das 3 Faixas LT (125mm x 58mm)
+  const originPt = bundle.points.find((p) => p.id === rec.distOriginPointId);
+  const destPt = bundle.points.find((p) => p.id === rec.distDestinationPointId);
+  const ltPointIdSet = new Set(rec.ltPointIds ?? []);
+  const ltPts = bundle.points.filter((p) => ltPointIdSet.has(p.id));
+  const netLinkText = `${originPt?.code ?? '-'} → ${destPt?.code ?? '-'}`;
+  const ltCodesText = ltPts.map((p) => p.code).join(', ') || '-';
+
+  // Esquerda: Planta Baixa das Faixas LT (125mm x 58mm)
   const planX = 10;
   const planW = 125;
   const boxH = 58;
@@ -444,15 +450,21 @@ function drawLtPlanAndProfile(
   doc.rect(cx - 32, y + 8, 64, boxH - 14, 'F');
   doc.setDrawColor(217, 119, 6);
   doc.setLineWidth(0.5);
-  [-18, 0, 18].forEach((dx, i) => {
-    if (i === 1 && typeof doc.setLineDashPattern === 'function') {
+  const ltLineCount = Math.max(1, metrics.orderedTracks.length);
+  for (let i = 0; i < ltLineCount; i += 1) {
+    const dx =
+      ltLineCount === 1
+        ? 0
+        : -24 + (i / (ltLineCount - 1)) * 48;
+    const isCenter = metrics.orderedTracks[i]?.role === 'EIXO_CENTRAL';
+    if (isCenter && typeof doc.setLineDashPattern === 'function') {
       doc.setLineDashPattern([2, 1.5], 0);
     }
     doc.line(cx + dx, y + 8, cx + dx, y + boxH - 6);
     if (typeof doc.setLineDashPattern === 'function') {
       doc.setLineDashPattern([], 0);
     }
-  });
+  }
 
   // Rede de distribuição cruzando no ângulo informado
   const rad = ((90 - Math.max(15, Math.min(90, rec.crossingAngleDeg))) * Math.PI) / 180;
@@ -465,20 +477,25 @@ function drawLtPlanAndProfile(
   doc.setFillColor(239, 68, 68);
   doc.circle(cx - dxNet, cy - dyNet, 1.6, 'F');
   doc.circle(cx + dxNet, cy + dyNet, 1.6, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(5.2);
+  doc.setTextColor(37, 99, 235);
+  doc.text(originPt?.code || 'Origem', cx - dxNet, cy - dyNet - 2.4, { align: 'center' });
+  doc.text(destPt?.code || 'Destino', cx + dxNet, cy + dyNet - 2.4, { align: 'center' });
 
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(71, 85, 105);
   drawFittedSingleLineText(
     doc,
-    `Ângulo: ${rec.crossingAngleDeg}° | Dist. Torres: ${rec.towerDistLeftM}m / ${rec.towerDistRightM}m | Circuito: ${rec.distCircuitStatus ?? 'EXISTENTE'}`,
+    `Rede: ${netLinkText} | LT: ${ltCodesText} | Âng.: ${rec.crossingAngleDeg}°`,
     planX + 3,
     y + boxH - 2,
     planW - 6,
-    5.5,
-    4.5,
+    5.4,
+    4.3,
   );
 
-  // Direita: Perfil Vertical nas 3 Faixas da LT (147mm x 58mm)
+  // Direita: Perfil Vertical Dinâmico das Faixas / Cabos da LT (147mm x 58mm)
   const profX = 140;
   const profW = 147;
   doc.setFillColor(255, 255, 255);
@@ -489,12 +506,12 @@ function drawLtPlanAndProfile(
   doc.setTextColor(15, 23, 42);
   drawFittedSingleLineText(
     doc,
-    'PERFIL VERTICAL — 3 FAIXAS DA LT',
+    `PERFIL VERTICAL — ${metrics.orderedTracks.length} FAIXA(S) / CABO(S) LT`,
     profX + 3,
     y + 5,
-    68,
-    7.0,
-    5.0,
+    72,
+    6.8,
+    4.8,
   );
 
   const statusCol: [number, number, number] = metrics.isCompliant
@@ -506,66 +523,108 @@ function drawLtPlanAndProfile(
     `Folga Mín.: ${metrics.minActualClearanceM.toFixed(2)}m (Exig. ${metrics.minRequiredClearanceM.toFixed(2)}m) • ${metrics.isCompliant ? 'CONFORME' : 'CORRIGIR'}`,
     profX + profW - 3,
     y + 5,
-    70,
-    6.8,
-    4.8,
+    68,
+    6.6,
+    4.6,
     'right',
+  );
+
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(71, 85, 105);
+  drawFittedSingleLineText(
+    doc,
+    `Rede: ${netLinkText} | Pontos LT: ${ltCodesText}`,
+    profX + 3,
+    y + 9.2,
+    profW - 6,
+    5.2,
+    4.2,
   );
 
   const baseG = metrics.orderedTracks[0]?.elevationM ?? 850;
   const maxRelH = Math.max(
     20,
-    ...metrics.orderedTracks.map((t) => t.ltCableHeightM + 3),
+    ...metrics.orderedTracks.map((t) => Math.max(t.ltCableHeightM, t.distCableHeightM) + 3),
   );
   const groundY = y + boxH - 9;
-  const toH = (hRel: number) => groundY - (hRel / maxRelH) * (boxH - 20);
+  const toH = (hRel: number) => groundY - (hRel / maxRelH) * (boxH - 23);
   doc.setDrawColor(100, 116, 139);
   doc.setLineWidth(0.5);
   doc.line(profX + 8, groundY, profX + profW - 8, groundY);
 
-  // Linha da rede de distribuição cruzando as 3 faixas
-  const distPtsY = metrics.orderedTracks.map((t, idx) => ({
-    x: profX + 26 + idx * 46,
-    yLt: toH(t.ltCableHeightM),
-    yDist: toH(t.distCableHeightM),
-    t,
-  }));
-
-  if (distPtsY.length >= 2) {
-    doc.setDrawColor(37, 99, 235);
-    doc.setLineWidth(0.65);
-    doc.line(
-      profX + 12,
-      distPtsY[0].yDist,
-      profX + profW - 12,
-      distPtsY[distPtsY.length - 1].yDist,
-    );
-  }
-
-  distPtsY.forEach(({ x, yLt, yDist, t }) => {
-    doc.setFillColor(217, 119, 6);
-    doc.circle(x, yLt, 1.5, 'F');
-    const col: [number, number, number] =
-      t.verticalClearanceM >= metrics.minRequiredClearanceM
-        ? [22, 163, 74]
-        : [220, 38, 38];
-    doc.setDrawColor(...col);
-    doc.setLineWidth(0.5);
-    doc.line(x, yLt, x, yDist);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(5.4);
-    doc.setTextColor(15, 23, 42);
-    doc.text(`LT: ${t.ltCableHeightM.toFixed(1)}m`, x, yLt - 2.2, {
+  if (metrics.orderedTracks.length === 0) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Nenhum cabo/faixa mantido neste perfil.', profX + profW / 2, y + boxH / 2 + 2, {
       align: 'center',
     });
-    doc.setTextColor(...col);
-    doc.text(
-      `ΔV=${t.verticalClearanceM.toFixed(2)}m`,
-      x,
-      (yLt + yDist) / 2,
-      { align: 'center' },
+  } else {
+    const sortedTracks = [...metrics.orderedTracks].sort(
+      (a, b) => a.distFromTrack1M - b.distFromTrack1M,
     );
-  });
+    const minD = sortedTracks[0].distFromTrack1M;
+    const maxD = sortedTracks[sortedTracks.length - 1].distFromTrack1M;
+    const spanD = Math.max(0.1, maxD - minD);
+    const plotLeft = profX + 16;
+    const plotRight = profX + profW - 16;
+    const toProfX = (d: number) =>
+      sortedTracks.length === 1 || Math.abs(maxD - minD) < 0.01
+        ? profX + profW / 2
+        : plotLeft + ((d - minD) / spanD) * (plotRight - plotLeft);
+
+    const distPtsY = sortedTracks.map((t) => ({
+      x: toProfX(t.distFromTrack1M),
+      yLt: toH(t.ltCableHeightM),
+      yDist: toH(t.distCableHeightM),
+      t,
+    }));
+
+    doc.setDrawColor(37, 99, 235);
+    doc.setLineWidth(0.65);
+    if (distPtsY.length === 1) {
+      doc.line(profX + 10, distPtsY[0].yDist, profX + profW - 10, distPtsY[0].yDist);
+    } else {
+      doc.line(profX + 10, distPtsY[0].yDist, distPtsY[0].x, distPtsY[0].yDist);
+      for (let i = 1; i < distPtsY.length; i += 1) {
+        doc.line(distPtsY[i - 1].x, distPtsY[i - 1].yDist, distPtsY[i].x, distPtsY[i].yDist);
+      }
+      doc.line(
+        distPtsY[distPtsY.length - 1].x,
+        distPtsY[distPtsY.length - 1].yDist,
+        profX + profW - 10,
+        distPtsY[distPtsY.length - 1].yDist,
+      );
+    }
+
+    distPtsY.forEach(({ x, yLt, yDist, t }) => {
+      doc.setFillColor(217, 119, 6);
+      doc.circle(x, yLt, 1.4, 'F');
+      const col: [number, number, number] =
+        t.verticalClearanceM >= metrics.minRequiredClearanceM
+          ? [22, 163, 74]
+          : [220, 38, 38];
+      doc.setDrawColor(...col);
+      doc.setLineWidth(0.45);
+      doc.line(x, yLt, x, yDist);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(4.9);
+      doc.setTextColor(15, 23, 42);
+      doc.text(`LT:${t.ltCableHeightM.toFixed(1)}m`, x, Math.max(y + 12.5, yLt - 1.8), {
+        align: 'center',
+      });
+      doc.setTextColor(...col);
+      doc.text(`ΔV=${t.verticalClearanceM.toFixed(2)}`, x, (yLt + yDist) / 2, {
+        align: 'center',
+      });
+      doc.setTextColor(71, 85, 105);
+      const lbl = t.label.length > 13 ? `${t.label.slice(0, 11)}…` : t.label;
+      doc.text(lbl, x, groundY + 3.4, { align: 'center' });
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(4.5);
+      doc.text(`${t.distFromTrack1M.toFixed(1)}m`, x, groundY + 6.4, { align: 'center' });
+    });
+  }
 
   const afterDiagY = y + boxH + 3;
 
@@ -575,7 +634,7 @@ function drawLtPlanAndProfile(
     rowPageBreak: 'avoid',
     head: [
       [
-        'Faixa da LT',
+        'Faixa / Cabo LT',
         'Fonte',
         'Dist. Horiz. (m)',
         'UTM Este (E)',
@@ -592,7 +651,11 @@ function drawLtPlanAndProfile(
       const ok = t.verticalClearanceM >= metrics.minRequiredClearanceM;
       return [
         t.label,
-        t.captureSource === 'GPS_RTK' ? 'GPS/RTK' : 'Manual',
+        t.captureSource === 'TOTAL_STATION_PRORDR'
+          ? 'Est. Total'
+          : t.captureSource === 'GPS_RTK'
+            ? 'GPS/RTK'
+            : 'Manual',
         t.distFromTrack1M.toFixed(2),
         t.easting.toFixed(3),
         t.northing.toFixed(3),
@@ -628,24 +691,72 @@ function drawLtPlanAndProfile(
   });
 
   let fy = getLastAutoTableY(doc, afterDiagY + 25) + 3;
-  const linked = bundle.points.filter((p) => rec.linkedPointIds.includes(p.id));
+
+  if (rec.trackInputMode === 'TOTAL_STATION_PRORDR' && rec.prordrRows && rec.prordrRows.length > 0) {
+    if (fy + 28 > 194) {
+      doc.addPage();
+      fy = addDossierHeaderFooter(doc, bundle, `Travessia LT ${rec.ltName} — Folha PRORDR`, doc.getNumberOfPages());
+    }
+    autoTable(doc, {
+      startY: fy,
+      margin: { left: 10, right: 10, top: Math.max(27, y), bottom: 16 },
+      rowPageBreak: 'avoid',
+      head: [['Estação', 'HI (m)', 'Visado', 'Tipo', 'Hz (DM)', 'Z (DM)', 'FS (m)', 'FM (m)', 'FI (m)', 'Dist. (m)', 'ΔZ (m)', 'Cota Z (m)']],
+      body: rec.prordrRows.map((r) => [
+        r.stationCode,
+        r.instrumentHeightM.toFixed(3),
+        r.targetCode,
+        r.sightKind === 'RE' ? 'Ré' : 'Vante',
+        r.hzDms,
+        r.zenithDms,
+        r.fsM.toFixed(3),
+        r.fmM.toFixed(3),
+        r.fiM.toFixed(3),
+        r.signedDistFromStationM.toFixed(2),
+        r.deltaZM.toFixed(3),
+        r.elevationM.toFixed(2),
+      ]),
+      theme: 'grid',
+      headStyles: { fillColor: [15, 23, 42], textColor: [250, 204, 21], fontSize: 6.3 },
+      styles: { fontSize: 6.1, cellPadding: 1.1 },
+    });
+    fy = getLastAutoTableY(doc, fy + 18) + 3;
+  }
+
+  const allLinkedIds = Array.from(
+    new Set([
+      ...(rec.distOriginPointId ? [rec.distOriginPointId] : []),
+      ...(rec.distDestinationPointId ? [rec.distDestinationPointId] : []),
+      ...(rec.ltPointIds ?? []),
+      ...(rec.linkedPointIds ?? []),
+    ]),
+  );
+  const linked = bundle.points.filter((p) => allLinkedIds.includes(p.id));
   if (linked.length > 0 && fy + 25 < 194) {
     autoTable(doc, {
       startY: fy,
       margin: { left: 10, right: 10, top: Math.max(27, y), bottom: 16 },
       rowPageBreak: 'avoid',
-      head: [['Poste Vinculado', 'Estrutura', 'Altura/Esforço', 'UTM Este (E)', 'UTM Norte (N)', 'Cota Z (m)']],
-      body: linked.map((pt) => [
-        pt.code,
-        formatCombinedPoleStructures(pt) || '-',
-        `${pt.poleHeightM ?? '-'}/${pt.poleLoadDaN ?? '-'}`,
-        pt.easting.toFixed(3),
-        pt.northing.toFixed(3),
-        pt.elevation.toFixed(2),
-      ]),
+      head: [['Ponto', 'Papel no Vínculo', 'Estrutura', 'Altura/Esforço', 'UTM Este (E)', 'UTM Norte (N)', 'Cota Z (m)']],
+      body: linked.map((pt) => {
+        const roles: string[] = [];
+        if (pt.id === rec.distOriginPointId) roles.push('Poste Origem (Rede)');
+        if (pt.id === rec.distDestinationPointId) roles.push('Poste Destino (Rede)');
+        if (ltPointIdSet.has(pt.id)) roles.push('Linha de Transmissão (LT)');
+        if (roles.length === 0) roles.push('Vinculado');
+        return [
+          pt.code,
+          roles.join(' / '),
+          formatCombinedPoleStructures(pt) || '-',
+          `${pt.poleHeightM ?? '-'}/${pt.poleLoadDaN ?? '-'}`,
+          pt.easting.toFixed(3),
+          pt.northing.toFixed(3),
+          pt.elevation.toFixed(2),
+        ];
+      }),
       theme: 'striped',
       headStyles: { fillColor: [180, 83, 9], fontSize: 6.6, overflow: 'linebreak' },
-      styles: { fontSize: 6.5, cellPadding: 1.2, overflow: 'linebreak' },
+      styles: { fontSize: 6.4, cellPadding: 1.2, overflow: 'linebreak' },
     });
     fy = getLastAutoTableY(doc, fy + 18) + 4;
   }
@@ -702,29 +813,37 @@ export function generateCrossingDossierPdfBlob(bundle: ExportBundle): Blob {
       });
     }),
     ...lts.map((lt) => {
-      const tracks =
-        lt.ltTrackPoints && lt.ltTrackPoints.length > 0
-          ? lt.ltTrackPoints
-          : createDefaultLtTrackPoints({
-              ltLowerCableHeightM: lt.ltLowerCableHeightM,
-              distCableHeightM: lt.distCableHeightM,
-              ltStripWidthM: lt.ltStripWidthM ?? 20,
-              centerLat: bundle.project.centerLat,
-              centerLng: bundle.project.centerLng,
-              utmZone: bundle.project.utmZone,
-              utmHemisphere: bundle.project.utmHemisphere,
-            });
+      const tracks = Array.isArray(lt.ltTrackPoints)
+        ? lt.ltTrackPoints
+        : createDefaultLtTrackPoints({
+            ltLowerCableHeightM: lt.ltLowerCableHeightM,
+            distCableHeightM: lt.distCableHeightM,
+            ltStripWidthM: lt.ltStripWidthM ?? 20,
+            centerLat: bundle.project.centerLat,
+            centerLng: bundle.project.centerLng,
+            utmZone: bundle.project.utmZone,
+            utmHemisphere: bundle.project.utmHemisphere,
+          });
       const m = computeLtThreeTrackMetrics(
         tracks,
         lt.ltVoltageKv,
         lt.distNetworkType,
       );
+      const originPt = bundle.points.find((p) => p.id === lt.distOriginPointId);
+      const destPt = bundle.points.find((p) => p.id === lt.distDestinationPointId);
+      const ltPts = bundle.points.filter((p) => (lt.ltPointIds ?? []).includes(p.id));
+      const linkExtra = [
+        originPt || destPt ? `Rede: ${originPt?.code ?? '-'}→${destPt?.code ?? '-'}` : '',
+        ltPts.length > 0 ? `LT: ${ltPts.map((p) => p.code).join(',')}` : '',
+      ]
+        .filter(Boolean)
+        .join(' | ');
       return [
-        'Linha de Transmissão (3 Faixas)',
+        `Linha de Transmissão (${m.orderedTracks.length} faixa${m.orderedTracks.length === 1 ? '' : 's'})`,
         `${lt.ltName} (${lt.ltVoltageKv} kV)`,
         lt.concessionaire || bundle.project.concessionaire,
-        `Ângulo ${lt.crossingAngleDeg}° | Dist. ${lt.distNetworkType}`,
-        `${m.minActualClearanceM.toFixed(2)} m (Mín. 3 Faixas)`,
+        `Ângulo ${lt.crossingAngleDeg}° | Dist. ${lt.distNetworkType}${linkExtra ? ` | ${linkExtra}` : ''}`,
+        `${m.minActualClearanceM.toFixed(2)} m (Mín.)`,
         `${m.minRequiredClearanceM.toFixed(2)} m`,
         m.isCompliant ? 'CONFORME' : 'CORRIGIR',
       ];

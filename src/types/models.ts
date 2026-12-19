@@ -790,11 +790,13 @@ export interface HighwayOccupationRecord {
 export type LtTrackPointRole =
   | 'FASE_LATERAL_1'
   | 'EIXO_CENTRAL'
-  | 'FASE_LATERAL_2';
+  | 'FASE_LATERAL_2'
+  | 'CUSTOM';
 
 export interface LtTrackPoint {
+  id?: string;
   role: LtTrackPointRole;
-  order: 1 | 2 | 3;
+  order: number;
   label: string;
   lat: number;
   lng: number;
@@ -805,7 +807,27 @@ export interface LtTrackPoint {
   ltCableHeightM: number;
   distCableHeightM: number;
   verticalClearanceM: number;
-  captureSource: 'GPS_RTK' | 'MANUAL';
+  captureSource: 'GPS_RTK' | 'MANUAL' | 'TOTAL_STATION_PRORDR';
+  prordrRowId?: string;
+}
+
+export interface LtPrordrSightRow {
+  id: string;
+  stationCode: string;
+  instrumentHeightM: number;
+  targetCode: string;
+  sightKind: 'RE' | 'VANTE';
+  hzDms: string;
+  zenithDms: string;
+  fsM: number;
+  fmM: number;
+  fiM: number;
+  horizontalDistM: number;
+  signedDistFromStationM: number;
+  deltaZM: number;
+  elevationM: number;
+  ltCableHeightM: number;
+  distCableHeightM: number;
 }
 
 export interface TransmissionCrossingRecord {
@@ -818,6 +840,14 @@ export interface TransmissionCrossingRecord {
   distCircuitStatus?: 'EXISTENTE' | 'PROJETADA';
   ltStripWidthM?: number;
   ltTrackPoints?: LtTrackPoint[];
+  distOriginPointId?: string;
+  distDestinationPointId?: string;
+  ltPointIds?: string[];
+  trackInputMode?: 'GPS_RTK' | 'MANUAL' | 'TOTAL_STATION_PRORDR';
+  stationCode?: string;
+  stationElevationM?: number;
+  stationInstrumentHeightM?: number;
+  prordrRows?: LtPrordrSightRow[];
   ltLowerCableHeightM: number;
   distCableHeightM: number;
   crossingAngleDeg: number;
