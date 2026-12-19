@@ -113,14 +113,67 @@ describe('Paralelismo LT com PRORDR', () => {
     expect(rows[3].signedDistFromStationM).toBeCloseTo(21.0, 2);
 
     const patchNeg = deriveLtParallelismStadiaPatchFromDist(rows[3], -6.5);
-    const updatedNeg = computeLtParallelismPrordrRow({ ...rows[3], ...patchNeg }, 850);
+    const updatedNeg = computeLtParallelismPrordrRow(
+      { ...rows[3], ...patchNeg, horizontalDistM: 0, signedDistFromStationM: 0 },
+      850,
+    );
     expect(updatedNeg.sightKind).toBe('RE');
     expect(updatedNeg.signedDistFromStationM).toBeCloseTo(-6.5, 2);
 
-    const patchPos = deriveLtParallelismStadiaPatchFromDist(rows[3], 24.0);
-    const updatedPos = computeLtParallelismPrordrRow({ ...rows[3], ...patchPos }, 850);
-    expect(updatedPos.sightKind).toBe('VANTE');
-    expect(updatedPos.signedDistFromStationM).toBeCloseTo(24.0, 2);
+    // Cálculo direto por DH, Z, HI e FM (sem depender de FS/FI)
+    const aclive = computeLtParallelismPrordrRow(
+      {
+        ...rows[3],
+        id: 'ltp-aclive',
+        sightKind: 'VANTE',
+        zenithDms: "85°00'",
+        horizontalDistM: 20,
+        signedDistFromStationM: 20,
+        instrumentHeightM: 1.5,
+        fmM: 1.5,
+        fsM: 1.5,
+        fiM: 1.5,
+      },
+      850,
+    );
+    expect(aclive.horizontalDistM).toBeCloseTo(20, 2);
+    expect(aclive.deltaZM).toBeCloseTo(1.75, 2);
+    expect(aclive.elevationM).toBeCloseTo(851.75, 2);
+
+    const declive = computeLtParallelismPrordrRow(
+      {
+        ...rows[3],
+        id: 'ltp-declive',
+        sightKind: 'VANTE',
+        zenithDms: "95°00'",
+        horizontalDistM: 20,
+        signedDistFromStationM: 20,
+        instrumentHeightM: 1.5,
+        fmM: 1.5,
+        fsM: 1.5,
+        fiM: 1.5,
+      },
+      850,
+    );
+    expect(declive.deltaZM).toBeCloseTo(-1.75, 2);
+    expect(declive.elevationM).toBeCloseTo(848.25, 2);
+
+    const levelFm = computeLtParallelismPrordrRow(
+      {
+        ...rows[3],
+        id: 'ltp-level',
+        sightKind: 'VANTE',
+        zenithDms: "90°00'",
+        horizontalDistM: 10,
+        signedDistFromStationM: 10,
+        instrumentHeightM: 1.5,
+        fmM: 1.8,
+        fsM: 1.8,
+        fiM: 1.8,
+      },
+      850,
+    );
+    expect(levelFm.deltaZM).toBeCloseTo(-0.3, 3);
   });
 
   it('calcula Dh, cabo lateral mais próximo, faixa de servidão, critério de queda e parecer', () => {

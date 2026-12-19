@@ -73,20 +73,35 @@ export function computeLtParallelismPrordrRow(
   row: LtParallelismPrordrSightRow,
   stationElevationM: number,
 ): LtParallelismPrordrSightRow {
-  const g = Math.max(0, (Number(row.fsM) || 0) - (Number(row.fiM) || 0));
   const parsedZ = parseDmToDeg(row.zenithDms);
-  const zDeg =
+  const rawZDeg =
     parsedZ !== null && Number.isFinite(parsedZ) && parsedZ > 0 && parsedZ < 180
       ? parsedZ
       : 90;
+  const zDeg = Math.min(179.9, Math.max(0.1, rawZDeg));
   const zRad = (zDeg * Math.PI) / 180;
-  const dh = Number((100 * g * Math.sin(zRad) * Math.sin(zRad)).toFixed(2));
+
+  let dh = 0;
+  if (Number.isFinite(row.horizontalDistM) && row.horizontalDistM > 0) {
+    dh = Number(Math.abs(row.horizontalDistM).toFixed(2));
+  } else if (
+    Number.isFinite(row.signedDistFromStationM) &&
+    row.signedDistFromStationM !== 0
+  ) {
+    dh = Number(Math.abs(row.signedDistFromStationM).toFixed(2));
+  } else {
+    // Fallback retroativo apenas para projetos antigos salvos com estádia FS/FI
+    const g = Math.max(0, (Number(row.fsM) || 0) - (Number(row.fiM) || 0));
+    dh = Number((100 * g * Math.sin(zRad) * Math.sin(zRad)).toFixed(2));
+  }
+
   const signedDistFromStationM = Number(
     (row.sightKind === 'RE' ? -dh : dh).toFixed(2),
   );
   const hi = Number(row.instrumentHeightM) || 0;
   const fm = Number(row.fmM) || 0;
-  const deltaZM = Number((50 * g * Math.sin(2 * zRad) + hi - fm).toFixed(3));
+  const cotZ = Math.abs(zDeg - 90) < 1e-6 ? 0 : 1 / Math.tan(zRad);
+  const deltaZM = Number((Math.abs(dh) * cotZ + hi - fm).toFixed(3));
   const elevationM = Number(((Number(stationElevationM) || 0) + deltaZM).toFixed(2));
   return {
     ...row,
@@ -209,8 +224,8 @@ export function createDefaultLtParallelismPrordrRows(params: {
       fsM: Number((1.5 + g / 2).toFixed(3)),
       fmM: 1.5,
       fiM: Number((1.5 - g / 2).toFixed(3)),
-      horizontalDistM: 0,
-      signedDistFromStationM: 0,
+      horizontalDistM: s.distM,
+      signedDistFromStationM: s.sightKind === 'RE' ? -s.distM : s.distM,
       deltaZM: 0,
       elevationM: stElev,
     };
@@ -690,7 +705,7 @@ function drawCrossSectionProfilePdf(
   doc.setTextColor(metrics.isOutsideStrip ? 22 : 220, metrics.isOutsideStrip ? 163 : 38, metrics.isOutsideStrip ? 74 : 38);
   doc.text(
     metrics.isOutsideStrip
-      ? `Folga: ${fmtPtBr(metrics.distToStripLimitM)} m`
+      ? `Afast. Livre: ${fmtPtBr(metrics.distToStripLimitM)} m`
       : `INVADE: ${fmtPtBr(Math.abs(metrics.distToStripLimitM))} m`,
     (xPoste + xStripLeft) / 2,
     dimY1 - 1.0,
@@ -828,10 +843,8 @@ export function generateLtParallelismPdfBlob(
           'Tipo',
           'Hz (DM)',
           'Z (DM)',
-          'FS (m)',
           'FM (m)',
-          'FI (m)',
-          'Dist. (m)',
+          'DH / Dist. (m)',
           'dZ (m)',
           'Cota Z (m)',
         ],
@@ -845,9 +858,7 @@ export function generateLtParallelismPdfBlob(
           r.sightKind === 'RE' ? 'Re' : 'Vante',
           r.hzDms,
           r.zenithDms,
-          r.fsM.toFixed(3),
           r.fmM.toFixed(3),
-          r.fiM.toFixed(3),
           r.signedDistFromStationM.toFixed(2),
           r.deltaZM.toFixed(3),
           r.elevationM.toFixed(2),
