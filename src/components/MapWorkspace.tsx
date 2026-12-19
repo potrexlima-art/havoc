@@ -317,6 +317,8 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
   const [showLayerMenu, setShowLayerMenu] = useState(false);
   const [showOfflinePanel, setShowOfflinePanel] = useState(false);
   const [offlineStatusLabel, setOfflineStatusLabel] = useState<string | null>(null);
+  const [offlinePreviewBounds, setOfflinePreviewBounds] = useState<OfflineBounds | null>(null);
+  const offlineRectLayerRef = useRef<L.Rectangle | null>(null);
   const hasResolvedInitialViewRef = useRef(false);
   const userMovedMapRef = useRef(false);
   const projectIdRef = useRef(projectId);
@@ -343,7 +345,50 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
 
   const handleCloseOfflinePanel = useCallback(() => {
     setShowOfflinePanel(false);
+    setOfflinePreviewBounds(null);
   }, []);
+
+  const handleFocusOfflineBounds = useCallback((b: OfflineBounds) => {
+    const map = mapRef.current;
+    if (!map) return;
+    map.fitBounds(
+      [
+        [b.south, b.west],
+        [b.north, b.east],
+      ],
+      { padding: [24, 24] },
+    );
+  }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (offlineRectLayerRef.current) {
+      offlineRectLayerRef.current.remove();
+      offlineRectLayerRef.current = null;
+    }
+    if (!map || !mapReady || !offlinePreviewBounds) return;
+    const rect = L.rectangle(
+      [
+        [offlinePreviewBounds.south, offlinePreviewBounds.west],
+        [offlinePreviewBounds.north, offlinePreviewBounds.east],
+      ],
+      {
+        color: '#F59E0B',
+        weight: 2,
+        dashArray: '6 4',
+        fillColor: '#F59E0B',
+        fillOpacity: 0.08,
+        interactive: false,
+      },
+    ).addTo(map);
+    offlineRectLayerRef.current = rect;
+    return () => {
+      rect.remove();
+      if (offlineRectLayerRef.current === rect) {
+        offlineRectLayerRef.current = null;
+      }
+    };
+  }, [mapReady, offlinePreviewBounds]);
   const [captureMode, setCaptureMode] = useState<CaptureMode>('GPS_RTK');
   const [manualTarget, setManualTarget] = useState<ManualTargetKind>('POLE');
   const [textToolActive, setTextToolActive] = useState(false);
@@ -1853,6 +1898,8 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
               boundsVersion={boundsVersion}
               satelliteProvider={settings.satelliteProvider ?? 'GOOGLE_HYBRID'}
               baseLayer={settings.baseLayer}
+              onPreviewBoundsChange={setOfflinePreviewBounds}
+              onFocusBounds={handleFocusOfflineBounds}
               onBusyChange={handleOfflineBusyChange}
             />
           )}

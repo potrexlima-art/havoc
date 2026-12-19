@@ -50,7 +50,26 @@ export interface OfflineDownloadProgress {
   total: number;
   bytesDownloaded: number;
   cancelled: boolean;
+  paused?: boolean;
+  failedTasks?: OfflineTileTask[];
 }
+
+export interface OfflineCachePackage {
+  id: string;
+  name: string;
+  projectName?: string;
+  createdAt: string;
+  minZoom: number;
+  maxZoom: number;
+  mode: OfflineDownloadMode;
+  satelliteProvider: SatelliteProvider;
+  bounds: OfflineBounds;
+  tileKeys: string[];
+  tileCount: number;
+  estimatedBytes: number;
+}
+
+const OFFLINE_PACKAGES_STORAGE_KEY = 'havoc_offline_map_packages_v1';
 
 interface TileRecord {
   key: string;
@@ -397,6 +416,13 @@ export async function clearOfflineTileCache(
     });
     knownCachedTileKeys?.clear();
     passiveSaveQueue.clear();
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(OFFLINE_PACKAGES_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
     return;
   }
 
@@ -423,6 +449,98 @@ export async function clearOfflineTileCache(
       passiveSaveQueue.delete(key);
     }
   });
+}
+
+export async function deleteOfflineTileKeys(keys: string[]): Promise<number> {
+  if (keys.length === 0) return 0;
+  try {
+    const db = await openOfflineTilesDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_TILES, STORE_META], 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('Erro ao remover blocos offline.'));
+      const tileStore = tx.objectStore(STORE_TILES);
+      const metaStore = tx.objectStore(STORE_META);
+      for (const key of keys) {
+        tileStore.delete(key);
+        metaStore.delete(key);
+        knownCachedTileKeys?.delete(key);
+        passiveSaveQueue.delete(key);
+      }
+    });
+    return keys.length;
+  } catch {
+    return 0;
+  }
+}
+
+export function listOfflinePackages(): OfflineCachePackage[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(OFFLINE_PACKAGES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed as OfflineCachePackage[];
+  } catch {
+    return [];
+  }
+}
+
+function writeOfflinePackages(pkgs: OfflineCachePackage[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(OFFLINE_PACKAGES_STORAGE_KEY, JSON.stringify(pkgs));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function saveOfflinePackage(pkg: OfflineCachePackage): OfflineCachePackage[] {
+  const existing = listOfflinePackages().filter((p) => p.id !== pkg.id);
+  const next = [pkg, ...existing];
+  writeOfflinePackages(next);
+  return next;
+}
+
+export async function deleteOfflinePackage(packageId: string): Promise<{
+  deletedTiles: number;
+  remainingPackages: OfflineCachePackage[];
+}> {
+  const all = listOfflinePackages();
+  const target = all.find((p) => p.id === packageId);
+  const remainingPackages = all.filter((p) => p.id !== packageId);
+  if (!target) {
+    return { deletedTiles: 0, remainingPackages: all };
+  }
+
+  const stillReferenced = new Set<string>();
+  for (const pkg of remainingPackages) {
+    for (const k of pkg.tileKeys) {
+      stillReferenced.add(k);
+    }
+  }
+  const exclusiveKeys = target.tileKeys.filter((k) => !stillReferenced.has(k));
+  const deletedTiles = await deleteOfflineTileKeys(exclusiveKeys);
+  writeOfflinePackages(remainingPackages);
+  return { deletedTiles, remainingPackages };
+}
+
+export function computeBoundsDimensionsKm(bounds: OfflineBounds): {
+  widthKm: number;
+  heightKm: number;
+  areaKm2: number;
+} {
+  const avgLatRad = (((bounds.north + bounds.south) / 2) * Math.PI) / 180;
+  const latDegKm = 111.32;
+  const lngDegKm = 111.32 * Math.max(0.05, Math.cos(avgLatRad));
+  const heightKm = Math.max(0, Math.abs(bounds.north - bounds.south) * latDegKm);
+  const widthKm = Math.max(0, Math.abs(bounds.east - bounds.west) * lngDegKm);
+  return {
+    widthKm: Number(widthKm.toFixed(2)),
+    heightKm: Number(heightKm.toFixed(2)),
+    areaKm2: Number((widthKm * heightKm).toFixed(2)),
+  };
 }
 
 export function resolveTileUrl(
@@ -504,8 +622,10 @@ export function computeRegionTilePlan(params: {
   minZoom?: number;
   targetMaxZoom?: number;
 }): OfflineRegionPlan {
-  const minZoom = params.minZoom ?? 13;
-  const targetMaxZoom = params.targetMaxZoom ?? 19;
+  const rawMinZoom = params.minZoom ?? 14;
+  const minZoom = Math.max(10, Math.min(18, Math.round(rawMinZoom)));
+  const rawMaxZoom = params.targetMaxZoom ?? 18;
+  const targetMaxZoom = Math.max(minZoom, Math.min(18, Math.round(rawMaxZoom)));
 
   const satSpec =
     SATELLITE_PROVIDERS[params.satelliteProvider] ??
@@ -514,8 +634,12 @@ export function computeRegionTilePlan(params: {
   const includeSat = params.mode === 'sat' || params.mode === 'both';
   const includeMap = params.mode === 'map' || params.mode === 'both';
 
-  let satMaxZoom = includeSat ? Math.min(targetMaxZoom, satSpec.maxNativeZoom) : minZoom;
-  let mapMaxZoom = includeMap ? Math.min(targetMaxZoom, 19) : minZoom;
+  let satMaxZoom = includeSat
+    ? Math.max(minZoom, Math.min(targetMaxZoom, satSpec.maxNativeZoom))
+    : minZoom;
+  let mapMaxZoom = includeMap
+    ? Math.max(minZoom, Math.min(targetMaxZoom, 18))
+    : minZoom;
 
   let effectiveMaxZoom = Math.max(
     minZoom,
@@ -627,12 +751,14 @@ export async function downloadTilesBatch(
     concurrency?: number;
     delayMs?: number;
     signal?: AbortSignal;
+    isPaused?: () => boolean;
     onProgress?: (progress: OfflineDownloadProgress) => void;
   } = {},
 ): Promise<OfflineDownloadProgress> {
   const concurrency = Math.max(1, Math.min(8, options.concurrency ?? 4));
   const delayMs = options.delayMs ?? 50;
   const signal = options.signal;
+  const failedTasks: OfflineTileTask[] = [];
 
   const progress: OfflineDownloadProgress = {
     completed: 0,
@@ -642,10 +768,12 @@ export async function downloadTilesBatch(
     total: tasks.length,
     bytesDownloaded: 0,
     cancelled: false,
+    paused: false,
+    failedTasks,
   };
 
   if (tasks.length === 0) {
-    options.onProgress?.({ ...progress });
+    options.onProgress?.({ ...progress, failedTasks: [...failedTasks] });
     return progress;
   }
 
@@ -657,7 +785,7 @@ export async function downloadTilesBatch(
     const now = performance.now();
     if (force || now - lastEmitAt >= 90) {
       lastEmitAt = now;
-      options.onProgress({ ...progress });
+      options.onProgress({ ...progress, failedTasks: [...failedTasks] });
     }
   };
 
@@ -667,8 +795,26 @@ export async function downloadTilesBatch(
     while (true) {
       if (signal?.aborted) {
         progress.cancelled = true;
+        progress.paused = false;
         return;
       }
+      while (options.isPaused?.() && !signal?.aborted) {
+        if (!progress.paused) {
+          progress.paused = true;
+          emitProgress(true);
+        }
+        await sleepWithAbort(150, signal);
+      }
+      if (signal?.aborted) {
+        progress.cancelled = true;
+        progress.paused = false;
+        return;
+      }
+      if (progress.paused) {
+        progress.paused = false;
+        emitProgress(true);
+      }
+
       const index = cursor;
       cursor += 1;
       if (index >= tasks.length) return;
@@ -685,6 +831,7 @@ export async function downloadTilesBatch(
 
         const res = await fetch(task.url, { mode: 'cors', signal });
         if (!res.ok) {
+          failedTasks.push(task);
           progress.failed += 1;
           progress.completed += 1;
           emitProgress();
@@ -694,6 +841,7 @@ export async function downloadTilesBatch(
 
         const blob = await res.blob();
         if (!isValidTileBlob(blob)) {
+          failedTasks.push(task);
           progress.failed += 1;
           progress.completed += 1;
           emitProgress();
@@ -710,8 +858,10 @@ export async function downloadTilesBatch(
       } catch {
         if (signal?.aborted) {
           progress.cancelled = true;
+          progress.paused = false;
           return;
         }
+        failedTasks.push(task);
         progress.failed += 1;
         progress.completed += 1;
         emitProgress();
@@ -726,6 +876,8 @@ export async function downloadTilesBatch(
   if (signal?.aborted) {
     progress.cancelled = true;
   }
+  progress.paused = false;
+  progress.failedTasks = [...failedTasks];
   emitProgress(true);
   return progress;
 }
