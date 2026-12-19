@@ -116,6 +116,57 @@ export function createDefaultHighwayProfilePoints(
  * Recalcula DH, distância com sinal (Ré negativa / Vante positiva), ΔZ e cota Z
  * de uma visada de Estação Total (PRORDR) na Faixa DER/DNIT.
  */
+export function derivePrordrStadiaPatchFromDist(
+  row: {
+    sightKind: 'RE' | 'VANTE';
+    zenithDms: string;
+    fmM: number;
+    hzDms: string;
+  },
+  rawDistInput: number,
+): {
+  sightKind: 'RE' | 'VANTE';
+  hzDms: string;
+  fsM: number;
+  fmM: number;
+  fiM: number;
+  horizontalDistM: number;
+  signedDistFromStationM: number;
+} {
+  const numeric = Number.isFinite(rawDistInput) ? rawDistInput : 0;
+  const nextSightKind: 'RE' | 'VANTE' =
+    numeric < 0 ? 'RE' : numeric > 0 ? 'VANTE' : row.sightKind;
+  const absDist = Math.abs(numeric);
+  const parsedZ = parseDmToDeg(row.zenithDms);
+  const zDeg =
+    parsedZ !== null && Number.isFinite(parsedZ) && parsedZ > 0 && parsedZ < 180
+      ? parsedZ
+      : 90;
+  const sinZ = Math.max(0.05, Math.sin((zDeg * Math.PI) / 180));
+  const g = absDist / (100 * sinZ * sinZ);
+  const baseFm = Number.isFinite(Number(row.fmM)) && Number(row.fmM) > 0 ? Number(row.fmM) : 1.5;
+  const fmM = Number(Math.max(baseFm, g / 2).toFixed(4));
+  const fsM = Number((fmM + g / 2).toFixed(4));
+  const fiM = Number(Math.max(0, fmM - g / 2).toFixed(4));
+  const hzDms =
+    nextSightKind !== row.sightKind
+      ? nextSightKind === 'RE'
+        ? "00°00'"
+        : "180°00'"
+      : row.hzDms;
+  return {
+    sightKind: nextSightKind,
+    hzDms,
+    fsM,
+    fmM,
+    fiM,
+    horizontalDistM: Number(absDist.toFixed(2)),
+    signedDistFromStationM: Number(
+      (nextSightKind === 'RE' ? -absDist : absDist).toFixed(2),
+    ),
+  };
+}
+
 export function computeHighwayPrordrSightRow(
   row: HighwayPrordrSightRow,
   stationElevationM: number,

@@ -401,12 +401,26 @@ export const CEMIG_EXTENDED_CAD_BLOCKS: CemigBlockDefinition[] = [
     dxfLayer: 'REDE_BT',
     defaultLabel: 'FT BT Nova',
   },
+  {
+    kind: 'FLY_TAP_MT_BT',
+    category: 'MANOBRA_IP',
+    name: 'Fly-Tap MT × BT (Derivação no Vão)',
+    shortLabel: 'Fly-Tap MT×BT',
+    defaultStatus: 'IMPLANTAR',
+    dxfBlockName: 'FLY_TAP_MT_BT',
+    dxfLayer: 'REDE_MT',
+    defaultLabel: 'FT MT×BT Nova',
+  },
 ];
 
 export function isFlyTapBlockKind(
   kind: CemigBlockKind,
-): kind is 'FLY_TAP_MT' | 'FLY_TAP_BT' {
-  return kind === 'FLY_TAP_MT' || kind === 'FLY_TAP_BT';
+): kind is 'FLY_TAP_MT' | 'FLY_TAP_BT' | 'FLY_TAP_MT_BT' {
+  return (
+    kind === 'FLY_TAP_MT' ||
+    kind === 'FLY_TAP_BT' ||
+    kind === 'FLY_TAP_MT_BT'
+  );
 }
 
 export function resolveFlyTapStatusColor(status: PoleStatus): string {
@@ -442,10 +456,15 @@ export function resolveFlyTapStatusRgb(
 }
 
 export function formatDefaultFlyTapLabel(
-  kind: 'FLY_TAP_MT' | 'FLY_TAP_BT',
+  kind: 'FLY_TAP_MT' | 'FLY_TAP_BT' | 'FLY_TAP_MT_BT',
   status: PoleStatus,
 ): string {
-  const lvl = kind === 'FLY_TAP_MT' ? 'MT' : 'BT';
+  const lvl =
+    kind === 'FLY_TAP_MT_BT'
+      ? 'MT×BT'
+      : kind === 'FLY_TAP_MT'
+        ? 'MT'
+        : 'BT';
   if (status === 'EXISTENTE') return `FT ${lvl} Exist.`;
   if (status === 'IMPLANTAR') return `FT ${lvl} Nova`;
   if (status === 'RETIRAR') return `FT ${lvl} Ret.`;

@@ -1955,11 +1955,19 @@ export const CemigBlockSymbol: React.FC<{
           </text>
         </g>
       )}
-      {(kind === 'FLY_TAP_MT' || kind === 'FLY_TAP_BT') && (
+      {(kind === 'FLY_TAP_MT' ||
+        kind === 'FLY_TAP_BT' ||
+        kind === 'FLY_TAP_MT_BT') && (
         <circle
           cx={0}
           cy={0}
-          r={kind === 'FLY_TAP_MT' ? 5.2 : 4.2}
+          r={
+            kind === 'FLY_TAP_MT_BT'
+              ? 5.4
+              : kind === 'FLY_TAP_MT'
+                ? 5.2
+                : 4.2
+          }
           fill={resolveFlyTapStatusColor(status)}
           stroke="#FFFFFF"
           strokeWidth={1.35}
@@ -1971,7 +1979,8 @@ export const CemigBlockSymbol: React.FC<{
         kind !== 'FLUXO_CIRCUITO' &&
         kind !== 'SETA_NORTE' &&
         kind !== 'FLY_TAP_MT' &&
-        kind !== 'FLY_TAP_BT' && (
+        kind !== 'FLY_TAP_BT' &&
+        kind !== 'FLY_TAP_MT_BT' && (
           <text
             x={0}
             y={20}

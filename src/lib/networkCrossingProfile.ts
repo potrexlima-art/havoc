@@ -296,6 +296,113 @@ export function computeNetworkCrossingMetrics(
   };
 }
 
+export interface NetworkCrossingFlyTapMarker {
+  recordId: string;
+  easting: number;
+  northing: number;
+  levelLabel: 'MT' | 'BT' | 'MT × BT';
+  status: NetworkCrossingStatus;
+  statusLabel: string;
+  defaultLabel: string;
+}
+
+function segmentIntersection2D(
+  a1: { easting: number; northing: number },
+  a2: { easting: number; northing: number },
+  b1: { easting: number; northing: number },
+  b2: { easting: number; northing: number },
+): { easting: number; northing: number } | null {
+  const dx1 = a2.easting - a1.easting;
+  const dy1 = a2.northing - a1.northing;
+  const dx2 = b2.easting - b1.easting;
+  const dy2 = b2.northing - b1.northing;
+  const denom = dx1 * dy2 - dy1 * dx2;
+  if (Math.abs(denom) < 1e-6) return null;
+  const t = ((b1.easting - a1.easting) * dy2 - (b1.northing - a1.northing) * dx2) / denom;
+  const u = ((b1.easting - a1.easting) * dy1 - (b1.northing - a1.northing) * dx1) / denom;
+  if (t >= -0.05 && t <= 1.05 && u >= -0.05 && u <= 1.05) {
+    return {
+      easting: Number((a1.easting + t * dx1).toFixed(3)),
+      northing: Number((a1.northing + t * dy1).toFixed(3)),
+    };
+  }
+  return null;
+}
+
+export function resolveNetworkCrossingFlyTapMarker(
+  record: NetworkCrossingRecord,
+  points: SurveyPoint[],
+): NetworkCrossingFlyTapMarker | null {
+  if (!record.hasFlyTap) return null;
+  const uO = points.find((p) => p.id === record.upperOriginPointId);
+  const uD = points.find((p) => p.id === record.upperDestinationPointId);
+  const lO = points.find((p) => p.id === record.lowerOriginPointId);
+  const lD = points.find((p) => p.id === record.lowerDestinationPointId);
+
+  let pos: { easting: number; northing: number } | null = null;
+  if (uO && uD && lO && lD) {
+    pos = segmentIntersection2D(uO, uD, lO, lD);
+    if (!pos) {
+      pos = {
+        easting: Number(((uO.easting + uD.easting + lO.easting + lD.easting) / 4).toFixed(3)),
+        northing: Number(((uO.northing + uD.northing + lO.northing + lD.northing) / 4).toFixed(3)),
+      };
+    }
+  } else if (uO && uD) {
+    pos = {
+      easting: Number(((uO.easting + uD.easting) / 2).toFixed(3)),
+      northing: Number(((uO.northing + uD.northing) / 2).toFixed(3)),
+    };
+  } else if (lO && lD) {
+    pos = {
+      easting: Number(((lO.easting + lD.easting) / 2).toFixed(3)),
+      northing: Number(((lO.northing + lD.northing) / 2).toFixed(3)),
+    };
+  } else if (record.phases.length > 0) {
+    const mid = record.phases[Math.floor(record.phases.length / 2)];
+    if (mid.easting || mid.northing) {
+      pos = { easting: mid.easting, northing: mid.northing };
+    }
+  }
+  if (!pos) return null;
+
+  const levelLabel: 'MT' | 'BT' | 'MT × BT' =
+    record.upperNetworkLevel === record.lowerNetworkLevel
+      ? record.upperNetworkLevel
+      : 'MT × BT';
+  const status: NetworkCrossingStatus =
+    record.upperNetworkStatus === 'IMPLANTAR' || record.lowerNetworkStatus === 'IMPLANTAR'
+      ? 'IMPLANTAR'
+      : record.upperNetworkStatus === 'RETIRAR' || record.lowerNetworkStatus === 'RETIRAR'
+        ? 'RETIRAR'
+        : 'EXISTENTE';
+  const statusLabel = formatNetworkCrossingStatusLabel(status);
+  const shortStatus =
+    status === 'IMPLANTAR' ? 'Nova' : status === 'RETIRAR' ? 'Ret.' : 'Exist.';
+
+  return {
+    recordId: record.id,
+    easting: pos.easting,
+    northing: pos.northing,
+    levelLabel,
+    status,
+    statusLabel,
+    defaultLabel: `FT ${levelLabel} ${shortStatus}`,
+  };
+}
+
+export function resolveNormalizedCrossingTitle(
+  record: Pick<NetworkCrossingRecord, 'title' | 'upperNetworkLevel' | 'lowerNetworkLevel'>,
+): string {
+  const realPair = `${record.upperNetworkLevel} × ${record.lowerNetworkLevel}`;
+  const raw = (record.title || '').trim();
+  if (!raw) return `Travessia ${realPair}`;
+  return raw.replace(
+    /Travessia\s+(MT|BT)\s*[×xX]\s*(MT|BT)/i,
+    `Travessia ${realPair}`,
+  );
+}
+
 function drawCrossingHeader(
   doc: jsPDF,
   title: string,
@@ -343,13 +450,48 @@ export function generateNetworkCrossingPdfBlob(
   const compliant =
     metrics.orderedPhases.length > 0 ? metrics.isCompliant : record.isCompliant;
 
-  const title = `RELATÓRIO TÉCNICO DE TRAVESSIA DE REDES (${record.upperNetworkLevel} × ${record.lowerNetworkLevel}) — ${record.title}`;
-  const subtitle = `Serviço: ${project.name} | ${flyTapLabel} | Ângulo: ${record.crossingAngleDeg}° | ${formatWeatherReportSummary(project, weather)}`;
+  const realPair = `${record.upperNetworkLevel} × ${record.lowerNetworkLevel}`;
+  const displayTitle = resolveNormalizedCrossingTitle(record);
+  const netBothLabel =
+    record.upperNetworkLevel === record.lowerNetworkLevel
+      ? `${record.upperNetworkLevel} (${realPair})`
+      : 'MT × BT (Ambos)';
+  const combinedStatusLabel =
+    record.upperNetworkStatus === record.lowerNetworkStatus
+      ? formatNetworkCrossingStatusLabel(record.upperNetworkStatus)
+      : `Sup: ${formatNetworkCrossingStatusLabel(record.upperNetworkStatus)} | Inf: ${formatNetworkCrossingStatusLabel(record.lowerNetworkStatus)}`;
+
+  const title = `RELATÓRIO TÉCNICO DE TRAVESSIA ${realPair} — ${displayTitle}`;
+  const subtitle = `Serviço: ${project.name} | Rede: ${netBothLabel} | ${flyTapLabel} | Status: ${combinedStatusLabel} | Ângulo: ${record.crossingAngleDeg}° | ${formatWeatherReportSummary(project, weather)}`;
   const startY = drawCrossingHeader(doc, title, subtitle);
   let lastHeaderPage = 1;
 
+  // Faixa destacada de identificação (Fly-Tap • MT/BT/Ambos • Status)
+  const ftRgb: [number, number, number] =
+    record.upperNetworkStatus === 'IMPLANTAR' || record.lowerNetworkStatus === 'IMPLANTAR'
+      ? [239, 68, 68]
+      : record.upperNetworkStatus === 'RETIRAR' || record.lowerNetworkStatus === 'RETIRAR'
+        ? [22, 163, 74]
+        : [15, 23, 42];
+  doc.setFillColor(record.hasFlyTap ? 245 : 241, record.hasFlyTap ? 243 : 245, record.hasFlyTap ? 255 : 249);
+  doc.setDrawColor(record.hasFlyTap ? 124 : 148, record.hasFlyTap ? 58 : 163, record.hasFlyTap ? 237 : 184);
+  doc.setLineWidth(0.35);
+  doc.roundedRect(12, startY - 2, 273, 7.2, 1.0, 1.0, 'FD');
+  if (record.hasFlyTap) {
+    doc.setFillColor(...ftRgb);
+    doc.circle(16.2, startY + 1.6, 1.4, 'F');
+  }
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.6);
+  doc.setTextColor(15, 23, 42);
+  doc.text(
+    `MODO: ${flyTapLabel}   •   REDE: ${netBothLabel}   •   STATUS: ${combinedStatusLabel}`,
+    record.hasFlyTap ? 19.5 : 15.5,
+    startY + 2.7,
+  );
+
   autoTable(doc, {
-    startY,
+    startY: startY + 7.2,
     margin: { top: startY, bottom: 16, left: 12, right: 12 },
     rowPageBreak: 'avoid',
     head: [
@@ -404,11 +546,108 @@ export function generateNetworkCrossingPdfBlob(
     },
   });
 
-  // Gráfico Vetorial do Perfil do Cruzamento destacando ΔV e Fly-Tap
-  let curY = getLastAutoTableY(doc, startY + 26) + 4;
-  const boxX = 12;
-  const boxW = 273;
-  const boxH = 58;
+  // Painel gráfico duplo: Mini-Croqui de Localização (esquerda) + Perfil com Postes & ΔV (direita)
+  let curY = getLastAutoTableY(doc, startY + 32) + 4;
+  const boxH = 62;
+
+  // --- Esquerda: Mini-Croqui / Esquema de Localização (106mm x 62mm) ---
+  const mapX = 12;
+  const mapW = 106;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.35);
+  doc.rect(mapX, curY, mapW, boxH, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(15, 23, 42);
+  drawFittedSingleLineText(
+    doc,
+    `MINI-CROQUI — ${record.hasFlyTap ? 'FLY-TAP' : 'CRUZAMENTO'} (${realPair})`,
+    mapX + 3,
+    curY + 5,
+    mapW - 6,
+    6.8,
+    4.8,
+  );
+
+  const mCx = mapX + mapW / 2;
+  const mCy = curY + 32;
+  const crossRad =
+    ((90 - Math.max(15, Math.min(90, Number(record.crossingAngleDeg) || 90))) * Math.PI) /
+    180;
+  const halfSpan = 36;
+  const supCol: [number, number, number] =
+    record.upperNetworkStatus === 'IMPLANTAR'
+      ? [239, 68, 68]
+      : record.upperNetworkStatus === 'RETIRAR'
+        ? [22, 163, 74]
+        : [15, 23, 42];
+  const infCol: [number, number, number] =
+    record.lowerNetworkStatus === 'IMPLANTAR'
+      ? [239, 68, 68]
+      : record.lowerNetworkStatus === 'RETIRAR'
+        ? [22, 163, 74]
+        : [37, 99, 235];
+
+  // Vão Superior horizontal
+  doc.setDrawColor(...supCol);
+  doc.setLineWidth(0.85);
+  doc.line(mCx - halfSpan, mCy, mCx + halfSpan, mCy);
+  doc.setFillColor(255, 255, 255);
+  doc.circle(mCx - halfSpan, mCy, 1.8, 'FD');
+  doc.circle(mCx + halfSpan, mCy, 1.8, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(4.9);
+  doc.setTextColor(...supCol);
+  doc.text(upperOrigin?.code || 'Orig. Sup.', mCx - halfSpan, mCy - 3, { align: 'center' });
+  doc.text(upperDest?.code || 'Dest. Sup.', mCx + halfSpan, mCy - 3, { align: 'center' });
+
+  // Vão Inferior cruzando no ângulo informado
+  const dxInf = Math.sin(crossRad) * 20;
+  const dyInf = Math.cos(crossRad) * 20;
+  doc.setDrawColor(...infCol);
+  doc.setLineWidth(0.85);
+  doc.line(mCx - dxInf, mCy - dyInf, mCx + dxInf, mCy + dyInf);
+  doc.setFillColor(255, 255, 255);
+  doc.circle(mCx - dxInf, mCy - dyInf, 1.8, 'FD');
+  doc.circle(mCx + dxInf, mCy + dyInf, 1.8, 'FD');
+  doc.setTextColor(...infCol);
+  doc.text(lowerOrigin?.code || 'Orig. Inf.', mCx - dxInf + 3.5, mCy - dyInf + 0.8, { align: 'left' });
+  doc.text(lowerDest?.code || 'Dest. Inf.', mCx + dxInf + 3.5, mCy + dyInf + 0.8, { align: 'left' });
+
+  // Ponto central: bolinha preenchida para Fly-Tap ou × para apenas cruzamento
+  if (record.hasFlyTap) {
+    doc.setFillColor(255, 255, 255);
+    doc.circle(mCx, mCy, 2.7, 'F');
+    doc.setFillColor(...ftRgb);
+    doc.circle(mCx, mCy, 2.1, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(5.0);
+    doc.setTextColor(...ftRgb);
+    doc.text(`FLY-TAP (${netBothLabel})`, mCx, mCy + 6.5, { align: 'center' });
+  } else {
+    doc.setDrawColor(100, 116, 139);
+    doc.setLineWidth(0.6);
+    doc.line(mCx - 2, mCy - 2, mCx + 2, mCy + 2);
+    doc.line(mCx + 2, mCy - 2, mCx - 2, mCy + 2);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(4.7);
+    doc.setTextColor(71, 85, 105);
+    doc.text('CRUZAMENTO', mCx, mCy + 6.5, { align: 'center' });
+  }
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(4.7);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    `Âng.: ${record.crossingAngleDeg}° | Sup.: ${formatNetworkCrossingStatusLabel(record.upperNetworkStatus)} | Inf.: ${formatNetworkCrossingStatusLabel(record.lowerNetworkStatus)}`,
+    mapX + mapW / 2,
+    curY + boxH - 2.6,
+    { align: 'center' },
+  );
+
+  // --- Direita: Perfil Vertical com Postes Origem/Destino, Alturas e ΔV (163mm x 62mm) ---
+  const boxX = 122;
+  const boxW = 163;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(148, 163, 184);
   doc.rect(boxX, curY, boxW, boxH, 'FD');
@@ -417,33 +656,33 @@ export function generateNetworkCrossingPdfBlob(
   doc.setTextColor(15, 23, 42);
   drawFittedSingleLineText(
     doc,
-    `PERFIL DO CRUZAMENTO — SUP. ${record.upperNetworkLevel} (${upperSpanText}) × INF. ${record.lowerNetworkLevel} (${lowerSpanText}) • ${flyTapLabel}`,
-    boxX + 4,
-    curY + 5.5,
-    190,
-    7.3,
-    5.0,
+    `PERFIL COM POSTES — ${realPair} (${upperSpanText})`,
+    boxX + 3.5,
+    curY + 5,
+    98,
+    6.7,
+    4.6,
   );
   doc.setTextColor(compliant ? 22 : 220, compliant ? 163 : 38, compliant ? 74 : 38);
   drawFittedSingleLineText(
     doc,
-    `ΔV Mín.: ${minActual.toFixed(2)} m (Exig. ${metrics.minRequiredClearanceM.toFixed(2)} m) • ${compliant ? 'CONFORME' : 'CORRIGIR'}`,
-    boxX + boxW - 4,
-    curY + 5.5,
-    76,
-    7.0,
-    5.0,
+    `ΔV Mín.: ${minActual.toFixed(2)}m • ${compliant ? 'CONFORME' : 'CORRIGIR'}`,
+    boxX + boxW - 3.5,
+    curY + 5,
+    58,
+    6.5,
+    4.5,
     'right',
   );
 
   const groundY = curY + boxH - 11;
   doc.setDrawColor(100, 116, 139);
   doc.setLineWidth(0.5);
-  doc.line(boxX + 10, groundY, boxX + boxW - 10, groundY);
+  doc.line(boxX + 8, groundY, boxX + boxW - 8, groundY);
 
   if (metrics.orderedPhases.length === 0) {
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.2);
+    doc.setFontSize(7.6);
     doc.setTextColor(100, 116, 139);
     doc.text(
       'Nenhum cabo/fase mantido neste cruzamento.',
@@ -468,20 +707,33 @@ export function generateNetworkCrossingPdfBlob(
       14,
       ...sorted.map((p) => Math.max(p.upperCableHeightM, p.lowerCableHeightM) + 2.5),
     );
-    const toH = (h: number) => groundY - (h / maxRelH) * (boxH - 24);
+    const toH = (h: number) => groundY - (h / maxRelH) * (boxH - 25);
 
-    // Linha Rede Superior (âmbar) e Rede Inferior (azul)
     const firstYUp = toH(sorted[0].upperCableHeightM);
     const lastYUp = toH(sorted[sorted.length - 1].upperCableHeightM);
     const firstYLo = toH(sorted[0].lowerCableHeightM);
     const lastYLo = toH(sorted[sorted.length - 1].lowerCableHeightM);
 
-    doc.setDrawColor(217, 119, 6);
-    doc.setLineWidth(0.8);
+    // Postes Origem e Destino desenhados nas extremidades do perfil
+    const pLeftX = boxX + 12;
+    const pRightX = boxX + boxW - 12;
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(1.0);
+    doc.line(pLeftX, groundY, pLeftX, Math.min(firstYUp, firstYLo) - 1.5);
+    doc.line(pRightX, groundY, pRightX, Math.min(lastYUp, lastYLo) - 1.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(4.6);
+    doc.setTextColor(15, 23, 42);
+    doc.text(upperOrigin?.code || 'Orig.', pLeftX, groundY + 3.8, { align: 'center' });
+    doc.text(upperDest?.code || 'Dest.', pRightX, groundY + 3.8, { align: 'center' });
+
+    // Rede Superior
+    doc.setDrawColor(...supCol);
+    doc.setLineWidth(0.75);
     if (sorted.length === 1) {
-      doc.line(boxX + 16, firstYUp, boxX + boxW - 16, firstYUp);
+      doc.line(pLeftX, firstYUp, pRightX, firstYUp);
     } else {
-      doc.line(boxX + 16, firstYUp, toX(sorted[0].distFromStartM), firstYUp);
+      doc.line(pLeftX, firstYUp, toX(sorted[0].distFromStartM), firstYUp);
       for (let i = 1; i < sorted.length; i += 1) {
         doc.line(
           toX(sorted[i - 1].distFromStartM),
@@ -490,15 +742,16 @@ export function generateNetworkCrossingPdfBlob(
           toH(sorted[i].upperCableHeightM),
         );
       }
-      doc.line(toX(sorted[sorted.length - 1].distFromStartM), lastYUp, boxX + boxW - 16, lastYUp);
+      doc.line(toX(sorted[sorted.length - 1].distFromStartM), lastYUp, pRightX, lastYUp);
     }
 
-    doc.setDrawColor(37, 99, 235);
-    doc.setLineWidth(0.8);
+    // Rede Inferior
+    doc.setDrawColor(...infCol);
+    doc.setLineWidth(0.75);
     if (sorted.length === 1) {
-      doc.line(boxX + 16, firstYLo, boxX + boxW - 16, firstYLo);
+      doc.line(pLeftX, firstYLo, pRightX, firstYLo);
     } else {
-      doc.line(boxX + 16, firstYLo, toX(sorted[0].distFromStartM), firstYLo);
+      doc.line(pLeftX, firstYLo, toX(sorted[0].distFromStartM), firstYLo);
       for (let i = 1; i < sorted.length; i += 1) {
         doc.line(
           toX(sorted[i - 1].distFromStartM),
@@ -507,15 +760,8 @@ export function generateNetworkCrossingPdfBlob(
           toH(sorted[i].lowerCableHeightM),
         );
       }
-      doc.line(toX(sorted[sorted.length - 1].distFromStartM), lastYLo, boxX + boxW - 16, lastYLo);
+      doc.line(toX(sorted[sorted.length - 1].distFromStartM), lastYLo, pRightX, lastYLo);
     }
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(5.2);
-    doc.setTextColor(180, 83, 9);
-    doc.text(`SUP ${record.upperNetworkLevel}`, boxX + 16, Math.max(curY + 10, firstYUp - 2), { align: 'left' });
-    doc.setTextColor(37, 99, 235);
-    doc.text(`INF ${record.lowerNetworkLevel}`, boxX + 16, Math.min(groundY - 1.5, firstYLo + 3.8), { align: 'left' });
 
     sorted.forEach((p, idx) => {
       const px = toX(p.distFromStartM);
@@ -523,41 +769,39 @@ export function generateNetworkCrossingPdfBlob(
       const yLo = toH(p.lowerCableHeightM);
       const ok = p.verticalClearanceM >= metrics.minRequiredClearanceM;
 
-      // Seta / linha vertical destacando ΔV
       doc.setDrawColor(ok ? 22 : 220, ok ? 163 : 38, ok ? 74 : 38);
-      doc.setLineWidth(0.55);
+      doc.setLineWidth(0.5);
       doc.line(px, yUp, px, yLo);
 
-      // Fly-Tap: marca de derivação no vão central
       if (record.hasFlyTap && idx === Math.floor(sorted.length / 2)) {
-        doc.setFillColor(124, 58, 237);
-        doc.circle(px, yUp, 2.0, 'F');
-        doc.circle(px, yLo, 2.0, 'F');
+        doc.setFillColor(...ftRgb);
+        doc.circle(px, yUp, 1.7, 'F');
+        doc.circle(px, yLo, 1.7, 'F');
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(5.0);
-        doc.setTextColor(109, 40, 217);
-        doc.text('FLY-TAP', px + 3, (yUp + yLo) / 2 - 2.5, { align: 'left' });
+        doc.setFontSize(4.4);
+        doc.setTextColor(...ftRgb);
+        doc.text('FT', px + 2.4, (yUp + yLo) / 2 - 2.2, { align: 'left' });
       } else {
-        doc.setFillColor(217, 119, 6);
-        doc.circle(px, yUp, 1.4, 'F');
-        doc.setFillColor(37, 99, 235);
-        doc.circle(px, yLo, 1.4, 'F');
+        doc.setFillColor(...supCol);
+        doc.circle(px, yUp, 1.2, 'F');
+        doc.setFillColor(...infCol);
+        doc.circle(px, yLo, 1.2, 'F');
       }
 
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(5.3);
-      doc.setTextColor(180, 83, 9);
-      doc.text(`${p.upperCableHeightM.toFixed(2)}m`, px, Math.max(curY + 10, yUp - 2.2), { align: 'center' });
+      doc.setFontSize(4.7);
+      doc.setTextColor(...supCol);
+      doc.text(`${p.upperCableHeightM.toFixed(2)}m`, px, Math.max(curY + 10, yUp - 2.0), { align: 'center' });
       doc.setTextColor(ok ? 22 : 220, ok ? 163 : 38, ok ? 74 : 38);
-      doc.text(`ΔV=${p.verticalClearanceM.toFixed(2)}m`, px, (yUp + yLo) / 2 + 1, { align: 'center' });
-      doc.setTextColor(37, 99, 235);
-      doc.text(`${p.lowerCableHeightM.toFixed(2)}m`, px, Math.min(groundY - 1.5, yLo + 3.6), { align: 'center' });
+      doc.text(`ΔV=${p.verticalClearanceM.toFixed(2)}`, px, (yUp + yLo) / 2 + 0.9, { align: 'center' });
+      doc.setTextColor(...infCol);
+      doc.text(`${p.lowerCableHeightM.toFixed(2)}m`, px, Math.min(groundY - 1.5, yLo + 3.4), { align: 'center' });
 
       doc.setTextColor(51, 65, 85);
-      const shortLbl = p.label.length > 18 ? `${p.label.slice(0, 16)}…` : p.label;
+      const shortLbl = p.label.length > 13 ? `${p.label.slice(0, 11)}…` : p.label;
       doc.text(shortLbl, px, groundY + 4, { align: 'center' });
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(4.9);
+      doc.setFontSize(4.4);
       doc.text(`${p.distFromStartM.toFixed(2)}m`, px, groundY + 7.5, { align: 'center' });
     });
   }

@@ -1186,7 +1186,8 @@ export type CemigBlockKind =
   | 'FIM_REDE_R2'
   | 'FIM_REDE_S2'
   | 'FLY_TAP_MT'
-  | 'FLY_TAP_BT';
+  | 'FLY_TAP_BT'
+  | 'FLY_TAP_MT_BT';
 
 export interface PlacedCemigBlock {
   id: string;

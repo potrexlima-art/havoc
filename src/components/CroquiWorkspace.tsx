@@ -159,6 +159,7 @@ import {
   isFlyTapBlockKind,
   resolveFlyTapStatusColor,
 } from '../lib/cemigBlocksCatalog';
+import { resolveNetworkCrossingFlyTapMarker } from '../lib/networkCrossingProfile';
 import {
   buildPolylineSvgD,
   buildSmoothSvgPath,
@@ -6306,6 +6307,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                 ['FLY_TAP_MT', 'IMPLANTAR', 'Fly-Tap MT Nova', '#EF4444'],
                 ['FLY_TAP_BT', 'EXISTENTE', 'Fly-Tap BT Exist.', '#0F172A'],
                 ['FLY_TAP_BT', 'IMPLANTAR', 'Fly-Tap BT Nova', '#EF4444'],
+                ['FLY_TAP_MT_BT', 'EXISTENTE', 'Fly-Tap MT×BT Exist.', '#0F172A'],
+                ['FLY_TAP_MT_BT', 'IMPLANTAR', 'Fly-Tap MT×BT Nova', '#EF4444'],
               ] as const
             ).map(([k, st, lbl, dotColor]) => {
               const isAct =
@@ -6764,13 +6767,13 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   <div className="flex flex-wrap items-center gap-1 border-l border-slate-700 pl-2">
                     {isFlyTapBlockKind(manualBlk.kind) && (
                       <div className="flex items-center gap-0.5 mr-1">
-                        {(['FLY_TAP_MT', 'FLY_TAP_BT'] as const).map((ftKind) => (
+                        {(['FLY_TAP_MT', 'FLY_TAP_BT', 'FLY_TAP_MT_BT'] as const).map((ftKind) => (
                           <button
                             key={ftKind}
                             type="button"
                             onClick={() => {
                               const prevDefault = formatDefaultFlyTapLabel(
-                                manualBlk.kind as 'FLY_TAP_MT' | 'FLY_TAP_BT',
+                                manualBlk.kind as 'FLY_TAP_MT' | 'FLY_TAP_BT' | 'FLY_TAP_MT_BT',
                                 manualBlk.status,
                               );
                               const nextLbl =
@@ -6790,7 +6793,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                                 : 'border-slate-700 opacity-75'
                             }`}
                           >
-                            {ftKind === 'FLY_TAP_MT' ? 'MT' : 'BT'}
+                            {ftKind === 'FLY_TAP_MT_BT'
+                              ? 'MT×BT'
+                              : ftKind === 'FLY_TAP_MT'
+                                ? 'MT'
+                                : 'BT'}
                           </button>
                         ))}
                       </div>
@@ -9999,8 +10006,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         pointerEvents="none"
                       />
                     )}
+                    <g data-drag-target={`label-${ftLabelKey}`}>
                     <g
-                      data-drag-target={`label-${ftLabelKey}`}
                       transform={`translate(${ftLblSvg.x}, ${ftLblSvg.y})`}
                       className="cursor-move"
                       onPointerDown={(ev) => {
@@ -10051,8 +10058,106 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         {ftLabelText}
                       </text>
                     </g>
+                    </g>
                   </>
                 )}
+                </React.Fragment>
+              );
+            })}
+
+            {/* Auto-rendered Fly-Tap solid circles from active Travessias MT/BT (hasFlyTap === true) */}
+            {(project.networkCrossings ?? []).map((nc) => {
+              const marker = resolveNetworkCrossingFlyTapMarker(nc, points);
+              if (!marker) return null;
+              if (!isPointInBounds(marker.easting, marker.northing, proj.culledBounds)) {
+                return null;
+              }
+              const { x: mx, y: my } = proj.toSvg(marker.easting, marker.northing);
+              const mColor = resolveFlyTapStatusColor(marker.status);
+              const ncLblKey = `flytap-nc:${nc.id}`;
+              const ncEntry = labelOffsets[ncLblKey];
+              const ncOffX = ncEntry?.manualOffsetUtmX ?? ncEntry?.worldOffsetX ?? 0;
+              const ncOffY = ncEntry?.manualOffsetUtmY ?? ncEntry?.worldOffsetY ?? 0;
+              const hasNcOff = Math.hypot(ncOffX, ncOffY) > 0.01;
+              const ncLblSvg = hasNcOff
+                ? proj.toSvg(marker.easting + ncOffX, marker.northing + ncOffY)
+                : { x: mx + 18, y: my - 16 };
+              const ncLblW = Math.max(36, marker.defaultLabel.length * 5.6 + 10);
+
+              return (
+                <React.Fragment key={ncLblKey}>
+                  <g transform={`translate(${mx}, ${my})`} pointerEvents="none">
+                    <circle
+                      cx={0}
+                      cy={0}
+                      r={marker.levelLabel === 'BT' ? 4.4 : 5.4}
+                      fill={mColor}
+                      stroke="#FFFFFF"
+                      strokeWidth={1.35}
+                    />
+                  </g>
+                  {Math.hypot(ncLblSvg.x - mx, ncLblSvg.y - my) > 16 && (
+                    <line
+                      x1={mx}
+                      y1={my}
+                      x2={ncLblSvg.x}
+                      y2={ncLblSvg.y}
+                      stroke={mColor === '#0F172A' && !isLightPaper ? '#E2E8F0' : mColor}
+                      strokeWidth={0.9}
+                      strokeDasharray="2 2"
+                      pointerEvents="none"
+                    />
+                  )}
+                  <g data-drag-target={`label-${ncLblKey}`}>
+                    <g
+                      transform={`translate(${ncLblSvg.x}, ${ncLblSvg.y})`}
+                      className="cursor-move"
+                      onPointerDown={(ev) => {
+                        if (tool !== 'SELECT') return;
+                        ev.stopPropagation();
+                        labelDragRef.current = {
+                          active: true,
+                          key: ncLblKey,
+                          startX: ev.clientX,
+                          startY: ev.clientY,
+                          baseWorldX: marker.easting,
+                          baseWorldY: marker.northing,
+                          origWorldOffsetX: hasNcOff
+                            ? ncOffX
+                            : (ncLblSvg.x - mx) / proj.scalePxPerM,
+                          origWorldOffsetY: hasNcOff
+                            ? ncOffY
+                            : -(ncLblSvg.y - my) / proj.scalePxPerM,
+                          activeSvgEl: svgRef.current,
+                          moved: false,
+                        };
+                      }}
+                    >
+                      <rect
+                        x={-ncLblW / 2}
+                        y={-7.5}
+                        width={ncLblW}
+                        height={15}
+                        rx={3.5}
+                        fill="#FFFFFF"
+                        fillOpacity={0.95}
+                        stroke={mColor}
+                        strokeWidth={1.1}
+                        pointerEvents="all"
+                      />
+                      <text
+                        x={0}
+                        y={2.8}
+                        textAnchor="middle"
+                        fontSize={8.0}
+                        fontWeight="800"
+                        fill={mColor}
+                        pointerEvents="none"
+                      >
+                        {marker.defaultLabel}
+                      </text>
+                    </g>
+                  </g>
                 </React.Fragment>
               );
             })}

@@ -29,6 +29,7 @@ import {
   computeMinLtClearanceM,
   createDefaultLtPrordrRows,
   createDefaultLtTrackPoints,
+  derivePrordrStadiaPatchFromDist,
   generateTransmissionCrossingPdfBlob,
 } from '../lib/engineeringProfiles';
 import { generateCrossingDossierPdfBlob } from '../lib/exporters/crossingDossierPdfExporter';
@@ -1139,11 +1140,51 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                   return (
                     <div
                       key={row.id}
-                      className="rounded-lg border border-slate-800 bg-slate-900/70 p-2 text-[11px] space-y-1.5"
+                      className="rounded-lg border border-slate-800 bg-slate-900/75 p-2 text-[10px] space-y-1.5"
                     >
-                      <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5 items-end">
-                        <div>
-                          <label className="text-[9px] opacity-70">Estação</label>
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+                        <span
+                          className={`px-2 py-0.5 rounded font-black text-[9.5px] shrink-0 ${
+                            row.sightKind === 'RE'
+                              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                              : 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                          }`}
+                        >
+                          {row.sightKind === 'RE' ? 'RÉ (Dist. Negativa)' : 'VANTE (À Frente)'}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[10px]">
+                          <span className="whitespace-nowrap">
+                            Dist: <b className="text-amber-300">{calc.signedDistFromStationM.toFixed(2)}m</b>
+                          </span>
+                          <span className="whitespace-nowrap">
+                            ΔZ: <b>{calc.deltaZM.toFixed(3)}m</b>
+                          </span>
+                          <span className="whitespace-nowrap">
+                            Z: <b className="text-emerald-400">{calc.elevationM.toFixed(2)}m</b>
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-black ${
+                              ok
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : 'bg-rose-500/20 text-rose-300'
+                            }`}
+                          >
+                            ΔV {dv.toFixed(2)}m
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleDeletePrordrRow(row.id)}
+                            className="p-1 rounded border border-rose-500/40 text-rose-400 shrink-0"
+                            title="Excluir visada"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                        <div className="min-w-0">
+                          <label className="block truncate leading-tight opacity-70">Estação</label>
                           <input
                             type="text"
                             value={row.stationCode}
@@ -1153,8 +1194,8 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                             className={`mt-0.5 font-mono ${inputCls}`}
                           />
                         </div>
-                        <div>
-                          <label className="text-[9px] opacity-70">HI (m)</label>
+                        <div className="min-w-0">
+                          <label className="block truncate leading-tight opacity-70">HI (m)</label>
                           <input
                             type="number"
                             step="0.001"
@@ -1167,8 +1208,8 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                             className={`mt-0.5 font-mono ${inputCls}`}
                           />
                         </div>
-                        <div className="sm:col-span-2">
-                          <label className="text-[9px] opacity-70">Visado (Cabo / Faixa)</label>
+                        <div className="col-span-2 sm:col-span-3 min-w-0">
+                          <label className="block truncate leading-tight opacity-70">Visado (Cabo / Faixa)</label>
                           <input
                             type="text"
                             value={row.targetCode}
@@ -1178,62 +1219,71 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                             className={`mt-0.5 ${inputCls}`}
                           />
                         </div>
-                        <div>
-                          <label className="text-[9px] opacity-70">Tipo</label>
+                        <div className="min-w-0">
+                          <label className="block truncate leading-tight opacity-70">Tipo</label>
                           <select
                             value={row.sightKind}
                             onChange={(e) =>
                               handleUpdatePrordrRow(row.id, {
                                 sightKind: e.target.value as 'RE' | 'VANTE',
+                                hzDms:
+                                  e.target.value === 'RE' ? "00°00'" : row.hzDms,
                               })
                             }
                             className={`mt-0.5 ${inputCls}`}
                           >
-                            <option value="RE">Ré (-)</option>
-                            <option value="VANTE">Vante (+)</option>
+                            <option value="RE">Ré</option>
+                            <option value="VANTE">Vante</option>
                           </select>
-                        </div>
-                        <div className="flex justify-end">
-                          <button
-                            type="button"
-                            onClick={() => handleDeletePrordrRow(row.id)}
-                            className="p-1.5 rounded-lg border border-rose-500/40 text-rose-400"
-                            title="Excluir visada"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-7 gap-1.5">
-                        <div>
-                          <label className="text-[9px] opacity-70">Hz (DM)</label>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+                        <div className="min-w-0">
+                          <label className="block truncate leading-tight font-bold text-amber-300">Dist. (m)</label>
+                          <input
+                            type="number"
+                            step="0.1"
+                            value={calc.signedDistFromStationM}
+                            onChange={(e) => {
+                              const patch = derivePrordrStadiaPatchFromDist(
+                                row,
+                                Number(e.target.value),
+                              );
+                              handleUpdatePrordrRow(row.id, patch);
+                            }}
+                            className={`mt-0.5 font-mono ${inputCls}`}
+                            title="Digite distância negativa para Ré ou positiva para Vante"
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <label className="block truncate leading-tight opacity-70">Hz (DM)</label>
                           <input
                             type="text"
                             value={row.hzDms}
                             onChange={(e) =>
                               handleUpdatePrordrRow(row.id, {
-                                hzDms: maskAngleDmInput(e.target.value),
+                                hzDms: maskAngleDmInput(e.target.value, row.hzDms),
                               })
                             }
                             className={`mt-0.5 font-mono ${inputCls}`}
                           />
                         </div>
-                        <div>
-                          <label className="text-[9px] opacity-70">Z (DM)</label>
+                        <div className="min-w-0">
+                          <label className="block truncate leading-tight opacity-70">Z (DM)</label>
                           <input
                             type="text"
                             value={row.zenithDms}
                             onChange={(e) =>
                               handleUpdatePrordrRow(row.id, {
-                                zenithDms: maskAngleDmInput(e.target.value),
+                                zenithDms: maskAngleDmInput(e.target.value, row.zenithDms),
                               })
                             }
                             className={`mt-0.5 font-mono ${inputCls}`}
                           />
                         </div>
-                        <div>
-                          <label className="text-[9px] opacity-70">FS (m)</label>
+                        <div className="min-w-0">
+                          <label className="block truncate leading-tight opacity-70">FS (m)</label>
                           <input
                             type="number"
                             step="0.001"
@@ -1244,8 +1294,8 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                             className={`mt-0.5 font-mono ${inputCls}`}
                           />
                         </div>
-                        <div>
-                          <label className="text-[9px] opacity-70">FM (m)</label>
+                        <div className="min-w-0">
+                          <label className="block truncate leading-tight opacity-70">FM (m)</label>
                           <input
                             type="number"
                             step="0.001"
@@ -1256,8 +1306,8 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                             className={`mt-0.5 font-mono ${inputCls}`}
                           />
                         </div>
-                        <div>
-                          <label className="text-[9px] opacity-70">FI (m)</label>
+                        <div className="min-w-0">
+                          <label className="block truncate leading-tight opacity-70">FI (m)</label>
                           <input
                             type="number"
                             step="0.001"
@@ -1268,8 +1318,8 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                             className={`mt-0.5 font-mono ${inputCls}`}
                           />
                         </div>
-                        <div>
-                          <label className="text-[9px] opacity-70">Cabo LT (m)</label>
+                        <div className="min-w-0">
+                          <label className="block truncate leading-tight opacity-70">Cabo LT (m)</label>
                           <input
                             type="number"
                             step="0.1"
@@ -1282,8 +1332,8 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                             className={`mt-0.5 font-mono ${inputCls}`}
                           />
                         </div>
-                        <div>
-                          <label className="text-[9px] opacity-70">Rede Dist. (m)</label>
+                        <div className="min-w-0">
+                          <label className="block truncate leading-tight opacity-70">Rede Dist. (m)</label>
                           <input
                             type="number"
                             step="0.1"
@@ -1296,23 +1346,6 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                             className={`mt-0.5 font-mono ${inputCls}`}
                           />
                         </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono pt-1 border-t border-slate-800">
-                        <span>
-                          Dist.: <strong>{calc.signedDistFromStationM.toFixed(2)} m</strong> | ΔZ:{' '}
-                          <strong>{calc.deltaZM.toFixed(3)} m</strong> | Cota Z:{' '}
-                          <strong>{calc.elevationM.toFixed(2)} m</strong>
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 rounded font-black ${
-                            ok
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : 'bg-rose-500/20 text-rose-300'
-                          }`}
-                        >
-                          Folga ΔV: {dv.toFixed(2)} m
-                        </span>
                       </div>
                     </div>
                   );

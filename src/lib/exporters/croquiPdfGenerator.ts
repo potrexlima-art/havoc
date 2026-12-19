@@ -37,6 +37,7 @@ import {
   isFlyTapBlockKind,
   resolveFlyTapStatusRgb,
 } from '../cemigBlocksCatalog';
+import { resolveNetworkCrossingFlyTapMarker } from '../networkCrossingProfile';
 import {
   HAVOC_AUTHORSHIP_FOOTER,
   HAVOC_CEMIG_HEADER_TITLE,
@@ -3198,6 +3199,50 @@ function renderCroquiPdfPages(
       doc.setFontSize(4.8);
       doc.setTextColor(...bRgb);
       doc.text(bLbl, c.x + 2.2 * bSc, c.y - 1.2 * bSc);
+    }
+
+    // Fly-Taps automáticos vindos das Travessias MT/BT (hasFlyTap === true)
+    for (const nc of bundle.project.networkCrossings ?? []) {
+      const marker = resolveNetworkCrossingFlyTapMarker(nc, bundle.points);
+      if (!marker) continue;
+      const mc = toMm(marker.easting, marker.northing);
+      if (!inDraw(mc.x, mc.y, 0)) continue;
+      const ftRgb = resolveFlyTapStatusRgb(marker.status);
+      const r = (marker.levelLabel === 'BT' ? 1.1 : 1.4) * symbolScale;
+      doc.setFillColor(255, 255, 255);
+      doc.circle(mc.x, mc.y, r + 0.32, 'F');
+      doc.setFillColor(...ftRgb);
+      doc.circle(mc.x, mc.y, r, 'F');
+
+      const ncEntry = labelOffsets[`flytap-nc:${nc.id}`];
+      const offX = ncEntry?.manualOffsetUtmX ?? ncEntry?.worldOffsetX ?? 0;
+      const offY = ncEntry?.manualOffsetUtmY ?? ncEntry?.worldOffsetY ?? 0;
+      const hasOff = Math.hypot(offX, offY) > 0.01;
+      const lblFontPt = Number(Math.max(4.4, Math.min(6.0, 4.9 * labelScale)).toFixed(1));
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(lblFontPt);
+      const tw = doc.getTextWidth(marker.defaultLabel);
+      const bw = tw + 2.2;
+      const bh = 3.0;
+      const lx = hasOff
+        ? Math.max(drawX + 1.0, Math.min(drawX + drawW - bw - 1.0, toMm(marker.easting + offX, marker.northing + offY).x - bw / 2))
+        : Math.max(drawX + 1.0, Math.min(drawX + drawW - bw - 1.0, mc.x + 2.0 * symbolScale));
+      const ly = hasOff
+        ? Math.max(drawY + 1.0, Math.min(drawY + drawH - bh - 1.0, toMm(marker.easting + offX, marker.northing + offY).y - bh / 2))
+        : Math.max(drawY + 1.0, Math.min(drawY + drawH - bh - 1.0, mc.y - 3.4 * symbolScale));
+      const cxLbl = lx + bw / 2;
+      const cyLbl = ly + bh / 2;
+      if (hasOff && Math.hypot(cxLbl - mc.x, cyLbl - mc.y) > 2.2) {
+        doc.setDrawColor(...ftRgb);
+        doc.setLineWidth(0.18);
+        doc.line(mc.x, mc.y, cxLbl, cyLbl);
+      }
+      doc.setFillColor(255, 255, 255);
+      doc.setDrawColor(...ftRgb);
+      doc.setLineWidth(0.22);
+      doc.roundedRect(lx, ly, bw, bh, 0.7, 0.7, 'FD');
+      doc.setTextColor(...ftRgb);
+      doc.text(marker.defaultLabel, cxLbl, cyLbl + lblFontPt * 0.11, { align: 'center' });
     }
 
     // ========================================================================

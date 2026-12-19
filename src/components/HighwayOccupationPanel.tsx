@@ -27,6 +27,7 @@ import {
   computeHighwayPrordrSightRow,
   createDefaultHighwayProfilePoints,
   createDefaultHighwayPrordrRows,
+  derivePrordrStadiaPatchFromDist,
   resolveRecordTransversalProfiles,
   generateHighwayOccupationPdfBlob,
 } from '../lib/engineeringProfiles';
@@ -1269,9 +1270,9 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                         </button>
                       </div>
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                      <div>
-                        <label className="text-[9px] opacity-75">Estação (Ex: E0 / PT-001)</label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
+                      <div className="min-w-0">
+                        <label className="block truncate leading-tight text-[9px] opacity-75">Estação (Ex: E0 / PT-001)</label>
                         <input
                           type="text"
                           value={activeProfile.stationCode ?? 'E0 (Poste)'}
@@ -1286,8 +1287,8 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                           className={`mt-0.5 ${inputCls}`}
                         />
                       </div>
-                      <div>
-                        <label className="text-[9px] opacity-75">HI Estação (m)</label>
+                      <div className="min-w-0">
+                        <label className="block truncate leading-tight text-[9px] opacity-75">HI Estação (m)</label>
                         <input
                           type="number"
                           step="0.001"
@@ -1308,8 +1309,8 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                           className={`mt-0.5 font-mono ${inputCls}`}
                         />
                       </div>
-                      <div>
-                        <label className="text-[9px] opacity-75">Cota Z Estação (m)</label>
+                      <div className="min-w-0">
+                        <label className="block truncate leading-tight text-[9px] opacity-75">Cota Z Estação (m)</label>
                         <input
                           type="number"
                           step="0.01"
@@ -1325,8 +1326,8 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                           className={`mt-0.5 font-mono ${inputCls}`}
                         />
                       </div>
-                      <div>
-                        <label className="text-[9px] opacity-75">Cabo Inf. Poste E0 (m)</label>
+                      <div className="min-w-0">
+                        <label className="block truncate leading-tight text-[9px] opacity-75">Cabo Inf. Poste E0 (m)</label>
                         <input
                           type="number"
                           step="0.1"
@@ -1353,9 +1354,9 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                         key={row.id}
                         className="rounded-lg border border-slate-800 bg-slate-900/75 p-2 text-[10px] space-y-1.5"
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
                           <span
-                            className={`px-2 py-0.5 rounded font-black text-[9.5px] ${
+                            className={`px-2 py-0.5 rounded font-black text-[9.5px] shrink-0 ${
                               row.sightKind === 'RE'
                                 ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
                                 : 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
@@ -1363,20 +1364,20 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                           >
                             {row.sightKind === 'RE' ? 'RÉ (Dist. Negativa)' : 'VANTE (À Frente)'}
                           </span>
-                          <div className="flex items-center gap-2 font-mono text-[10px]">
-                            <span>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[10px]">
+                            <span className="whitespace-nowrap">
                               Dist: <b className="text-amber-300">{row.signedDistFromStationM.toFixed(2)}m</b>
                             </span>
-                            <span>
+                            <span className="whitespace-nowrap">
                               ΔZ: <b>{row.deltaZM.toFixed(3)}m</b>
                             </span>
-                            <span>
+                            <span className="whitespace-nowrap">
                               Z: <b className="text-emerald-400">{row.elevationM.toFixed(2)}m</b>
                             </span>
                             <button
                               type="button"
                               onClick={() => handleDeletePrordrRow(row.id)}
-                              className="p-1 rounded border border-rose-500/40 text-rose-400"
+                              className="p-1 rounded border border-rose-500/40 text-rose-400 shrink-0"
                               title="Excluir visada"
                             >
                               <Trash2 className="w-3 h-3" />
@@ -1384,9 +1385,9 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
-                          <div>
-                            <label className="opacity-70">Estação</label>
+                        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                          <div className="min-w-0">
+                            <label className="block truncate leading-tight opacity-70">Estação</label>
                             <input
                               type="text"
                               value={row.stationCode}
@@ -1398,8 +1399,8 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                               className={`mt-0.5 ${inputCls}`}
                             />
                           </div>
-                          <div>
-                            <label className="opacity-70">HI (m)</label>
+                          <div className="min-w-0">
+                            <label className="block truncate leading-tight opacity-70">HI (m)</label>
                             <input
                               type="number"
                               step="0.001"
@@ -1412,8 +1413,8 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                               className={`mt-0.5 font-mono ${inputCls}`}
                             />
                           </div>
-                          <div className="col-span-2 sm:col-span-2">
-                            <label className="opacity-70">Visado / Descrição</label>
+                          <div className="col-span-2 sm:col-span-3 min-w-0">
+                            <label className="block truncate leading-tight opacity-70">Visado / Descrição</label>
                             <input
                               type="text"
                               value={row.targetCode}
@@ -1425,8 +1426,8 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                               className={`mt-0.5 ${inputCls}`}
                             />
                           </div>
-                          <div>
-                            <label className="opacity-70">Tipo</label>
+                          <div className="min-w-0">
+                            <label className="block truncate leading-tight opacity-70">Tipo</label>
                             <select
                               value={row.sightKind}
                               onChange={(e) =>
@@ -1444,9 +1445,26 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
-                          <div>
-                            <label className="opacity-70">Hz (DM)</label>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+                          <div className="min-w-0">
+                            <label className="block truncate leading-tight font-bold text-amber-300">Dist. (m)</label>
+                            <input
+                              type="number"
+                              step="0.1"
+                              value={row.signedDistFromStationM}
+                              onChange={(e) => {
+                                const patch = derivePrordrStadiaPatchFromDist(
+                                  row,
+                                  Number(e.target.value),
+                                );
+                                handleUpdatePrordrRow(row.id, patch);
+                              }}
+                              className={`mt-0.5 font-mono ${inputCls}`}
+                              title="Digite distância negativa para Ré ou positiva para Vante"
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <label className="block truncate leading-tight opacity-70">Hz (DM)</label>
                             <input
                               type="text"
                               value={row.hzDms}
@@ -1459,8 +1477,8 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                               className={`mt-0.5 font-mono ${inputCls}`}
                             />
                           </div>
-                          <div>
-                            <label className="opacity-70">Z (DM)</label>
+                          <div className="min-w-0">
+                            <label className="block truncate leading-tight opacity-70">Z (DM)</label>
                             <input
                               type="text"
                               value={row.zenithDms}
@@ -1476,8 +1494,8 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                               className={`mt-0.5 font-mono ${inputCls}`}
                             />
                           </div>
-                          <div>
-                            <label className="opacity-70">FS (m)</label>
+                          <div className="min-w-0">
+                            <label className="block truncate leading-tight opacity-70">FS (m)</label>
                             <input
                               type="number"
                               step="0.001"
@@ -1490,8 +1508,8 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                               className={`mt-0.5 font-mono ${inputCls}`}
                             />
                           </div>
-                          <div>
-                            <label className="opacity-70">FM (m)</label>
+                          <div className="min-w-0">
+                            <label className="block truncate leading-tight opacity-70">FM (m)</label>
                             <input
                               type="number"
                               step="0.001"
@@ -1504,8 +1522,8 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                               className={`mt-0.5 font-mono ${inputCls}`}
                             />
                           </div>
-                          <div>
-                            <label className="opacity-70">FI (m)</label>
+                          <div className="min-w-0">
+                            <label className="block truncate leading-tight opacity-70">FI (m)</label>
                             <input
                               type="number"
                               step="0.001"
@@ -1518,8 +1536,8 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                               className={`mt-0.5 font-mono ${inputCls}`}
                             />
                           </div>
-                          <div>
-                            <label className="opacity-70">Cabo Inf. (m)</label>
+                          <div className="min-w-0">
+                            <label className="block truncate leading-tight opacity-70">Cabo Inf. (m)</label>
                             <input
                               type="number"
                               step="0.1"

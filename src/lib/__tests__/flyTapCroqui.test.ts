@@ -8,6 +8,7 @@ import {
   resolveFlyTapStatusRgb,
 } from '../cemigBlocksCatalog';
 import { generateCroquiMultipagePdfSync } from '../exporters/croquiPdfGenerator';
+import { resolveNetworkCrossingFlyTapMarker } from '../networkCrossingProfile';
 import type { PlacedCemigBlock, Project, SurveyPoint } from '../../types/models';
 
 const baseProject: Project = {
@@ -147,6 +148,49 @@ describe('Bloco 5 — Simbologia Fly-Tap no Croqui', () => {
     expect(formatDefaultFlyTapLabel('FLY_TAP_MT', 'IMPLANTAR')).toBe('FT MT Nova');
     expect(formatDefaultFlyTapLabel('FLY_TAP_BT', 'EXISTENTE')).toBe('FT BT Exist.');
     expect(formatDefaultFlyTapLabel('FLY_TAP_BT', 'IMPLANTAR')).toBe('FT BT Nova');
+    expect(isFlyTapBlockKind('FLY_TAP_MT_BT')).toBe(true);
+    expect(formatDefaultFlyTapLabel('FLY_TAP_MT_BT', 'EXISTENTE')).toBe('FT MT×BT Exist.');
+    expect(formatDefaultFlyTapLabel('FLY_TAP_MT_BT', 'IMPLANTAR')).toBe('FT MT×BT Nova');
+  });
+
+  it('resolve interseção geométrica do Fly-Tap vindo de Travessia MT × BT', () => {
+    const pts: SurveyPoint[] = [
+      ...basePoints,
+      { ...basePoints[0], id: 'p3', code: 'PT-003', easting: 610917.5, northing: 7797080 },
+      { ...basePoints[0], id: 'p4', code: 'PT-004', easting: 610917.5, northing: 7797120 },
+    ];
+    const marker = resolveNetworkCrossingFlyTapMarker(
+      {
+        id: 'nc-1',
+        projectId: baseProject.id,
+        title: 'Travessia MT × BT',
+        upperNetworkLevel: 'MT',
+        upperNetworkStatus: 'IMPLANTAR',
+        upperOriginPointId: 'p1',
+        upperDestinationPointId: 'p2',
+        lowerNetworkLevel: 'BT',
+        lowerNetworkStatus: 'EXISTENTE',
+        lowerOriginPointId: 'p3',
+        lowerDestinationPointId: 'p4',
+        hasFlyTap: true,
+        crossingAngleDeg: 90,
+        inputMode: 'MANUAL',
+        phases: [],
+        minRequiredClearanceM: 0.6,
+        actualClearanceM: 1.6,
+        isCompliant: true,
+        notes: '',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      pts,
+    );
+    expect(marker).not.toBeNull();
+    expect(marker!.easting).toBeCloseTo(610917.5, 1);
+    expect(marker!.northing).toBeCloseTo(7797100, 1);
+    expect(marker!.levelLabel).toBe('MT × BT');
+    expect(marker!.status).toBe('IMPLANTAR');
+    expect(marker!.defaultLabel).toBe('FT MT × BT Nova');
   });
 
   it('exporta PDF do Croqui em CAD_CLEAN e SATELLITE contendo Fly-Taps e rótulos móveis', () => {

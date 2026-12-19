@@ -6,8 +6,11 @@ import {
   computeNetworkCrossingPrordrRow,
   createDefaultNetworkCrossingPhases,
   createDefaultNetworkCrossingPrordrRows,
+  formatNetworkCrossingStatusLabel,
   generateNetworkCrossingPdfBlob,
+  resolveNormalizedCrossingTitle,
 } from '../networkCrossingProfile';
+import { derivePrordrStadiaPatchFromDist } from '../engineeringProfiles';
 import type { NetworkCrossingRecord, Project, SurveyPoint } from '../../types/models';
 
 const baseProject: Project = {
@@ -264,5 +267,25 @@ describe('Bloco 3 — Travessia MT × MT / BT', () => {
 
     const pdf2 = generateNetworkCrossingPdfBlob(baseProject, recNoFlyTapEmpty, basePoints);
     expect(pdf2.size).toBeGreaterThan(2000);
+
+    // Título dinâmico reflete nível real (BT × BT em vez de fixar MT × MT)
+    expect(
+      resolveNormalizedCrossingTitle({
+        title: 'Travessia MT × MT 01',
+        upperNetworkLevel: 'BT',
+        lowerNetworkLevel: 'BT',
+      }),
+    ).toBe('Travessia BT × BT 01');
+    expect(formatNetworkCrossingStatusLabel('IMPLANTAR')).toBe('Nova / Proposta');
+
+    // derivePrordrStadiaPatchFromDist suporta Ré negativa e Vante positiva
+    const rePatch = derivePrordrStadiaPatchFromDist(
+      { sightKind: 'VANTE', zenithDms: "90°00'", fmM: 1.5, hzDms: "180°00'" },
+      -6.5,
+    );
+    expect(rePatch.sightKind).toBe('RE');
+    expect(rePatch.signedDistFromStationM).toBeCloseTo(-6.5, 2);
+    expect(rePatch.hzDms).toBe("00°00'");
+    expect((rePatch.fsM - rePatch.fiM) * 100).toBeCloseTo(6.5, 1);
   });
 });
