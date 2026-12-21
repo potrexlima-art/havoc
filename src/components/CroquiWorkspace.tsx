@@ -8097,14 +8097,18 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       const deg = (Math.atan2(toward.y - anchor.y, toward.x - anchor.x) * 180) / Math.PI;
                       const rad = (deg * Math.PI) / 180;
                       const list: number[] = [];
-                      if (mode === 'MT' || mode === 'BOTH') list.push(isMtBtParallel ? mtOffPx : 0);
-                      if (mode === 'BT' || mode === 'BOTH') list.push(isMtBtParallel ? -mtOffPx : 0);
+                      if (isMtBtParallel) {
+                        if (mode === 'MT' || mode === 'BOTH') list.push(mtOffPx);
+                        if (mode === 'BT' || mode === 'BOTH') list.push(-mtOffPx);
+                      } else {
+                        list.push(0);
+                      }
                       return list.map((off, idx) => {
                         const ax = anchor.x - Math.sin(rad) * off;
                         const ay = anchor.y + Math.cos(rad) * off;
                         return (
                           <g key={`dea-${idx}`} transform={`translate(${ax},${ay}) rotate(${deg})`}>
-                            <polygon points="8,0 16,-4.2 16,4.2" fill={strokeColor} />
+                            <polygon points="10.5,0 18.5,-4.0 18.5,4.0" fill={strokeColor} />
                           </g>
                         );
                       });

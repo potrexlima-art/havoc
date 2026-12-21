@@ -25,7 +25,6 @@ import {
   formatPoleNumberBalloon,
   formatRemoPoleSpec,
   formatRemoSwitchTag,
-  isDeadEndStructure,
   resolvePointGuyingAnchors,
   resolveRemovalAnnotation,
 } from '../remoCemigFormatting';
@@ -1403,29 +1402,6 @@ export function generateDxfString(bundle: ExportBundle): string {
       );
     }
 
-    // 1. Seta invertida de encabeçamento: ponta (apex) em 0.8*scl encostada na borda do poste apontando para o centro, base para fora (SEM texto daN)
-    if (isDeadEndStructure(pt)) {
-      const deadEndAngles =
-        spanAnglesDxf.length > 0 ? spanAnglesDxf.map((s) => s.deg) : [0, 180];
-      for (const ang of deadEndAngles) {
-        const [apexX, apexY] = rotateOffset(0.8 * scl, 0, ang);
-        const [tailX, tailY] = rotateOffset(1.85 * scl, 0, ang);
-        const [b1x, b1y] = rotateOffset(1.42 * scl, 0.38 * scl, ang);
-        const [b2x, b2y] = rotateOffset(1.42 * scl, -0.38 * scl, ang);
-        out.push(
-          '0', 'LINE', '8', 'ESTRUTURAS_ENCABECAMENTO', '62', String(aci),
-          '10', (ptCoords.easting + apexX).toFixed(3), '20', (ptCoords.northing + apexY).toFixed(3), '30', z,
-          '11', (ptCoords.easting + tailX).toFixed(3), '21', (ptCoords.northing + tailY).toFixed(3), '31', z,
-          '0', 'LINE', '8', 'ESTRUTURAS_ENCABECAMENTO', '62', String(aci),
-          '10', (ptCoords.easting + b1x).toFixed(3), '20', (ptCoords.northing + b1y).toFixed(3), '30', z,
-          '11', (ptCoords.easting + apexX).toFixed(3), '21', (ptCoords.northing + apexY).toFixed(3), '31', z,
-          '0', 'LINE', '8', 'ESTRUTURAS_ENCABECAMENTO', '62', String(aci),
-          '10', (ptCoords.easting + b2x).toFixed(3), '20', (ptCoords.northing + b2y).toFixed(3), '30', z,
-          '11', (ptCoords.easting + apexX).toFixed(3), '21', (ptCoords.northing + apexY).toFixed(3), '31', z,
-        );
-      }
-    }
-
     // 2. Conjunto Axial CEMIG ND-3.1: Haste reta L=10m + Triângulo ponta-para-dentro + Ramo PR/Terra a 40% (SEM chave na haste)
     const hasAxialTrafoGroup = Boolean(
       pt.transformerKva || pt.transformerCode || pt.transformerNumber || pt.hasSurgeArrester || pt.grounding,
@@ -1867,6 +1843,47 @@ export function generateDxfString(bundle: ExportBundle): string {
       '31',
       b.elevation.toFixed(3),
     );
+
+    // Encabeçamento manual exclusivamente quando selecionado na ferramenta de vão da rede
+    const emitSpanDeadEndDxf = (
+      anchor: { easting: number; northing: number; elevation: number },
+      toward: { easting: number; northing: number },
+      mode?: 'NONE' | 'MT' | 'BT' | 'BOTH',
+    ) => {
+      if (!mode || mode === 'NONE') return;
+      const ang = (Math.atan2(toward.northing - anchor.northing, toward.easting - anchor.easting) * 180) / Math.PI;
+      const zStr = anchor.elevation.toFixed(3);
+      const offsets: number[] = [];
+      if (sp.networkType === 'MT_BT') {
+        const offDist = 0.45;
+        if (mode === 'MT' || mode === 'BOTH') offsets.push(sp.invertParallelOrder ? offDist : -offDist);
+        if (mode === 'BT' || mode === 'BOTH') offsets.push(sp.invertParallelOrder ? -offDist : offDist);
+      } else {
+        offsets.push(0);
+      }
+      for (const off of offsets) {
+        const [ox, oy] = rotateOffset(0, off, ang);
+        const [apexX, apexY] = rotateOffset(0.95, 0, ang);
+        const [tailX, tailY] = rotateOffset(2.0, 0, ang);
+        const [b1x, b1y] = rotateOffset(1.57, 0.38, ang);
+        const [b2x, b2y] = rotateOffset(1.57, -0.38, ang);
+        const baseE = anchor.easting + ox;
+        const baseN = anchor.northing + oy;
+        out.push(
+          '0', 'LINE', '8', 'ESTRUTURAS_ENCABECAMENTO', '62', String(aci),
+          '10', (baseE + apexX).toFixed(3), '20', (baseN + apexY).toFixed(3), '30', zStr,
+          '11', (baseE + tailX).toFixed(3), '21', (baseN + tailY).toFixed(3), '31', zStr,
+          '0', 'LINE', '8', 'ESTRUTURAS_ENCABECAMENTO', '62', String(aci),
+          '10', (baseE + b1x).toFixed(3), '20', (baseN + b1y).toFixed(3), '30', zStr,
+          '11', (baseE + apexX).toFixed(3), '21', (baseN + apexY).toFixed(3), '31', zStr,
+          '0', 'LINE', '8', 'ESTRUTURAS_ENCABECAMENTO', '62', String(aci),
+          '10', (baseE + b2x).toFixed(3), '20', (baseN + b2y).toFixed(3), '30', zStr,
+          '11', (baseE + apexX).toFixed(3), '21', (baseN + apexY).toFixed(3), '31', zStr,
+        );
+      }
+    };
+    emitSpanDeadEndDxf(a, b, sp.deadEndStart);
+    emitSpanDeadEndDxf(b, a, sp.deadEndEnd);
 
     const baseMidE = (a.easting + b.easting) / 2;
     const baseMidN = (a.northing + b.northing) / 2;

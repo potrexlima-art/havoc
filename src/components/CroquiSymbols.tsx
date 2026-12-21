@@ -54,7 +54,6 @@ export function resolvePrBtAngleDeg(
 import {
   formatCemigTransformerLabel,
   formatRemoSwitchTag,
-  isDeadEndStructure,
   resolvePointGuyingAnchors,
 } from '../lib/remoCemigFormatting';
 import { resolveFlyTapStatusColor } from '../lib/cemigBlocksCatalog';
@@ -1593,13 +1592,10 @@ export const CompositePoleAttachments: React.FC<{
   const hasKnifeSwitch = pt.switchType === 'CHAVE_FACA';
   const hasSwitchOnNetwork = hasFuseSwitch || hasKnifeSwitch;
 
-  const showDeadEndArrows = isDeadEndStructure(pt);
-
   const hasAttachments =
     guyingAnchors.length > 0 ||
     hasGroupedTrafo ||
     hasSwitchOnNetwork ||
-    showDeadEndArrows ||
     Boolean(pt.hasSurgeArresterBt) ||
     Boolean(pt.hasBtSectioning) ||
     Boolean(pt.specialEquipment?.length);
@@ -1612,8 +1608,6 @@ export const CompositePoleAttachments: React.FC<{
     ? CALIBRATED_POLE_OUTER_RADIUS_PX + CALIBRATED_ATTACHMENT_CLEARANCE_PX + 1.3
     : CALIBRATED_POLE_OUTER_RADIUS_PX + 1.2;
   const primarySpanAngle = spanAnglesDeg[0] ?? 0;
-  const deadEndAngles =
-    spanAnglesDeg.length > 0 ? spanAnglesDeg : [0, 180];
   const switchKind: SwitchType = pt.switchType ?? 'CHAVE_FUSIVEL';
   const fuseAngleDeg = resolveEquipmentSideAngleDeg(
     pt.ladoChaveFusivel,
@@ -1651,16 +1645,6 @@ export const CompositePoleAttachments: React.FC<{
           />
         );
       })}
-
-      {/* Setas curtas de encabeçamento encostadas na borda do poste (sem texto daN) */}
-      {showDeadEndArrows &&
-        deadEndAngles.map((ang, idx) => (
-          <DeadEndArrowSymbol
-            key={`de-${idx}`}
-            color={statusCol}
-            angleDeg={ang}
-          />
-        ))}
 
       {/* Chave Fusível / Câmara de Extinção posicionada no lado selecionado (ladoChaveFusivel) */}
       {hasFuseSwitch && (

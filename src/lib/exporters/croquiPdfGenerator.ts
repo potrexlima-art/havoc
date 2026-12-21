@@ -46,7 +46,6 @@ import {
   formatCounterPoleTieLabel,
   formatCroquiLuminaireTag,
   formatRemoSwitchTag,
-  isDeadEndStructure,
   resolvePointGuyingAnchors,
 } from '../remoCemigFormatting';
 import { drawFenceSegmentPdf } from './pdfFenceRenderer';
@@ -642,10 +641,10 @@ function drawDeadEndArrowPdf(
   rgb: [number, number, number],
 ): void {
   const rad = (angleDeg * Math.PI) / 180;
-  const apex = rotPt(cx, cy, 1.65, 0, rad);
-  const w1 = rotPt(cx, cy, 3.15, -0.95, rad);
-  const w2 = rotPt(cx, cy, 3.15, 0.95, rad);
-  const tail = rotPt(cx, cy, 4.35, 0, rad);
+  const apex = rotPt(cx, cy, 1.85, 0, rad);
+  const w1 = rotPt(cx, cy, 3.35, -0.95, rad);
+  const w2 = rotPt(cx, cy, 3.35, 0.95, rad);
+  const tail = rotPt(cx, cy, 4.55, 0, rad);
 
   doc.setFillColor(...rgb);
   doc.setDrawColor(...rgb);
@@ -2329,7 +2328,7 @@ function renderCroquiPdfPages(
         );
       }
 
-      // Encabeçamento independente na origem / destino
+      // Encabeçamento independente na origem / destino (somente seleção manual no vão)
       const drawEndpointDeadEnd = (
         anchor: { x: number; y: number },
         toward: { x: number; y: number },
@@ -2337,16 +2336,15 @@ function renderCroquiPdfPages(
       ): void => {
         if (!mode || mode === 'NONE' || !inDraw(anchor.x, anchor.y, 0.5)) return;
         const dirDeg = (Math.atan2(toward.y - anchor.y, toward.x - anchor.x) * 180) / Math.PI;
-        if (mode === 'MT' || mode === 'BOTH') {
-          const off = sp.networkType === 'MT_BT' ? (sp.invertParallelOrder ? 0.72 : -0.72) : 0;
-          const rad = (dirDeg * Math.PI) / 180;
-          const ax = anchor.x - Math.sin(rad) * off;
-          const ay = anchor.y + Math.cos(rad) * off;
-          drawDeadEndArrowPdf(doc, ax, ay, dirDeg, spanColorRgb);
+        const rad = (dirDeg * Math.PI) / 180;
+        const offsets: number[] = [];
+        if (sp.networkType === 'MT_BT') {
+          if (mode === 'MT' || mode === 'BOTH') offsets.push(sp.invertParallelOrder ? 0.72 : -0.72);
+          if (mode === 'BT' || mode === 'BOTH') offsets.push(sp.invertParallelOrder ? -0.72 : 0.72);
+        } else {
+          offsets.push(0);
         }
-        if (mode === 'BT' || mode === 'BOTH') {
-          const off = sp.networkType === 'MT_BT' ? (sp.invertParallelOrder ? -0.72 : 0.72) : 0;
-          const rad = (dirDeg * Math.PI) / 180;
+        for (const off of offsets) {
           const ax = anchor.x - Math.sin(rad) * off;
           const ay = anchor.y + Math.cos(rad) * off;
           drawDeadEndArrowPdf(doc, ax, ay, dirDeg, spanColorRgb);
@@ -2710,14 +2708,6 @@ function renderCroquiPdfPages(
         );
         doc.text(topoLabel, tx, ty);
         continue;
-      }
-
-      // 2.2. Setas de Encabeçamento (Fim de Linha / Ancoragem MT e BT)
-      if (isDeadEndStructure(pt)) {
-        const deadEndAngles = spanAngles.length > 0 ? spanAngles : [0, 180];
-        for (const ang of deadEndAngles) {
-          drawDeadEndArrowPdf(doc, c.x, c.y, ang, ptRgb);
-        }
       }
 
       // 2.3. Seccionamento BT / MT (—||—) alinhado ao vão
