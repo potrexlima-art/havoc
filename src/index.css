@@ -58,9 +58,14 @@
 }
 
 .havoc-croqui-canvas {
-  transform: translate3d(0, 0, 0);
-  will-change: transform;
+  touch-action: none;
   backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.havoc-croqui-canvas * {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .havoc-list-item {

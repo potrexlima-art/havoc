@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'com.havoc.topografia',
-  appName: 'Havoc',
+  appName: 'Havoc Lite',
   webDir: 'dist',
   server: {
     androidScheme: 'https',
