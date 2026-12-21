@@ -92,15 +92,38 @@ const BuildingClearanceLivePreviewSvg: React.FC<{
   const mapX = (nx: number) => (isLeftBldg ? W - nx * W : nx * W);
   const dir = isLeftBldg ? -1 : 1;
 
-  const poleX = mapX(0.24);
-  const bFaceX = mapX(0.67);
+  const clamp = (v: number, min: number, max: number) =>
+    Math.max(min, Math.min(max, v));
+  const realDh =
+    typeof value.horizontalDistM === 'number' && Number.isFinite(value.horizontalDistM)
+      ? value.horizontalDistM
+      : 2.0;
+  const realSidewalk =
+    typeof value.sidewalkWidthM === 'number' && Number.isFinite(value.sidewalkWidthM)
+      ? value.sidewalkWidthM
+      : 2.2;
+  const realCableH =
+    typeof value.cableHeightM === 'number' && Number.isFinite(value.cableHeightM)
+      ? value.cableHeightM
+      : 6.5;
+  const realDv =
+    typeof value.verticalDistM === 'number' && Number.isFinite(value.verticalDistM)
+      ? value.verticalDistM
+      : 2.0;
+
+  const poleXNorm = clamp(0.24 - (realSidewalk - 2.2) * 0.025, 0.16, 0.29);
+  const gapNorm = clamp(0.22 + realDh * 0.045, 0.24, 0.44);
+  const bFaceNorm = clamp(poleXNorm + 0.12 + gapNorm, 0.52, 0.78);
+
+  const poleX = mapX(poleXNorm);
+  const bFaceX = mapX(bFaceNorm);
   const bBackX = mapX(0.96);
   const bMinX = Math.min(bFaceX, bBackX);
   const bW = Math.abs(bBackX - bFaceX);
 
   const poleTopY = 24;
   const mtY = 36;
-  const btY = 74;
+  const btY = clamp(96 - (realCableH - 5.0) * 8, 56, 98);
   const nearestCondX =
     value.voltageLevel === 'MT_CONVENCIONAL'
       ? poleX + dir * 24
@@ -117,13 +140,17 @@ const BuildingClearanceLivePreviewSvg: React.FC<{
         : value.buildingType === 'GALPAO_COBERTURA'
           ? 18
           : 0;
-  const protrX = bFaceX - dir * protrDepth;
-  const refY =
+  // Garante que a sacada/marquise nunca sobreponha os condutores/poste
+  const maxSafeProtr = Math.max(0, Math.abs(bFaceX - nearestCondX) - 18);
+  const safeProtrDepth = Math.min(protrDepth, maxSafeProtr);
+  const protrX = bFaceX - dir * safeProtrDepth;
+  const baseRefY =
     value.buildingType === 'GALPAO_COBERTURA'
       ? 72
       : value.buildingType === 'MURO_ESTRUTURA'
         ? 92
         : 86;
+  const refY = clamp(nearestCondY + realDv * 16, baseRefY - 14, groundY - 26);
 
   const zX = Math.min(nearestCondX, protrX);
   const zW = Math.max(12, Math.abs(protrX - nearestCondX));

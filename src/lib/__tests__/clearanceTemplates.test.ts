@@ -7,10 +7,13 @@ import {
   computeClearanceFootprintUtm,
   defaultClearanceStamp,
   evaluateClearanceSafety,
+  extractRealClearanceMetrics,
   getClearanceSituation,
+  mapLinkedPolesRealDistances,
   parseSpokenDimension,
 } from '../clearanceTemplates';
 import { generateClearancePranchaPdfBlob } from '../exporters/clearancePdfExporter';
+import { generateBuildingClearancePdfBlob } from '../exporters/completePackageExporter';
 import type { ClearanceRecord, Project, SurveyPoint } from '../../types/models';
 
 const TEST_PROJECT: Project = {
@@ -162,5 +165,71 @@ describe('clearanceTemplates & CEMIG Situações 01-10', () => {
       TEST_POINTS,
     );
     expect(pdfBlob.size).toBeGreaterThan(1500);
+  });
+
+  it('extracts real clearance metrics, maps UTM pole spans without overwriting BT/MT, and builds PDF report', () => {
+    const baseRecord: ClearanceRecord = {
+      id: 'cl-map-1',
+      projectId: 'p1',
+      code: 'AF-002',
+      situationNumber: 1,
+      title: 'Av. Afonso Pena, 500',
+      northRotationDeg: 0,
+      linkedPoles: { P1: 'pt1', P2: 'pt2' },
+      anchorEasting: 0,
+      anchorNorthing: 0,
+      anchorElevation: 0,
+      anchorAzimuthDeg: 0,
+      dimensions: {
+        ...buildDefaultDimensions(1),
+        d_rede_bt: 1.25,
+        d_rede_mt: 1.85,
+        d_larg_passeio: 2.6,
+        d_comp_edif: 14.0,
+      },
+      stamp: defaultClearanceStamp('Eng. Teste'),
+      photos: [],
+      createdAt: '2026-12-01T12:00:00Z',
+      updatedAt: '2026-12-01T12:00:00Z',
+    };
+
+    const mapped = mapLinkedPolesRealDistances(baseRecord, TEST_POINTS);
+    const expectedSpan = Number(Math.hypot(32, 18).toFixed(2));
+    expect(mapped.mappedSpanMeters).toBe(expectedSpan);
+    // BT/MT clearances must never be overwritten by pole span mapping
+    expect(mapped.record.dimensions.d_rede_bt).toBe(1.25);
+    expect(mapped.record.dimensions.d_rede_mt).toBe(1.85);
+    expect(mapped.record.anchorEasting).toBe(610396);
+    expect(mapped.record.anchorNorthing).toBe(7796519);
+
+    const metrics = extractRealClearanceMetrics(mapped.record, TEST_POINTS);
+    expect(metrics.status).toBe('CONFORME');
+    expect(metrics.criticalHorizontalM).toBe(1.25);
+    expect(metrics.sidewalkWidthM).toBe(2.6);
+    expect(metrics.linkedSpanMeters).toBe(expectedSpan);
+    expect(metrics.dimsSummary).toContain('dBT=1,25m');
+    expect(metrics.dimsSummary).toContain('dMT=1,85m');
+
+    const unsafeMetrics = extractRealClearanceMetrics(
+      {
+        ...mapped.record,
+        dimensions: { ...mapped.record.dimensions, d_rede_bt: 0.7 },
+      },
+      TEST_POINTS,
+    );
+    expect(unsafeMetrics.status).toBe('IRREGULAR_RISCO');
+    expect(unsafeMetrics.criticalHorizontalM).toBe(0.7);
+
+    const reportBlob = generateBuildingClearancePdfBlob({
+      project: TEST_PROJECT,
+      points: TEST_POINTS,
+      spans: [],
+      annotations: [],
+      photos: [],
+      prunings: [],
+      serviceDrops: [],
+      clearances: [mapped.record],
+    });
+    expect(reportBlob.size).toBeGreaterThan(2000);
   });
 });

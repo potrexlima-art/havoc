@@ -166,6 +166,146 @@ export const ClearanceDiagramSvg = forwardRef<
       spec.layoutKind === 'CORNER_TWO_POSTES' ||
       spec.layoutKind === 'CORNER_RODO_POSTE';
 
+    const clamp = (v: number, min: number, max: number) =>
+      Math.max(min, Math.min(max, v));
+    const dimVal = (key: string, fallback: number) => {
+      const v = record.dimensions?.[key];
+      return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+    };
+
+    // ================= GEOMETRIA DINÂMICA — LAYOUTS RETOS (01 - 04) =================
+    const curbY = 276;
+    const sidewalkM = dimVal('d_larg_passeio', 2.2);
+    const sidewalkPx = clamp(sidewalkM * 36, 68, 108);
+    const bldgBottomY = curbY - sidewalkPx;
+    const bldgTopY = 74;
+    const bldgH = Math.max(70, bldgBottomY - bldgTopY);
+
+    const compEdifM = dimVal('d_comp_edif', spec.layoutKind === 'SPAN_3_POLES' ? 18 : 14.5);
+    const bldgW = clamp(compEdifM * 18, 190, 340);
+    const bldgLeft = 380 - bldgW / 2;
+    const bldgRight = 380 + bldgW / 2;
+
+    const avancoM = dimVal('d_avanco', 1.1);
+    const avancoPx = spec.hasAvanco ? clamp(avancoM * 22, 18, Math.min(sidewalkPx * 0.44, 40)) : 0;
+    const avancoBottomY = bldgBottomY + avancoPx;
+    const avancoW = Math.min(bldgW * 0.62, 220);
+    const avancoLeft = 380 - avancoW / 2;
+
+    const straightPoleY = (mfVal: number) =>
+      Math.max(
+        avancoBottomY + 20,
+        curbY - clamp(mfVal * 26, 8, Math.max(10, sidewalkPx * 0.36)),
+      );
+
+    const p1EdifM = dimVal('d_p1_edif', 8.2);
+    const p2EdifM = dimVal('d_p2_edif', 9.1);
+    const p1MfM = dimVal('d_p1_mf', 0.45);
+    const p2MfM = dimVal('d_p2_mf', 0.45);
+    const p3MfM = dimVal('d_p3_mf', 0.45);
+
+    const p1X = clamp(bldgLeft - clamp(p1EdifM * 11, 30, 120), 72, bldgLeft - 24);
+    const p1Y = straightPoleY(p1MfM);
+
+    const p2StraightX =
+      spec.layoutKind === 'SPAN_2_POLES'
+        ? clamp(bldgRight + clamp(p2EdifM * 11, 30, 120), bldgRight + 24, 688)
+        : (() => {
+            const leftD = Math.max(0.5, dimVal('d_p2_fim_esq', compEdifM / 2));
+            const rightD = Math.max(0.5, dimVal('d_p2_fim_dir', compEdifM / 2));
+            const frac = clamp(leftD / (leftD + rightD), 0.2, 0.8);
+            return clamp(bldgLeft + bldgW * frac, bldgLeft + 36, bldgRight - 36);
+          })();
+    const p2StraightY = straightPoleY(p2MfM);
+
+    const p3X = clamp(bldgRight + 62, bldgRight + 24, 688);
+    const p3Y = straightPoleY(p3MfM);
+
+    const netBtOffset = clamp(dimVal('d_rede_bt', 1.15) * 14, 14, 40);
+    const netMtOffset = clamp(dimVal('d_rede_mt', 1.75) * 14, netBtOffset + 12, 60);
+    const baseNetY = Math.min(curbY - 12, avancoBottomY + netBtOffset);
+    const btLineY = clamp(baseNetY, avancoBottomY + 14, curbY + 14);
+    const mtLineY = clamp(
+      Math.max(btLineY + 14, avancoBottomY + netMtOffset),
+      btLineY + 14,
+      curbY + 34,
+    );
+
+    // ================= GEOMETRIA DINÂMICA — LAYOUTS DE ESQUINA (05 - 10) =================
+    const cornerCurbX = 545;
+    const cornerCurbY = 310;
+    const sideAPx = clamp(dimVal('d_larg_passeio_a', 2.4) * 32, 62, 98);
+    const sideBPx = clamp(dimVal('d_larg_passeio_b', 2.1) * 32, 58, 96);
+    const cBldgRight = cornerCurbX - sideBPx;
+    const cBldgBottom = cornerCurbY - sideAPx;
+    const cBldgW = clamp(dimVal('d_comp_edif', 14.5) * 18, 190, Math.max(190, cBldgRight - 108));
+    const cBldgLeft = Math.max(108, cBldgRight - cBldgW);
+    const cBldgTop = 74;
+    const cBldgH = Math.max(90, cBldgBottom - cBldgTop);
+
+    const cAvancoPx = spec.hasAvanco
+      ? clamp(dimVal('d_avanco', 1.15) * 18, 16, Math.min(sideAPx * 0.42, sideBPx * 0.42, 30))
+      : 0;
+    const cAvancoBottom = cBldgBottom + cAvancoPx;
+    const cAvancoRight = cBldgRight + cAvancoPx;
+
+    const cP1X = clamp(cBldgLeft - clamp(dimVal('d_p1_edif', 7.5) * 7, 22, 65), 62, cBldgLeft - 20);
+    const cP1Y = Math.max(
+      cAvancoBottom + 18,
+      cornerCurbY - clamp(dimVal('d_p1_mf', 0.45) * 24, 8, 22),
+    );
+    const quinaDist = clamp(dimVal('d_quina_p2', 2.35) * 12, 18, 48);
+    const cP2TwoX = clamp(cAvancoRight + quinaDist * 0.35, cBldgRight - 10, cornerCurbX - 42);
+    const cP2TwoY = Math.max(
+      cAvancoBottom + 18,
+      cornerCurbY - clamp(dimVal('d_p2_mf', 0.45) * 24, 8, 22),
+    );
+    const cP5X = Math.max(
+      cAvancoRight + 22,
+      cornerCurbX - clamp(dimVal('d_p5_mf', 0.45) * 24, 8, 22),
+    );
+    const cP5Y = clamp(cAvancoBottom - 16, cBldgTop + 60, cornerCurbY - 36);
+    const cP4X = cP5X;
+    const cP4Y = clamp(cBldgTop + clamp(dimVal('d_p4_edif', 6.5) * 2, 0, 26), 68, 102);
+
+    const cP2CentralX =
+      spec.layoutKind === 'CORNER_RODO_POSTE'
+        ? Math.max(
+            cAvancoRight + 18,
+            cornerCurbX - clamp(dimVal('d_p2_mf_b', 0.5) * 28, 14, 38),
+          )
+        : Math.max(
+            cAvancoRight + 22,
+            cornerCurbX - clamp(dimVal('d_p2_mf_b', 0.5) * 24, 8, 22),
+          );
+    const cP2CentralY =
+      spec.layoutKind === 'CORNER_RODO_POSTE'
+        ? Math.max(
+            cAvancoBottom + 18,
+            cornerCurbY - clamp(dimVal('d_p2_mf_a', 0.5) * 28, 14, 34),
+          )
+        : Math.max(
+            cAvancoBottom + 18,
+            cornerCurbY - clamp(dimVal('d_p2_mf_a', 0.5) * 24, 8, 22),
+          );
+    const cP3X = Math.max(
+      cAvancoRight + 22,
+      cornerCurbX - clamp(dimVal('d_p3_mf', 0.45) * 24, 8, 22),
+    );
+    const cP3Y = 82;
+
+    const cBtY = clamp(cAvancoBottom + clamp(dimVal('d_rede_bt', 1.05) * 14, 14, 34), cAvancoBottom + 14, cornerCurbY + 8);
+    const cMtY = clamp(
+      Math.max(cBtY + 13, cAvancoBottom + clamp(dimVal('d_rede_mt', 1.55) * 14, 24, 48)),
+      cBtY + 13,
+      cornerCurbY + 26,
+    );
+
+    const cornerPoles: Record<string, [number, number]> =
+      spec.layoutKind === 'CORNER_TWO_POSTES'
+        ? { P1: [cP1X, cP1Y], P2: [cP2TwoX, cP2TwoY], P5: [cP5X, cP5Y], P4: [cP4X, cP4Y] }
+        : { P1: [cP1X, cP1Y], P2: [cP2CentralX, cP2CentralY], P3: [cP3X, cP3Y] };
+
     return (
       <svg
         ref={ref}
@@ -246,28 +386,28 @@ export const ClearanceDiagramSvg = forwardRef<
         {!isCorner && (
           <g>
             {/* Street / Roadway */}
-            <rect x={20} y={272} width={720} height={115} fill={roadFill} />
+            <rect x={20} y={curbY} width={720} height={410 - curbY - 22} fill={roadFill} />
             <text x={380} y={365} textAnchor="middle" fontSize={11} fontWeight="700" fill={curb} letterSpacing={3}>
               LEITO DA VIA PÚBLICA
             </text>
 
-            {/* Curb (Meio-fio) & Sidewalk (Passeio) — PASSEIO deslocado para nunca sobrepor d3 */}
-            <line x1={20} y1={272} x2={740} y2={272} stroke={curb} strokeWidth={2.5} />
-            <text x={28} y={246} fontSize={9.2} fill={curb} fontWeight="800" letterSpacing={1.2}>
+            {/* Curb (Meio-fio) & Sidewalk (Passeio) */}
+            <line x1={20} y1={curbY} x2={740} y2={curbY} stroke={curb} strokeWidth={2.5} />
+            <text x={28} y={Math.max(198, curbY - 22)} fontSize={9.2} fill={curb} fontWeight="800" letterSpacing={1.2}>
               PASSEIO
             </text>
 
             {/* Building (Edificação) */}
             <rect
-              x={190}
-              y={74}
-              width={380}
-              height={102}
+              x={bldgLeft}
+              y={bldgTopY}
+              width={bldgW}
+              height={bldgH}
               fill={edifFill}
               stroke={ink}
               strokeWidth={2}
             />
-            <text x={380} y={122} textAnchor="middle" fontSize={13} fontWeight="900" fill={ink}>
+            <text x={380} y={bldgTopY + bldgH / 2 + 4} textAnchor="middle" fontSize={13} fontWeight="900" fill={ink}>
               EDIFICAÇÃO
             </text>
 
@@ -275,49 +415,49 @@ export const ClearanceDiagramSvg = forwardRef<
             {spec.hasAvanco && (
               <g>
                 <rect
-                  x={270}
-                  y={176}
-                  width={220}
-                  height={28}
+                  x={avancoLeft}
+                  y={bldgBottomY}
+                  width={avancoW}
+                  height={avancoPx}
                   fill={avancoFill}
                   stroke="#EF4444"
                   strokeWidth={2}
                 />
                 <rect
-                  x={270}
-                  y={176}
-                  width={220}
-                  height={28}
+                  x={avancoLeft}
+                  y={bldgBottomY}
+                  width={avancoW}
+                  height={avancoPx}
                   fill="url(#avanco-hatch)"
                   opacity={0.55}
                 />
-                <text x={380} y={194} textAnchor="middle" fontSize={10} fontWeight="900" fill="#EF4444">
+                <text x={380} y={bldgBottomY + avancoPx / 2 + 3.5} textAnchor="middle" fontSize={9.5} fontWeight="900" fill="#EF4444">
                   AVANÇO (SACADA / MARQUISE)
                 </text>
               </g>
             )}
 
             {/* Conductors BT & MT */}
-            <line x1={70} y1={296} x2={690} y2={296} stroke={btColor} strokeWidth={2.5} />
-            <text x={35} y={300} fontSize={9.5} fontWeight="800" fill={btColor}>
+            <line x1={Math.min(p1X - 24, 66)} y1={btLineY} x2={Math.max(spec.layoutKind === 'SPAN_2_POLES' ? p2StraightX + 24 : p3X + 24, 694)} y2={btLineY} stroke={btColor} strokeWidth={2.5} />
+            <text x={30} y={btLineY + 3.5} fontSize={9.2} fontWeight="800" fill={btColor}>
               B.T.
             </text>
-            <line x1={70} y1={314} x2={690} y2={314} stroke={mtColor} strokeWidth={2.5} strokeDasharray="8 4" />
-            <text x={35} y={318} fontSize={9.5} fontWeight="800" fill={mtColor}>
+            <line x1={Math.min(p1X - 24, 66)} y1={mtLineY} x2={Math.max(spec.layoutKind === 'SPAN_2_POLES' ? p2StraightX + 24 : p3X + 24, 694)} y2={mtLineY} stroke={mtColor} strokeWidth={2.5} strokeDasharray="8 4" />
+            <text x={30} y={mtLineY + 3.5} fontSize={9.2} fontWeight="800" fill={mtColor}>
               M.T.
             </text>
 
-            {/* Poles */}
+            {/* Poles positioned on sidewalk respecting real distances */}
             {spec.layoutKind === 'SPAN_2_POLES' ? (
               <>
-                {renderPole(145, 304, 'P1', '01')}
-                {renderPole(615, 304, 'P2', '02')}
+                {renderPole(p1X, p1Y, 'P1', '01')}
+                {renderPole(p2StraightX, p2StraightY, 'P2', '02')}
               </>
             ) : (
               <>
-                {renderPole(98, 304, 'P1', '01')}
-                {renderPole(380, 304, 'P2', '02', true)}
-                {renderPole(662, 304, 'P3', '03')}
+                {renderPole(p1X, p1Y, 'P1', '01')}
+                {renderPole(p2StraightX, p2StraightY, 'P2', '02', true)}
+                {renderPole(p3X, p3Y, 'P3', '03')}
               </>
             )}
           </g>
@@ -327,11 +467,11 @@ export const ClearanceDiagramSvg = forwardRef<
         {isCorner && (
           <g>
             {/* L-Shaped Roadways */}
-            <rect x={20} y={310} width={720} height={85} fill={roadFill} />
-            <rect x={545} y={45} width={195} height={350} fill={roadFill} />
+            <rect x={20} y={cornerCurbY} width={720} height={85} fill={roadFill} />
+            <rect x={cornerCurbX} y={45} width={195} height={350} fill={roadFill} />
 
             {/* Curbs */}
-            <path d="M 20 310 H 545 V 45" fill="none" stroke={curb} strokeWidth={2.5} />
+            <path d={`M 20 ${cornerCurbY} H ${cornerCurbX} V 45`} fill="none" stroke={curb} strokeWidth={2.5} />
             <text x={140} y={376} fontSize={10.5} fontWeight="700" fill={curb} letterSpacing={2}>
               VIA PRINCIPAL
             </text>
@@ -350,15 +490,22 @@ export const ClearanceDiagramSvg = forwardRef<
 
             {/* Building at Corner */}
             <rect
-              x={150}
-              y={74}
-              width={295}
-              height={148}
+              x={cBldgLeft}
+              y={cBldgTop}
+              width={cBldgW}
+              height={cBldgH}
               fill={edifFill}
               stroke={ink}
               strokeWidth={2}
             />
-            <text x={295} y={144} textAnchor="middle" fontSize={13} fontWeight="900" fill={ink}>
+            <text
+              x={cBldgLeft + cBldgW / 2}
+              y={cBldgTop + cBldgH / 2 + 4}
+              textAnchor="middle"
+              fontSize={12.5}
+              fontWeight="900"
+              fill={ink}
+            >
               EDIFICAÇÃO (ESQUINA)
             </text>
 
@@ -366,12 +513,19 @@ export const ClearanceDiagramSvg = forwardRef<
             {spec.hasAvanco && (
               <g>
                 <path
-                  d="M 235 222 H 445 V 115 H 472 V 248 H 235 Z"
+                  d={`M ${cBldgLeft + cBldgW * 0.25} ${cBldgBottom} H ${cBldgRight} V ${cBldgTop + 36} H ${cAvancoRight} V ${cAvancoBottom} H ${cBldgLeft + cBldgW * 0.25} Z`}
                   fill={avancoFill}
                   stroke="#EF4444"
                   strokeWidth={2}
                 />
-                <text x={342} y={240} textAnchor="middle" fontSize={9.5} fontWeight="900" fill="#EF4444">
+                <text
+                  x={cBldgLeft + cBldgW * 0.62}
+                  y={cBldgBottom + cAvancoPx / 2 + 3.5}
+                  textAnchor="middle"
+                  fontSize={9}
+                  fontWeight="900"
+                  fill="#EF4444"
+                >
                   AVANÇO
                 </text>
               </g>
@@ -380,64 +534,53 @@ export const ClearanceDiagramSvg = forwardRef<
             {/* Networks by Corner Layout */}
             {spec.layoutKind === 'CORNER_TWO_POSTES' ? (
               <>
-                {/* Via A span P1 -> P2 */}
-                <path d="M 85 328 H 455" fill="none" stroke={btColor} strokeWidth={2.4} />
-                <path d="M 85 344 H 455" fill="none" stroke={mtColor} strokeWidth={2.4} strokeDasharray="8 4" />
-                {/* Via B span P5 -> P4 */}
-                <path d="M 565 200 V 72" fill="none" stroke={btColor} strokeWidth={2.4} />
-                <path d="M 582 200 V 72" fill="none" stroke={mtColor} strokeWidth={2.4} strokeDasharray="8 4" />
-                {renderPole(102, 336, 'P1', '01')}
-                {renderPole(445, 336, 'P2', '02', true)}
-                {renderPole(573, 198, 'P5', '05', true)}
-                {renderPole(573, 74, 'P4', '04')}
+                <path d={`M ${cP1X - 18} ${cBtY} H ${cP2TwoX + 16}`} fill="none" stroke={btColor} strokeWidth={2.4} />
+                <path d={`M ${cP1X - 18} ${cMtY} H ${cP2TwoX + 16}`} fill="none" stroke={mtColor} strokeWidth={2.4} strokeDasharray="8 4" />
+                <path d={`M ${cP5X - 6} ${cP5Y + 12} V ${cP4Y - 12}`} fill="none" stroke={btColor} strokeWidth={2.4} />
+                <path d={`M ${cP5X + 8} ${cP5Y + 12} V ${cP4Y - 12}`} fill="none" stroke={mtColor} strokeWidth={2.4} strokeDasharray="8 4" />
+                {renderPole(cP1X, cP1Y, 'P1', '01')}
+                {renderPole(cP2TwoX, cP2TwoY, 'P2', '02', true)}
+                {renderPole(cP5X, cP5Y, 'P5', '05', true)}
+                {renderPole(cP4X, cP4Y, 'P4', '04')}
               </>
             ) : (
               <>
-                {/* Central (P2 at 566,336) or Rodo (P2 at 492,324) */}
-                {(() => {
-                  const p2x = spec.layoutKind === 'CORNER_RODO_POSTE' ? 498 : 566;
-                  const p2y = spec.layoutKind === 'CORNER_RODO_POSTE' ? 322 : 336;
-                  return (
-                    <>
-                      <path
-                        d={`M 92 330 L ${p2x} ${p2y - 6} L 568 78`}
-                        fill="none"
-                        stroke={btColor}
-                        strokeWidth={2.4}
-                      />
-                      <path
-                        d={`M 92 346 L ${p2x} ${p2y + 10} L 584 78`}
-                        fill="none"
-                        stroke={mtColor}
-                        strokeWidth={2.4}
-                        strokeDasharray="8 4"
-                      />
-                      {record.flyingTapActive && (
-                        <g>
-                          <path
-                            d={`M ${p2x - 45} ${p2y - 5} Q ${p2x + 12} ${p2y - 45} 568 ${p2y - 75}`}
-                            fill="none"
-                            stroke="#EC4899"
-                            strokeWidth={2.4}
-                            strokeDasharray="5 3"
-                          />
-                          <text
-                            x={p2x + 28}
-                            y={p2y - 50}
-                            fontSize={9.5}
-                            fontWeight="900"
-                            fill="#EC4899"
-                          >
-                            FLYING-TAP
-                          </text>
-                        </g>
-                      )}
-                      {renderPole(110, 338, 'P1', '01')}
-                      {renderPole(p2x, p2y, 'P2', '02', true)}
-                      {renderPole(574, 80, 'P3', '03')}
-                    </>
-                  );
-                })()}
+                <path
+                  d={`M ${cP1X - 18} ${cBtY} L ${cP2CentralX} ${cBtY} L ${cP3X} ${cP3Y - 10}`}
+                  fill="none"
+                  stroke={btColor}
+                  strokeWidth={2.4}
+                />
+                <path
+                  d={`M ${cP1X - 18} ${cMtY} L ${cP2CentralX + 8} ${cMtY} L ${cP3X + 12} ${cP3Y - 10}`}
+                  fill="none"
+                  stroke={mtColor}
+                  strokeWidth={2.4}
+                  strokeDasharray="8 4"
+                />
+                {record.flyingTapActive && (
+                  <g>
+                    <path
+                      d={`M ${cP2CentralX - 42} ${cBtY} Q ${cP2CentralX + 8} ${cP2CentralY - 40} ${cP3X} ${Math.max(120, cP2CentralY - 82)}`}
+                      fill="none"
+                      stroke="#EC4899"
+                      strokeWidth={2.4}
+                      strokeDasharray="5 3"
+                    />
+                    <text
+                      x={Math.min(620, cP2CentralX + 20)}
+                      y={cP2CentralY - 46}
+                      fontSize={9.5}
+                      fontWeight="900"
+                      fill="#EC4899"
+                    >
+                      FLYING-TAP
+                    </text>
+                  </g>
+                )}
+                {renderPole(cP1X, cP1Y, 'P1', '01')}
+                {renderPole(cP2CentralX, cP2CentralY, 'P2', '02', true)}
+                {renderPole(cP3X, cP3Y, 'P3', '03')}
               </>
             )}
           </g>
@@ -498,36 +641,143 @@ export const ClearanceDiagramSvg = forwardRef<
                 ? 'url(#cd-arrow-mt)'
                 : 'url(#cd-arrow-end)';
 
-          // Calcula linha de cota vetorial exata com setas + linhas de chamada tracejadas
+          // Calcula linha de cota vetorial e posição do badge ancoradas nas coordenadas reais
           let seg: { x1: number; y1: number; x2: number; y2: number; ext1?: [number, number]; ext2?: [number, number] } | null = null;
+          let badgeX = dim.svgX;
+          let badgeY = dim.svgY;
           if (!isCorner) {
-            const frontY = spec.hasAvanco ? 204 : 176;
-            if (dim.key === 'd_p1_mf' || dim.key === 'd_p2_mf' || dim.key === 'd_p3_mf') {
-              seg = { x1: dim.svgX, y1: 272, x2: dim.svgX, y2: 304 };
+            const frontY = spec.hasAvanco ? avancoBottomY : bldgBottomY;
+            if (dim.key === 'd_p1_mf') {
+              seg = { x1: p1X, y1: p1Y, x2: p1X, y2: curbY };
+              badgeX = p1X;
+              badgeY = curbY + 42;
+            } else if (dim.key === 'd_p2_mf') {
+              seg = { x1: p2StraightX, y1: p2StraightY, x2: p2StraightX, y2: curbY };
+              badgeX = p2StraightX;
+              badgeY = curbY + 42;
+            } else if (dim.key === 'd_p3_mf') {
+              seg = { x1: p3X, y1: p3Y, x2: p3X, y2: curbY };
+              badgeX = p3X;
+              badgeY = curbY + 42;
             } else if (dim.key === 'd_larg_passeio') {
-              seg = { x1: dim.svgX + 44, y1: 176, x2: dim.svgX + 44, y2: 272, ext1: [190, 176], ext2: [dim.svgX + 44, 272] };
+              const lx = Math.max(46, Math.min(bldgLeft, p1X) - 18);
+              seg = { x1: lx, y1: bldgBottomY, x2: lx, y2: curbY, ext1: [bldgLeft, bldgBottomY], ext2: [lx, curbY] };
+              badgeX = lx + 4;
+              badgeY = (bldgBottomY + curbY) / 2;
             } else if (dim.key === 'd_comp_edif') {
-              seg = { x1: 190, y1: dim.svgY, x2: 570, y2: dim.svgY, ext1: [190, 74], ext2: [570, 74] };
-            } else if (dim.key === 'd_p1_edif' || dim.key === 'd_p2_fim_esq') {
-              seg = { x1: 145, y1: dim.svgY, x2: 190, y2: dim.svgY, ext1: [145, 304], ext2: [190, 176] };
-            } else if (dim.key === 'd_p2_edif' || dim.key === 'd_p2_fim_dir') {
-              seg = { x1: 570, y1: dim.svgY, x2: 615, y2: dim.svgY, ext1: [570, 176], ext2: [615, 304] };
+              const ly = bldgTopY - 12;
+              seg = { x1: bldgLeft, y1: ly, x2: bldgRight, y2: ly, ext1: [bldgLeft, bldgTopY], ext2: [bldgRight, bldgTopY] };
+              badgeX = 380;
+              badgeY = ly;
+            } else if (dim.key === 'd_p1_edif') {
+              const ly = bldgBottomY - 12;
+              seg = { x1: p1X, y1: ly, x2: bldgLeft, y2: ly, ext1: [p1X, p1Y], ext2: [bldgLeft, bldgBottomY] };
+              badgeX = (p1X + bldgLeft) / 2;
+              badgeY = ly;
+            } else if (dim.key === 'd_p2_edif') {
+              const ly = bldgBottomY - 12;
+              seg = { x1: bldgRight, y1: ly, x2: p2StraightX, y2: ly, ext1: [bldgRight, bldgBottomY], ext2: [p2StraightX, p2StraightY] };
+              badgeX = (bldgRight + p2StraightX) / 2;
+              badgeY = ly;
+            } else if (dim.key === 'd_p2_fim_esq') {
+              const ly = bldgBottomY - 12;
+              seg = { x1: bldgLeft, y1: ly, x2: p2StraightX, y2: ly, ext1: [bldgLeft, bldgBottomY], ext2: [p2StraightX, p2StraightY] };
+              badgeX = (bldgLeft + p2StraightX) / 2;
+              badgeY = ly;
+            } else if (dim.key === 'd_p2_fim_dir') {
+              const ly = bldgBottomY - 12;
+              seg = { x1: p2StraightX, y1: ly, x2: bldgRight, y2: ly, ext1: [p2StraightX, p2StraightY], ext2: [bldgRight, bldgBottomY] };
+              badgeX = (p2StraightX + bldgRight) / 2;
+              badgeY = ly;
             } else if (dim.key === 'd_avanco') {
-              seg = { x1: 498, y1: 176, x2: 498, y2: 204, ext1: [490, 176], ext2: [490, 204] };
+              const lx = avancoLeft + avancoW + 10;
+              seg = { x1: lx, y1: bldgBottomY, x2: lx, y2: avancoBottomY, ext1: [avancoLeft + avancoW, bldgBottomY], ext2: [avancoLeft + avancoW, avancoBottomY] };
+              badgeX = Math.min(690, lx + 38);
+              badgeY = (bldgBottomY + avancoBottomY) / 2;
             } else if (dim.key === 'd_rede_bt') {
-              seg = { x1: dim.svgX, y1: frontY, x2: dim.svgX, y2: 296 };
+              const rx = spec.layoutKind === 'SPAN_3_POLES' ? clamp(bldgLeft + 52, 230, 340) : 322;
+              seg = { x1: rx, y1: frontY, x2: rx, y2: btLineY };
+              badgeX = rx;
+              badgeY = (frontY + btLineY) / 2;
             } else if (dim.key === 'd_rede_mt') {
-              seg = { x1: dim.svgX, y1: frontY, x2: dim.svgX, y2: 314 };
+              const rx = spec.layoutKind === 'SPAN_3_POLES' ? clamp(bldgRight - 52, 420, 530) : 446;
+              seg = { x1: rx, y1: frontY, x2: rx, y2: mtLineY };
+              badgeX = rx;
+              badgeY = (frontY + mtLineY) / 2 + 8;
             }
           } else {
+            const frontY = spec.hasAvanco ? cAvancoBottom : cBldgBottom;
             if (dim.key === 'd_rede_bt') {
-              seg = { x1: dim.svgX, y1: spec.hasAvanco ? 248 : 222, x2: dim.svgX, y2: 330 };
+              const rx = cBldgLeft + cBldgW * 0.35;
+              seg = { x1: rx, y1: frontY, x2: rx, y2: cBtY };
+              badgeX = rx;
+              badgeY = (frontY + cBtY) / 2;
             } else if (dim.key === 'd_rede_mt') {
-              seg = { x1: dim.svgX, y1: spec.hasAvanco ? 248 : 222, x2: dim.svgX, y2: 346 };
+              const rx = cBldgLeft + cBldgW * 0.68;
+              seg = { x1: rx, y1: frontY, x2: rx, y2: cMtY };
+              badgeX = rx;
+              badgeY = (frontY + cMtY) / 2 + 8;
             } else if (dim.key === 'd_comp_edif') {
-              seg = { x1: 150, y1: dim.svgY, x2: 445, y2: dim.svgY, ext1: [150, 74], ext2: [445, 74] };
-            } else if (dim.key.includes('_mf')) {
-              seg = { x1: dim.svgX, y1: dim.svgY - 14, x2: dim.svgX, y2: dim.svgY + 14 };
+              const ly = cBldgTop - 14;
+              seg = { x1: cBldgLeft, y1: ly, x2: cBldgRight, y2: ly, ext1: [cBldgLeft, cBldgTop], ext2: [cBldgRight, cBldgTop] };
+              badgeX = cBldgLeft + cBldgW / 2;
+              badgeY = ly;
+            } else if (dim.key === 'd_larg_passeio_a') {
+              const lx = Math.max(46, cBldgLeft - 18);
+              seg = { x1: lx, y1: cBldgBottom, x2: lx, y2: cornerCurbY, ext1: [cBldgLeft, cBldgBottom], ext2: [lx, cornerCurbY] };
+              badgeX = lx + 4;
+              badgeY = (cBldgBottom + cornerCurbY) / 2;
+            } else if (dim.key === 'd_larg_passeio_b') {
+              const ly = cBldgTop - 28;
+              seg = { x1: cBldgRight, y1: ly, x2: cornerCurbX, y2: ly, ext1: [cBldgRight, cBldgTop], ext2: [cornerCurbX, 45] };
+              badgeX = (cBldgRight + cornerCurbX) / 2;
+              badgeY = ly;
+            } else if (dim.key === 'd_p1_edif') {
+              const ly = cBldgBottom - 12;
+              seg = { x1: cornerPoles.P1[0], y1: ly, x2: cBldgLeft, y2: ly, ext1: [cornerPoles.P1[0], cornerPoles.P1[1]], ext2: [cBldgLeft, cBldgBottom] };
+              badgeX = (cornerPoles.P1[0] + cBldgLeft) / 2;
+              badgeY = ly;
+            } else if (dim.key === 'd_p1_mf') {
+              const [px, py] = cornerPoles.P1;
+              seg = { x1: px, y1: py, x2: px, y2: cornerCurbY };
+              badgeX = px + 14;
+              badgeY = cornerCurbY + 34;
+            } else if (dim.key === 'd_p2_mf' || dim.key === 'd_p2_mf_a') {
+              const [px, py] = cornerPoles.P2;
+              seg = { x1: px, y1: py, x2: px, y2: cornerCurbY };
+              badgeX = Math.min(620, px);
+              badgeY = cornerCurbY + 34;
+            } else if (dim.key === 'd_p2_mf_b') {
+              const [px, py] = cornerPoles.P2;
+              seg = { x1: px, y1: py, x2: cornerCurbX, y2: py };
+              badgeX = Math.min(660, cornerCurbX + 34);
+              badgeY = py;
+            } else if (dim.key === 'd_p3_mf' && cornerPoles.P3) {
+              const [px, py] = cornerPoles.P3;
+              seg = { x1: px, y1: py, x2: cornerCurbX, y2: py };
+              badgeX = Math.min(640, cornerCurbX + 26);
+              badgeY = py;
+            } else if (dim.key === 'd_p5_mf' && cornerPoles.P5) {
+              const [px, py] = cornerPoles.P5;
+              seg = { x1: px, y1: py, x2: cornerCurbX, y2: py };
+              badgeX = Math.min(660, cornerCurbX + 34);
+              badgeY = py;
+            } else if (dim.key === 'd_p4_edif' && cornerPoles.P4) {
+              const [px, py] = cornerPoles.P4;
+              seg = { x1: cBldgRight, y1: py, x2: px, y2: py };
+              badgeX = (cBldgRight + px) / 2;
+              badgeY = py - 14;
+            } else if (dim.key === 'd_quina_p2') {
+              const [px, py] = cornerPoles.P2;
+              const qx = spec.hasAvanco ? cAvancoRight : cBldgRight;
+              const qy = spec.hasAvanco ? cAvancoBottom : cBldgBottom;
+              seg = { x1: qx, y1: qy, x2: px, y2: py };
+              badgeX = (qx + px) / 2 - 18;
+              badgeY = (qy + py) / 2;
+            } else if (dim.key === 'd_avanco') {
+              seg = { x1: cBldgRight, y1: cBldgBottom - 16, x2: cAvancoRight, y2: cBldgBottom - 16 };
+              badgeX = cAvancoRight - 22;
+              badgeY = cBldgBottom - 36;
             } else {
               seg = { x1: dim.svgX - 24, y1: dim.svgY, x2: dim.svgX + 24, y2: dim.svgY };
             }
@@ -574,7 +824,7 @@ export const ClearanceDiagramSvg = forwardRef<
                 </g>
               )}
               <g
-                transform={`translate(${dim.svgX}, ${dim.svgY})`}
+                transform={`translate(${clamp(badgeX, 42, 718)}, ${clamp(badgeY, 54, 392)})`}
                 onClick={() => onSelectDim?.(dim.key)}
                 className={onSelectDim ? 'cursor-pointer' : undefined}
               >

@@ -29,7 +29,9 @@ import {
   defaultClearanceStamp,
   detectBuildingSideByCrossProduct,
   evaluateClearanceSafety,
+  extractRealClearanceMetrics,
   getClearanceSituation,
+  mapLinkedPolesRealDistances,
   parseSpokenDimension,
   type DimensionCategory,
 } from '../lib/clearanceTemplates';
@@ -153,6 +155,10 @@ export const ClearancePanel: React.FC<ClearancePanelProps> = ({
     () => evaluateClearanceSafety(draft.dimensions),
     [draft.dimensions],
   );
+  const realMetrics = useMemo(
+    () => extractRealClearanceMetrics(draft, points),
+    [draft, points],
+  );
 
   const linkedPointCodes = useMemo(() => {
     const out: Record<string, string> = {};
@@ -194,6 +200,7 @@ export const ClearancePanel: React.FC<ClearancePanelProps> = ({
 
   const handleLinkPole = (role: string, pointId: string) => {
     const pt = points.find((p) => p.id === pointId);
+    let mappedSpanMsg: number | undefined;
     setDraft((prev) => {
       const nextLinked = { ...prev.linkedPoles };
       if (pointId) nextLinked[role] = pointId;
@@ -209,7 +216,7 @@ export const ClearancePanel: React.FC<ClearancePanelProps> = ({
             })
           : prev.ladoEdificacao;
 
-      return {
+      const updated: ClearanceRecord = {
         ...prev,
         linkedPoles: nextLinked,
         ladoEdificacao: autoSide ?? prev.ladoEdificacao ?? 'ESQUERDO',
@@ -217,7 +224,15 @@ export const ClearancePanel: React.FC<ClearancePanelProps> = ({
         anchorNorthing: pt ? pt.northing : prev.anchorNorthing,
         anchorElevation: pt ? pt.elevation : prev.anchorElevation,
       };
+      const mapped = mapLinkedPolesRealDistances(updated, points);
+      mappedSpanMsg = mapped.mappedSpanMeters;
+      return mapped.record;
     });
+    if (mappedSpanMsg !== undefined && mappedSpanMsg >= 3) {
+      setStatusMsg(
+        `Vão real UTM P1-P2 (${mappedSpanMsg.toFixed(2).replace('.', ',')} m) mapeado automaticamente nas cotas.`,
+      );
+    }
   };
 
   const handleVoiceDimension = async () => {
@@ -486,6 +501,11 @@ export const ClearancePanel: React.FC<ClearancePanelProps> = ({
               Inverter Lado ↔
             </button>
           </div>
+          {realMetrics.linkedSpanMeters !== undefined && (
+            <span className="px-2 py-1 rounded-lg border border-sky-500/40 bg-sky-500/10 text-sky-300 text-[10px] font-bold font-mono">
+              Vão real UTM: {realMetrics.linkedSpanMeters.toFixed(2).replace('.', ',')} m
+            </span>
+          )}
           <button
             type="button"
             onClick={handleSave}

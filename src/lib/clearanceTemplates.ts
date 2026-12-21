@@ -448,6 +448,206 @@ export function detectBuildingSideByCrossProduct(
   return cross >= 0 ? 'ESQUERDO' : 'DIREITO';
 }
 
+export interface RealClearanceMetrics {
+  btDistM?: number;
+  mtDistM?: number;
+  criticalHorizontalM?: number;
+  verticalDistM?: number;
+  cableHeightM?: number;
+  sidewalkWidthM?: number;
+  facadeLengthM?: number;
+  avancoM?: number;
+  linkedSpanMeters?: number;
+  fromPointId?: string;
+  toPointId?: string;
+  pointId?: string;
+  status: 'CONFORME' | 'IRREGULAR_RISCO';
+  safety: ReturnType<typeof evaluateClearanceSafety>;
+  dimsSummary: string;
+}
+
+function readOptionalFinite(val: number | undefined): number | undefined {
+  return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
+}
+
+export function extractRealClearanceMetrics(
+  record: ClearanceRecord,
+  points: SurveyPoint[],
+): RealClearanceMetrics {
+  const dims = record.dimensions ?? {};
+  const btDistM = readOptionalFinite(dims.d_rede_bt);
+  const mtDistM = readOptionalFinite(dims.d_rede_mt);
+  const fallbackH =
+    readOptionalFinite(dims.horizontalM) ??
+    readOptionalFinite(dims.hM) ??
+    readOptionalFinite(dims.afastamentoH);
+
+  let criticalHorizontalM: number | undefined;
+  if (btDistM !== undefined && mtDistM !== undefined) {
+    criticalHorizontalM = Math.min(btDistM, mtDistM);
+  } else {
+    criticalHorizontalM = btDistM ?? mtDistM ?? fallbackH;
+  }
+
+  const verticalDistM =
+    readOptionalFinite(dims.verticalM) ??
+    readOptionalFinite(dims.vM) ??
+    readOptionalFinite(dims.afastamentoV);
+
+  const cableHeightM =
+    readOptionalFinite(dims.alturaCaboM) ??
+    readOptionalFinite(dims.cableHeightM) ??
+    readOptionalFinite(dims.hSoloM);
+
+  const sidewalkWidthM =
+    readOptionalFinite(dims.d_larg_passeio) ??
+    readOptionalFinite(dims.d_larg_passeio_a) ??
+    readOptionalFinite(dims.d_larg_passeio_b);
+
+  const facadeLengthM = readOptionalFinite(dims.d_comp_edif);
+  const avancoM = readOptionalFinite(dims.d_avanco);
+
+  const ptMap = new Map(points.map((p) => [p.id, p]));
+  const p1 = record.linkedPoles?.P1 ? ptMap.get(record.linkedPoles.P1) : undefined;
+  const p2 = record.linkedPoles?.P2 ? ptMap.get(record.linkedPoles.P2) : undefined;
+  const p3 = record.linkedPoles?.P3 ? ptMap.get(record.linkedPoles.P3) : undefined;
+
+  let linkedSpanMeters: number | undefined;
+  if (p1 && p2) {
+    linkedSpanMeters = Number(
+      Math.hypot(p2.easting - p1.easting, p2.northing - p1.northing).toFixed(2),
+    );
+  } else if (p2 && p3) {
+    linkedSpanMeters = Number(
+      Math.hypot(p3.easting - p2.easting, p3.northing - p2.northing).toFixed(2),
+    );
+  }
+
+  const fromPointId = p1?.id ?? p2?.id;
+  const toPointId = p1 && p2 ? p2.id : p2 && p3 ? p3.id : undefined;
+  const pointId = p1?.id ?? p2?.id ?? p3?.id;
+
+  const safety = evaluateClearanceSafety(dims);
+  const status: 'CONFORME' | 'IRREGULAR_RISCO' = safety.unsafe
+    ? 'IRREGULAR_RISCO'
+    : 'CONFORME';
+
+  const parts: string[] = [];
+  if (btDistM !== undefined) parts.push(`dBT=${btDistM.toFixed(2).replace('.', ',')}m`);
+  if (mtDistM !== undefined) parts.push(`dMT=${mtDistM.toFixed(2).replace('.', ',')}m`);
+  if (sidewalkWidthM !== undefined) {
+    parts.push(`Passeio=${sidewalkWidthM.toFixed(2).replace('.', ',')}m`);
+  }
+  if (facadeLengthM !== undefined) {
+    parts.push(`Edif=${facadeLengthM.toFixed(2).replace('.', ',')}m`);
+  }
+  if (avancoM !== undefined) {
+    parts.push(`Avanço=${avancoM.toFixed(2).replace('.', ',')}m`);
+  }
+  if (linkedSpanMeters !== undefined) {
+    parts.push(`Vão UTM=${linkedSpanMeters.toFixed(2).replace('.', ',')}m`);
+  }
+
+  return {
+    btDistM,
+    mtDistM,
+    criticalHorizontalM,
+    verticalDistM,
+    cableHeightM,
+    sidewalkWidthM,
+    facadeLengthM,
+    avancoM,
+    linkedSpanMeters,
+    fromPointId,
+    toPointId,
+    pointId,
+    status,
+    safety,
+    dimsSummary: parts.join(' | '),
+  };
+}
+
+export function mapLinkedPolesRealDistances(
+  record: ClearanceRecord,
+  points: SurveyPoint[],
+): {
+  record: ClearanceRecord;
+  mappedSpanMeters?: number;
+} {
+  const spec = getClearanceSituation(record.situationNumber);
+  const ptMap = new Map(points.map((p) => [p.id, p]));
+  const p1 = record.linkedPoles?.P1 ? ptMap.get(record.linkedPoles.P1) : undefined;
+  const p2 = record.linkedPoles?.P2 ? ptMap.get(record.linkedPoles.P2) : undefined;
+  const p3 = record.linkedPoles?.P3 ? ptMap.get(record.linkedPoles.P3) : undefined;
+
+  if (!p1 || !p2) {
+    return { record };
+  }
+
+  const span12 = Number(
+    Math.hypot(p2.easting - p1.easting, p2.northing - p1.northing).toFixed(2),
+  );
+  if (span12 < 3) {
+    return { record, mappedSpanMeters: span12 };
+  }
+
+  const nextDims: Record<string, number> = { ...(record.dimensions ?? {}) };
+  const facadeLen = Math.max(
+    1,
+    readOptionalFinite(nextDims.d_comp_edif) ??
+      spec.dimensions.find((d) => d.key === 'd_comp_edif')?.defaultVal ??
+      12,
+  );
+
+  if (spec.layoutKind === 'SPAN_2_POLES') {
+    const remaining = Math.max(1.0, span12 - Math.min(facadeLen, span12 - 1.0));
+    const prevP1 = Math.max(0.5, readOptionalFinite(nextDims.d_p1_edif) ?? remaining / 2);
+    const prevP2 = Math.max(0.5, readOptionalFinite(nextDims.d_p2_edif) ?? remaining / 2);
+    const ratio = prevP1 / Math.max(0.5, prevP1 + prevP2);
+    nextDims.d_p1_edif = Number(Math.max(0.5, remaining * ratio).toFixed(2));
+    nextDims.d_p2_edif = Number(Math.max(0.5, remaining * (1 - ratio)).toFixed(2));
+  } else if (spec.layoutKind === 'SPAN_3_POLES') {
+    const halfEdif = Math.max(1.0, facadeLen / 2);
+    if (p3) {
+      const span23 = Math.hypot(p3.easting - p2.easting, p3.northing - p2.northing);
+      const total = Math.max(2.0, span12 + span23);
+      const ratioEsq = Math.max(0.25, Math.min(0.75, span12 / total));
+      nextDims.d_p2_fim_esq = Number(Math.max(0.5, facadeLen * ratioEsq).toFixed(2));
+      nextDims.d_p2_fim_dir = Number(Math.max(0.5, facadeLen * (1 - ratioEsq)).toFixed(2));
+    } else {
+      nextDims.d_p2_fim_esq = Number(halfEdif.toFixed(2));
+      nextDims.d_p2_fim_dir = Number(halfEdif.toFixed(2));
+    }
+  }
+
+  const hasCustomPoly = Boolean(
+    record.customBuildingPolyUtm && record.customBuildingPolyUtm.length >= 3,
+  );
+  const dx = p2.easting - p1.easting;
+  const dy = p2.northing - p1.northing;
+  const azimuthDeg = Number((((Math.atan2(dx, dy) * 180) / Math.PI) + 360) % 360);
+
+  return {
+    record: {
+      ...record,
+      dimensions: nextDims,
+      anchorEasting: hasCustomPoly
+        ? record.anchorEasting
+        : Number(((p1.easting + p2.easting) / 2).toFixed(3)),
+      anchorNorthing: hasCustomPoly
+        ? record.anchorNorthing
+        : Number(((p1.northing + p2.northing) / 2).toFixed(3)),
+      anchorElevation: hasCustomPoly
+        ? record.anchorElevation
+        : Number(((p1.elevation + p2.elevation) / 2).toFixed(2)),
+      anchorAzimuthDeg: hasCustomPoly
+        ? record.anchorAzimuthDeg
+        : Number(azimuthDeg.toFixed(1)),
+    },
+    mappedSpanMeters: span12,
+  };
+}
+
 export function computeClearanceFootprintUtm(
   record: ClearanceRecord,
   points: SurveyPoint[],
@@ -562,7 +762,13 @@ export function computeClearanceFootprintUtm(
 
   const lengthM = Math.max(4, Math.min(35, record.dimensions.d_comp_edif ?? 12));
   const depthM = 6.5;
-  const setbackM = Math.max(1.2, record.dimensions.d_rede_bt ?? 1.5) + 1.1;
+  const btSetback = readOptionalFinite(record.dimensions.d_rede_bt);
+  const mtSetback = readOptionalFinite(record.dimensions.d_rede_mt);
+  const realMinClearance =
+    btSetback !== undefined && mtSetback !== undefined
+      ? Math.min(btSetback, mtSetback)
+      : btSetback ?? mtSetback ?? 1.5;
+  const setbackM = Math.max(1.2, realMinClearance) + 1.1;
 
   const toUtm = (along: number, perp: number) => ({
     easting: Number((baseE + ux * along + nx * perp).toFixed(3)),

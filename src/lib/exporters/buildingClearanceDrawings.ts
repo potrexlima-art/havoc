@@ -205,10 +205,32 @@ export function drawBuildingClearanceCrossSectionPdf(
     doc.line(gx, groundY, gx - 2.0, groundY + 2.6);
   }
 
-  // Coordenadas horizontais principais (referência: Poste em 0.24, Edificação iniciando em 0.64)
-  const poleX = mapX(0.24);
-  const curbX = mapX(0.15);
-  const buildingFaceX = mapX(0.66);
+  // Coordenadas horizontais proporcionais às distâncias reais (passeio e dH)
+  const clamp = (v: number, min: number, max: number) =>
+    Math.max(min, Math.min(max, v));
+  const realSidewalk =
+    typeof data.sidewalkWidthM === 'number' && Number.isFinite(data.sidewalkWidthM)
+      ? data.sidewalkWidthM
+      : 2.2;
+  const realDh =
+    typeof data.horizontalDistM === 'number' && Number.isFinite(data.horizontalDistM)
+      ? data.horizontalDistM
+      : 2.0;
+  const realCableH =
+    typeof data.cableHeightM === 'number' && Number.isFinite(data.cableHeightM)
+      ? data.cableHeightM
+      : 6.5;
+  const realDv =
+    typeof data.verticalDistM === 'number' && Number.isFinite(data.verticalDistM)
+      ? data.verticalDistM
+      : 2.0;
+
+  const poleNorm = clamp(0.24 - (realSidewalk - 2.2) * 0.025, 0.17, 0.28);
+  const curbNorm = clamp(poleNorm - 0.08, 0.09, 0.19);
+  const faceNorm = clamp(poleNorm + 0.28 + realDh * 0.04, 0.56, 0.78);
+  const poleX = mapX(poleNorm);
+  const curbX = mapX(curbNorm);
+  const buildingFaceX = mapX(faceNorm);
   const buildingBackX = mapX(0.95);
   const dirToBldg = isLeftBuilding ? -1 : 1;
 
@@ -271,7 +293,11 @@ export function drawBuildingClearanceCrossSectionPdf(
 
   // --- ESTRUTURA / CRUZETA E CONDUTORES (MT e BT) ---
   const mtY = poleTopY + 4.2;
-  const btY = poleTopY + plotH * 0.34;
+  const btY = clamp(
+    groundY - plotH * clamp(0.28 + (realCableH - 4.5) * 0.075, 0.24, 0.58),
+    mtY + 7.5,
+    groundY - 12,
+  );
   let nearestCondX = poleX + dirToBldg * 8.5;
   let nearestCondY = mtY;
 
@@ -339,11 +365,12 @@ export function drawBuildingClearanceCrossSectionPdf(
   }
   const lowestCondY = data.voltageLevel === 'BT' ? btY + 2.0 : btY + 2.0;
 
-  // --- EDIFICAÇÃO (conforme buildingType) ---
+  // --- EDIFICAÇÃO (conforme buildingType, evitando sobreposição com condutores/poste) ---
   const bMinX = Math.min(buildingFaceX, buildingBackX);
   const bW = Math.abs(buildingBackX - buildingFaceX);
+  const maxSafeProtr = Math.max(0, Math.abs(buildingFaceX - nearestCondX) - 7.5);
   let protrusionX = buildingFaceX;
-  let refSurfaceY = groundY - plotH * 0.45;
+  let refSurfaceY = clamp(nearestCondY + realDv * 5.2, plotTop + plotH * 0.28, groundY - 14);
 
   if (data.buildingType === 'RESIDENCIAL') {
     const bTopY = plotTop + plotH * 0.14;
@@ -355,8 +382,8 @@ export function drawBuildingClearanceCrossSectionPdf(
     // Laje entre pavimentos + janelas
     const slabY = groundY - plotH * 0.44;
     doc.line(bMinX, slabY, bMinX + bW, slabY);
-    // Sacada / Varanda em balanço voltada para a rede
-    const balcDepth = 7.5;
+    // Sacada / Varanda em balanço voltada para a rede (clamped para não sobrepor o poste)
+    const balcDepth = Math.min(7.5, maxSafeProtr);
     const balcX = isLeftBuilding ? buildingFaceX : buildingFaceX - balcDepth;
     protrusionX = buildingFaceX - dirToBldg * balcDepth;
     refSurfaceY = slabY;
@@ -387,7 +414,7 @@ export function drawBuildingClearanceCrossSectionPdf(
     doc.setLineWidth(0.45);
     doc.rect(bMinX, bTopY, bW, groundY - bTopY, 'FD');
     const marqY = groundY - plotH * 0.46;
-    const marqDepth = 9.0;
+    const marqDepth = Math.min(9.0, maxSafeProtr);
     const marqX = isLeftBuilding ? buildingFaceX : buildingFaceX - marqDepth;
     protrusionX = buildingFaceX - dirToBldg * marqDepth;
     refSurfaceY = marqY;
@@ -404,7 +431,7 @@ export function drawBuildingClearanceCrossSectionPdf(
   } else if (data.buildingType === 'GALPAO_COBERTURA') {
     const wallTopY = groundY - plotH * 0.56;
     const ridgeY = plotTop + plotH * 0.14;
-    const eaveDepth = 5.5;
+    const eaveDepth = Math.min(5.5, maxSafeProtr);
     protrusionX = buildingFaceX - dirToBldg * eaveDepth;
     refSurfaceY = wallTopY;
     doc.setFillColor(241, 245, 249);
@@ -585,8 +612,8 @@ export function drawBuildingClearanceMiniPlanPdf(
   doc.rect(mapX, mapY, mapW, mapH, 'FD');
 
   const ptMap = new Map(bundle.points.map((p) => [p.id, p]));
-  const centerE = data.easting || bundle.points[0]?.easting || 0;
-  const centerN = data.northing || bundle.points[0]?.northing || 0;
+  let centerE = data.easting || bundle.points[0]?.easting || 0;
+  let centerN = data.northing || bundle.points[0]?.northing || 0;
 
   // Define janela de visualização em metros UTM (mínimo ±24m ou englobando o vão alvo)
   let halfRangeM = 24;
@@ -594,6 +621,10 @@ export function drawBuildingClearanceMiniPlanPdf(
     const a = ptMap.get(data.fromPointId);
     const b = ptMap.get(data.toPointId);
     if (a && b) {
+      if (!data.easting && !data.northing) {
+        centerE = (a.easting + b.easting) / 2;
+        centerN = (a.northing + b.northing) / 2;
+      }
       const spanDist = Math.hypot(b.easting - a.easting, b.northing - a.northing);
       halfRangeM = Math.max(24, spanDist * 0.72);
     }
@@ -661,7 +692,8 @@ export function drawBuildingClearanceMiniPlanPdf(
 
   const sideSign = data.buildingSide === 'ESQUERDO' ? 1 : -1;
   const perpAng = axisAngleRad + (sideSign * Math.PI) / 2;
-  const dhM = Math.max(1.2, Math.min(10, data.horizontalDistM ?? 2.0));
+  const minClearanceM = 2.6 / Math.max(0.1, scaleMmPerM);
+  const dhM = Math.max(minClearanceM, Math.min(12, data.horizontalDistM ?? 2.0));
   const bldgDepthM = 7.0;
   const bldgLenM = 11.0;
   const ux = Math.cos(axisAngleRad);

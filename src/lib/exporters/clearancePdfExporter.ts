@@ -3,6 +3,7 @@ import autoTable from 'jspdf-autotable';
 import type { ClearanceRecord, Project, SurveyPoint } from '../../types/models';
 import {
   evaluateClearanceSafety,
+  extractRealClearanceMetrics,
   getClearanceSituation,
 } from '../clearanceTemplates';
 import { formatWeatherReportSummary } from '../weather';
@@ -73,6 +74,7 @@ export function generateClearancePranchaPdfBlob(
   }
 
   // Right Panel: Dimensions Table & Linked Poles
+  const realMetrics = extractRealClearanceMetrics(record, points);
   const linkedRows = spec.poleRoles.map((role) => {
     const ptId = record.linkedPoles[role];
     const pt = points.find((p) => p.id === ptId);
@@ -81,6 +83,12 @@ export function generateClearancePranchaPdfBlob(
       pt ? `${pt.code} (${pt.status})` : 'Não vinculado',
     ];
   });
+  if (realMetrics.linkedSpanMeters !== undefined) {
+    linkedRows.push([
+      'Vão real UTM',
+      `${realMetrics.linkedSpanMeters.toFixed(2).replace('.', ',')} m`,
+    ]);
+  }
 
   const STAMP_Y = 141;
   const RIGHT_PANEL_MAX_Y = STAMP_Y - 3; // 138mm (nunca invadir o carimbo CEMIG)

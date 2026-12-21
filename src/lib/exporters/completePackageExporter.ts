@@ -34,6 +34,7 @@ import {
   drawBuildingClearanceMiniPlanPdf,
   type BuildingClearanceDrawingData,
 } from './buildingClearanceDrawings';
+import { extractRealClearanceMetrics } from '../clearanceTemplates';
 import {
   generateCrossingDossierPdfBlob,
   hasAnyCrossingDossierData,
@@ -1044,46 +1045,79 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
   }
 
   for (const cl of bundle.clearances ?? []) {
-    const linkedIds = Object.values(cl.linkedPoles ?? {});
-    const pt = linkedIds.length > 0 ? ptMap.get(linkedIds[0]) : undefined;
-    const hDist =
-      cl.dimensions?.horizontalM ??
-      cl.dimensions?.hM ??
-      cl.dimensions?.afastamentoH;
-    const vDist =
-      cl.dimensions?.verticalM ??
-      cl.dimensions?.vM ??
-      cl.dimensions?.afastamentoV;
-    const cHeight =
-      cl.dimensions?.alturaCaboM ??
-      cl.dimensions?.cableHeightM ??
-      cl.dimensions?.hSoloM;
+    const metrics = extractRealClearanceMetrics(cl, bundle.points);
+    const p1 = metrics.fromPointId ? ptMap.get(metrics.fromPointId) : undefined;
+    const p2 = metrics.toPointId ? ptMap.get(metrics.toPointId) : undefined;
+    const refPt = p1 ?? (metrics.pointId ? ptMap.get(metrics.pointId) : undefined);
+    const hasCustomAnchor =
+      typeof cl.anchorEasting === 'number' &&
+      cl.anchorEasting !== 0 &&
+      typeof cl.anchorNorthing === 'number' &&
+      cl.anchorNorthing !== 0;
+    const easting =
+      hasCustomAnchor
+        ? cl.anchorEasting
+        : p1 && p2
+          ? (p1.easting + p2.easting) / 2
+          : refPt?.easting ?? 0;
+    const northing =
+      hasCustomAnchor
+        ? cl.anchorNorthing
+        : p1 && p2
+          ? (p1.northing + p2.northing) / 2
+          : refPt?.northing ?? 0;
+    const elevation =
+      hasCustomAnchor && cl.anchorElevation
+        ? cl.anchorElevation
+        : p1 && p2
+          ? (p1.elevation + p2.elevation) / 2
+          : refPt?.elevation ?? 0;
+    const statusLabel =
+      metrics.status === 'CONFORME'
+        ? `Situação ${cl.situationNumber} — Conforme (Afastamento Regulamentar)`
+        : `Situação ${cl.situationNumber} — Irregular / Risco de Contato`;
+    const refLabel =
+      p1 && p2
+        ? `${cl.code} (Vão ${p1.code} -> ${p2.code})`
+        : `${cl.code}${refPt ? ` (${refPt.code})` : ''}`;
+    const baseNotes = cl.stamp?.notas || cl.title || '-';
+    const fullNotes = metrics.dimsSummary
+      ? `${baseNotes} | Cotas: ${metrics.dimsSummary}`
+      : baseNotes;
+
     cards.push({
-      refId: `${cl.code}${pt ? ` (${pt.code})` : ''}`,
-      poleCode: pt?.code || cl.code,
-      poleSpecLabel: pt ? formatRemoPoleSpec(pt) : '11m',
-      poleHeightM: pt?.poleHeightM ?? 11,
-      pointId: pt?.id,
+      refId: refLabel,
+      poleCode: refPt?.code || cl.code,
+      poleSpecLabel: refPt ? formatRemoPoleSpec(refPt) : '11m',
+      poleHeightM: refPt?.poleHeightM ?? 11,
+      pointId: metrics.pointId,
+      fromPointId: metrics.fromPointId,
+      toPointId: metrics.toPointId,
       clearanceCode: cl.code,
       clearanceRecord: cl,
-      easting: cl.anchorEasting || pt?.easting || 0,
-      northing: cl.anchorNorthing || pt?.northing || 0,
-      elevation: cl.anchorElevation || pt?.elevation || 0,
+      easting,
+      northing,
+      elevation,
       buildingType: 'RESIDENCIAL',
       buildingTypeLabel: cl.title || `Situação ${cl.situationNumber}`,
-      horizontalDistM: typeof hDist === 'number' ? hDist : undefined,
-      verticalDistM: typeof vDist === 'number' ? vDist : undefined,
-      cableHeightM: typeof cHeight === 'number' ? cHeight : undefined,
-      sidewalkWidthM: undefined,
+      horizontalDistM: metrics.criticalHorizontalM,
+      verticalDistM: metrics.verticalDistM,
+      cableHeightM: metrics.cableHeightM,
+      sidewalkWidthM: metrics.sidewalkWidthM,
       buildingSide: cl.ladoEdificacao ?? 'DIREITO',
       voltageLevel: 'MT_CONVENCIONAL',
       voltageLabel: `Situação CEMIG ${cl.situationNumber}`,
-      status: 'IRREGULAR_RISCO',
-      statusLabel: `Situação ${cl.situationNumber} — Avaliar Afastamento`,
-      solutionLabel: 'Adequação / Afastamento Predial CEMIG ND-2.1/2.7',
-      notes: cl.stamp?.notas || cl.title || '-',
+      status: metrics.status,
+      statusLabel,
+      solutionLabel:
+        metrics.status === 'CONFORME'
+          ? 'Atende referência normativa CEMIG ND-2.1/2.7'
+          : 'Adequação / Afastamento Predial CEMIG ND-2.1/2.7',
+      notes: fullNotes,
       photoDataUrl:
-        cl.photos?.[0]?.dataUrl || (pt ? photosByPoint.get(pt.id) : undefined),
+        cl.photos?.[0]?.dataUrl ||
+        (refPt ? photosByPoint.get(refPt.id) : undefined) ||
+        (p2 ? photosByPoint.get(p2.id) : undefined),
     });
   }
 
