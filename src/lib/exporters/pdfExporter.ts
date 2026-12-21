@@ -24,7 +24,7 @@ import {
   readImageDataUrlDimensions,
   shouldUseLandscapeForCroqui,
 } from './croquiAutoFit';
-import { buildMaterialSummary, type ExportBundle } from './types';
+import { type ExportBundle } from './types';
 
 function drawPdfMainHeader(doc: jsPDF, bundle: ExportBundle): number {
   const w = 210;
@@ -76,13 +76,13 @@ function drawPdfMainHeader(doc: jsPDF, bundle: ExportBundle): number {
     cy += 3.8;
   });
 
-  return headerH + 5;
+  return headerH + 6;
 }
 
 function drawPdfCompactHeader(doc: jsPDF, bundle: ExportBundle): number {
   const w = doc.internal.pageSize.getWidth();
   const maxTextW = Math.max(40, w - 28);
-  const compactH = 14;
+  const compactH = 15;
   doc.setFillColor(15, 23, 42);
   doc.rect(0, 0, w, compactH, 'F');
   doc.setTextColor(245, 158, 11);
@@ -91,7 +91,7 @@ function drawPdfCompactHeader(doc: jsPDF, bundle: ExportBundle): number {
     doc,
     `CROQUI GEORREFERENCIADO CEMIG — ${bundle.project.name}`,
     14,
-    6.5,
+    6.8,
     maxTextW,
     9.5,
     6.8,
@@ -102,12 +102,37 @@ function drawPdfCompactHeader(doc: jsPDF, bundle: ExportBundle): number {
     doc,
     `${formatWeatherReportSummary(bundle.project, bundle.weather)} | UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`,
     14,
-    11.2,
+    11.8,
     maxTextW,
     7.4,
     5.6,
   );
-  return 19;
+  return 21;
+}
+
+function drawNorthArrowPdf(doc: jsPDF, cx: number, topY: number): void {
+  const boxW = 9;
+  const boxH = 14;
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.25);
+  doc.roundedRect(cx - boxW / 2, topY, boxW, boxH, 1, 1, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(5.4);
+  doc.setTextColor(15, 23, 42);
+  doc.text('N', cx, topY + 4.0, { align: 'center' });
+
+  const tipY = topY + 5.2;
+  const baseY = topY + 11.8;
+  // Metade esquerda escura (Norte)
+  doc.setFillColor(15, 23, 42);
+  doc.triangle(cx, tipY, cx - 2.3, baseY, cx, baseY - 1.6, 'F');
+  // Metade direita clara com contorno
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.25);
+  doc.triangle(cx, tipY, cx + 2.3, baseY, cx, baseY - 1.6, 'FD');
 }
 
 function drawFullExtentOverviewPdf(
@@ -139,11 +164,11 @@ function drawFullExtentOverviewPdf(
     return;
   }
 
-  const innerPad = 4;
+  const innerPad = 6;
   const availX = x + innerPad;
   const availY = y + innerPad;
-  const availW = Math.max(10, w - innerPad * 2);
-  const availH = Math.max(10, h - innerPad * 2 - 5);
+  const availW = Math.max(10, w - innerPad * 2 - 11);
+  const availH = Math.max(10, h - innerPad * 2 - 7);
   const fit = computeContainRect(
     worldBox.widthM,
     worldBox.heightM,
@@ -283,13 +308,16 @@ function drawFullExtentOverviewPdf(
   doc.setTextColor(71, 85, 105);
   drawFittedSingleLineText(
     doc,
-    `Auto-Enquadramento (Padding 10%): ${bundle.points.length} poste(s) • ${bundle.spans.length} vão(s) • SIRGAS 2000 UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`,
-    x + 3,
-    y + h - 2,
-    w - 6,
-    6.2,
+    `Auto-Enquadramento (Padding 10%): ${bundle.points.length} poste(s) - ${bundle.spans.length} vão(s) - SIRGAS 2000 UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`,
+    x + 4,
+    y + h - 2.4,
+    w - 8,
+    6.0,
     4.6,
   );
+
+  // Seta de Norte vetorial em área reservada no canto superior direito
+  drawNorthArrowPdf(doc, x + w - 7.5, y + 3.0);
 }
 
 export function generatePdfBlob(
@@ -300,8 +328,8 @@ export function generatePdfBlob(
   const pointMap = new Map(bundle.points.map((p) => [p.id, p]));
   const marginLeft = 14;
   const marginRight = 14;
-  const marginBottom = 18;
-  const compactTopY = 19;
+  const marginBottom = 20;
+  const compactTopY = 21;
   const tableMargin = {
     top: compactTopY,
     bottom: marginBottom,
@@ -393,7 +421,7 @@ export function generatePdfBlob(
   }
 
   // Executive KPIs
-  ensureSpace(24);
+  ensureSpace(38);
   doc.setTextColor(15, 23, 42);
   doc.setFontSize(11);
   doc.setFont('helvetica', 'bold');
@@ -442,6 +470,32 @@ export function generatePdfBlob(
   const useDedicatedLandscape =
     cropW > 0 && cropH > 0 && shouldUseLandscapeForCroqui(cropW, cropH);
 
+  const hasAnyPhotoCardSeed =
+    bundle.photos.some((ph) => {
+      const s = ph.dataUrl || ph.thumbnailDataUrl;
+      return Boolean(s && s.startsWith('data:image/'));
+    }) ||
+    bundle.prunings.some((pd) =>
+      getPruningPhotos(pd).some((ph) =>
+        Boolean((ph.dataUrl || ph.thumbnailDataUrl || '').startsWith('data:image/')),
+      ),
+    ) ||
+    (bundle.fences ?? []).some((fn) =>
+      getFencePhotos(fn).some((ph) =>
+        Boolean((ph.dataUrl || ph.thumbnailDataUrl || '').startsWith('data:image/')),
+      ),
+    ) ||
+    (bundle.manualSketches ?? []).some((sk) =>
+      Boolean((sk.dataUrl || sk.thumbnailDataUrl || '').startsWith('data:image/')),
+    );
+
+  const hasPostCroquiContent =
+    bundle.points.length > 0 ||
+    bundle.spans.length > 0 ||
+    bundle.prunings.length > 0 ||
+    bundle.serviceDrops.length > 0 ||
+    hasAnyPhotoCardSeed;
+
   if (useDedicatedLandscape) {
     doc.addPage('a4', 'landscape');
     const landTopY = drawPdfCompactHeader(doc, bundle);
@@ -481,12 +535,14 @@ export function generatePdfBlob(
       drawFullExtentOverviewPdf(doc, bundle, availX, availY, availW, availH);
     }
 
-    doc.addPage('a4', 'portrait');
-    const portTopY = drawPdfCompactHeader(doc, bundle);
-    lastHeaderPage = doc.getNumberOfPages();
-    flow.setY(portTopY);
+    if (hasPostCroquiContent) {
+      doc.addPage('a4', 'portrait');
+      const portTopY = drawPdfCompactHeader(doc, bundle);
+      lastHeaderPage = doc.getNumberOfPages();
+      flow.setY(portTopY);
+    }
   } else {
-    ensureSpace(114);
+    ensureSpace(118);
     doc.setFontSize(11);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
@@ -522,88 +578,90 @@ export function generatePdfBlob(
   }
 
   // Coordinates Table
-  ensureSpace(28);
-  doc.setFontSize(11);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
-  doc.text('3. Tabela de Coordenadas (SIRGAS 2000) e Estruturas', marginLeft, flow.getY());
+  if (bundle.points.length > 0) {
+    ensureSpace(38);
+    doc.setFontSize(11);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text('3. Tabela de Coordenadas (SIRGAS 2000) e Estruturas', marginLeft, flow.getY());
 
-  autoTable(doc, {
-    startY: flow.getY() + 3,
-    margin: tableMargin,
-    rowPageBreak: 'avoid',
-    tableWidth: 182,
-    head: [
-      [
-        'ID',
-        'Situação',
-        'Poste',
-        'MT / BT',
-        'IP / Trafo',
-        'Este (E)',
-        'Norte (N)',
-        'Cota Z',
-        'Observações / Deslocamento',
+    autoTable(doc, {
+      startY: flow.getY() + 3,
+      margin: tableMargin,
+      rowPageBreak: 'avoid',
+      tableWidth: 182,
+      head: [
+        [
+          'ID',
+          'Situação',
+          'Poste',
+          'MT / BT',
+          'IP / Trafo',
+          'Este (E)',
+          'Norte (N)',
+          'Cota Z',
+          'Observações / Deslocamento',
+        ],
       ],
-    ],
-    body: bundle.points.map((pt) => {
-      const obsParts: string[] = [];
-      if (pt.status === 'DESLOCAR') {
-        obsParts.push(
-          `DESLOCAR${pt.displacementTargetCode ? ` -> ${pt.displacementTargetCode}` : ''}${pt.displacementDistanceM ? ` (${pt.displacementDistanceM.toFixed(1)}m)` : ''}${pt.displacementReason ? ` — ${pt.displacementReason}` : ''}`,
-        );
-      }
-      if (pt.serviceDrop) {
-        const ladoLbl =
-          pt.serviceDrop.ladoRamal === 'LADO_OPOSTO_TRAVESSIA'
-            ? 'Travessia'
-            : 'Mesmo lado';
-        const condLbl =
-          pt.serviceDrop.condicaoDeslocamento === 'REQUER_SUBSTITUICAO'
-            ? 'Substituir ramal'
-            : 'Alcançável';
-        obsParts.push(
-          `Ramal: ${ladoLbl}${pt.serviceDrop.distanciaMeters ? ` ${pt.serviceDrop.distanciaMeters}m` : ''} (${condLbl})`,
-        );
-      }
-      if (pt.plannedCable) {
-        obsParts.push(`Cabo: ${formatCableForReport(pt.plannedCable)}`);
-      }
-      if (pt.notes?.trim()) {
-        obsParts.push(pt.notes.trim());
-      }
-      return [
-        pt.code,
-        pt.status,
-        `${pt.poleType === 'DUPLO_T' ? 'DT' : 'CIRC'} ${pt.poleHeightM ?? '-'}/${pt.poleLoadDaN ?? '-'}`,
-        [formatPointMtStructureLabel(pt), formatPointBtStructureLabel(pt)]
-          .filter(Boolean)
-          .join(' / ') || '—',
-        `${pt.luminaireType ?? '-'}${pt.transformerKva ? ` | ${pt.transformerKva}kVA` : ''}`,
-        pt.easting.toFixed(2),
-        pt.northing.toFixed(2),
-        `${pt.elevation.toFixed(2)}m`,
-        obsParts.join(' | ') || '-',
-      ];
-    }),
-    theme: 'striped',
-    headStyles: { fillColor: [30, 41, 59], fontSize: 6.8, overflow: 'linebreak' },
-    styles: { fontSize: 6.6, cellPadding: 1.3, overflow: 'linebreak', valign: 'middle' },
-    columnStyles: {
-      0: { cellWidth: 14 },
-      1: { cellWidth: 18 },
-      2: { cellWidth: 18 },
-      3: { cellWidth: 20 },
-      4: { cellWidth: 22 },
-      5: { cellWidth: 20, halign: 'right' },
-      6: { cellWidth: 22, halign: 'right' },
-      7: { cellWidth: 15, halign: 'right' },
-      8: { cellWidth: 'auto' },
-    },
-    didDrawPage: (data) => syncHeaderOnAutoTablePage(data.pageNumber),
-  });
+      body: bundle.points.map((pt) => {
+        const obsParts: string[] = [];
+        if (pt.status === 'DESLOCAR') {
+          obsParts.push(
+            `DESLOCAR${pt.displacementTargetCode ? ` -> ${pt.displacementTargetCode}` : ''}${pt.displacementDistanceM ? ` (${pt.displacementDistanceM.toFixed(1)}m)` : ''}${pt.displacementReason ? ` — ${pt.displacementReason}` : ''}`,
+          );
+        }
+        if (pt.serviceDrop) {
+          const ladoLbl =
+            pt.serviceDrop.ladoRamal === 'LADO_OPOSTO_TRAVESSIA'
+              ? 'Travessia'
+              : 'Mesmo lado';
+          const condLbl =
+            pt.serviceDrop.condicaoDeslocamento === 'REQUER_SUBSTITUICAO'
+              ? 'Substituir ramal'
+              : 'Alcançável';
+          obsParts.push(
+            `Ramal: ${ladoLbl}${pt.serviceDrop.distanciaMeters ? ` ${pt.serviceDrop.distanciaMeters}m` : ''} (${condLbl})`,
+          );
+        }
+        if (pt.plannedCable) {
+          obsParts.push(`Cabo: ${formatCableForReport(pt.plannedCable)}`);
+        }
+        if (pt.notes?.trim()) {
+          obsParts.push(pt.notes.trim());
+        }
+        return [
+          pt.code,
+          pt.status,
+          `${pt.poleType === 'DUPLO_T' ? 'DT' : 'CIRC'} ${pt.poleHeightM ?? '-'}/${pt.poleLoadDaN ?? '-'}`,
+          [formatPointMtStructureLabel(pt), formatPointBtStructureLabel(pt)]
+            .filter(Boolean)
+            .join(' / ') || '-',
+          `${pt.luminaireType ?? '-'}${pt.transformerKva ? ` | ${pt.transformerKva}kVA` : ''}`,
+          pt.easting.toFixed(2),
+          pt.northing.toFixed(2),
+          `${pt.elevation.toFixed(2)}m`,
+          obsParts.join(' | ') || '-',
+        ];
+      }),
+      theme: 'striped',
+      headStyles: { fillColor: [30, 41, 59], fontSize: 6.8, overflow: 'linebreak' },
+      styles: { fontSize: 6.6, cellPadding: 1.3, overflow: 'linebreak', valign: 'middle' },
+      columnStyles: {
+        0: { cellWidth: 14 },
+        1: { cellWidth: 18 },
+        2: { cellWidth: 18 },
+        3: { cellWidth: 20 },
+        4: { cellWidth: 22 },
+        5: { cellWidth: 20, halign: 'right' },
+        6: { cellWidth: 22, halign: 'right' },
+        7: { cellWidth: 15, halign: 'right' },
+        8: { cellWidth: 'auto' },
+      },
+      didDrawPage: (data) => syncHeaderOnAutoTablePage(data.pageNumber),
+    });
 
-  flow.setY(getLastAutoTableY(doc, flow.getY() + 30) + 8);
+    flow.setY(getLastAutoTableY(doc, flow.getY() + 30) + 8);
+  }
 
   // 3.0.1 Structural Integrity, Pathologies & Curb Alignment Memorial
   const inspectedPoints = bundle.points.filter(
@@ -617,7 +675,7 @@ export function generatePdfBlob(
       pt.heightLoadLegible === false,
   );
   if (inspectedPoints.length > 0) {
-    ensureSpace(28);
+    ensureSpace(38);
     doc.setFontSize(11);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
@@ -670,7 +728,7 @@ export function generatePdfBlob(
 
   // Spans & MT/BT Cables Table
   if (bundle.spans.length > 0) {
-    ensureSpace(26);
+    ensureSpace(36);
     doc.setFontSize(11);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
@@ -684,7 +742,7 @@ export function generatePdfBlob(
       body: bundle.spans.map((sp) => {
         const { mt, bt } = resolveSpanCables(sp);
         return [
-          `${pointMap.get(sp.fromPointId)?.code ?? sp.fromPointId} → ${pointMap.get(sp.toPointId)?.code ?? sp.toPointId}`,
+          `${pointMap.get(sp.fromPointId)?.code ?? sp.fromPointId} -> ${pointMap.get(sp.toPointId)?.code ?? sp.toPointId}`,
           sp.status,
           sp.networkType,
           sp.lengthM.toFixed(2),
@@ -723,7 +781,7 @@ export function generatePdfBlob(
     ) as string[];
     const roadBoxH = Math.max(13, 3.5 + (curbLines.length + telecomLines.length) * 4.2 + 2.5);
 
-    ensureSpace(roadBoxH + 26);
+    ensureSpace(roadBoxH + 34);
 
     doc.setFontSize(11);
     doc.setFont('helvetica', 'bold');
@@ -789,7 +847,7 @@ export function generatePdfBlob(
     flow.setY(getLastAutoTableY(doc, flow.getY() + 28) + 6);
 
     // Schematic vector cross-section clearance profile diagram
-    ensureSpace(44);
+    ensureSpace(46);
     const diagY = flow.getY();
     const refPt = bundle.points[0];
     const refOffset = refPt.roadAxisOffsetM ?? refPt.curbOffsetM ?? 0.45;
@@ -801,69 +859,56 @@ export function generatePdfBlob(
     drawFittedSingleLineText(
       doc,
       `Diagrama Esquemático de Perfil / Seção Viária — Ref.: ${refPt.code} (${formatRemoPoleSpec(refPt)})`,
-      17,
-      diagY + 5,
-      176,
+      marginLeft + 4,
+      diagY + 5.2,
+      174,
       7.8,
       5.8,
     );
-    // Roadway, Curb, Sidewalk, Pole
+    // Roadway, Curb, Sidewalk, Pole (alinhados simetricamente dentro da moldura [18, 192])
+    const roadLeft = marginLeft + 4; // 18
+    const curbX = marginLeft + 81; // 95
+    const sidewalkRight = marginLeft + 178; // 192
+    const poleX = marginLeft + 100; // 114
     doc.setFillColor(203, 213, 225);
-    doc.rect(20, diagY + 28, 75, 4, 'F'); // Pista
+    doc.rect(roadLeft, diagY + 28, curbX - roadLeft, 4, 'F'); // Pista
     doc.setFillColor(226, 232, 240);
-    doc.rect(95, diagY + 26, 95, 6, 'F'); // Passeio
+    doc.rect(curbX, diagY + 26, sidewalkRight - curbX, 6, 'F'); // Passeio
+    doc.setDrawColor(100, 116, 139);
+    doc.setLineWidth(0.3);
+    doc.line(curbX, diagY + 26, curbX, diagY + 32); // Borda do meio-fio
     doc.setDrawColor(37, 99, 235);
     doc.setLineWidth(1.2);
-    doc.line(112, diagY + 8, 112, diagY + 26); // Poste
-    doc.line(106, diagY + 10, 118, diagY + 10); // Cruzeta
-    doc.setLineWidth(0.3);
+    doc.line(poleX, diagY + 9, poleX, diagY + 26); // Poste
+    doc.line(poleX - 6, diagY + 11, poleX + 6, diagY + 11); // Cruzeta
+    // Cota de afastamento meio-fio com setas vetoriais simétricas
+    const dimY = diagY + 22.2;
+    doc.setLineWidth(0.32);
     doc.setDrawColor(239, 68, 68);
-    doc.line(95, diagY + 22, 112, diagY + 22); // Cota afastamento meio-fio
+    doc.line(curbX, dimY, poleX, dimY);
+    doc.line(curbX, dimY, curbX + 1.5, dimY - 0.9);
+    doc.line(curbX, dimY, curbX + 1.5, dimY + 0.9);
+    doc.line(poleX, dimY, poleX - 1.5, dimY - 0.9);
+    doc.line(poleX, dimY, poleX - 1.5, dimY + 0.9);
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.8);
-    doc.text('LEITO CARROÇÁVEL', 42, diagY + 31);
-    doc.text('MEIO-FIO', 93, diagY + 25.2, { align: 'right' });
-    doc.text('PASSEIO', 142, diagY + 31);
-    doc.text(`Afast.: ${refOffset.toFixed(2)}m`, 103.5, diagY + 19.5, { align: 'center' });
-    flow.setY(diagY + 44);
-  }
-
-  // Materials Summary
-  const materials = buildMaterialSummary(bundle);
-  if (materials.length > 0) {
-    ensureSpace(26);
-    doc.setFontSize(11);
-    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.6);
     doc.setTextColor(15, 23, 42);
-    doc.text('4. Resumo Quantitativo de Materiais e Estruturas', marginLeft, flow.getY());
-    autoTable(doc, {
-      startY: flow.getY() + 3,
-      margin: tableMargin,
-      rowPageBreak: 'avoid',
-      tableWidth: 182,
-      head: [['Categoria', 'Item / Especificação', 'Situação CEMIG', 'Qtd', 'Unid.']],
-      body: materials.map((m) => [
-        m.category,
-        m.item,
-        m.status,
-        String(m.quantity),
-        m.unit,
-      ]),
-      theme: 'grid',
-      headStyles: { fillColor: [30, 41, 59], fontSize: 8, overflow: 'linebreak' },
-      styles: { fontSize: 7.6, overflow: 'linebreak', valign: 'middle' },
-      didDrawPage: (data) => syncHeaderOnAutoTablePage(data.pageNumber),
-    });
-    flow.setY(getLastAutoTableY(doc, flow.getY() + 30) + 8);
+    doc.text('LEITO CARROÇÁVEL', (roadLeft + curbX) / 2, diagY + 31, { align: 'center' });
+    doc.text('MEIO-FIO', curbX - 2, diagY + 25.0, { align: 'right' });
+    doc.text('PASSEIO', (poleX + sidewalkRight) / 2, diagY + 31, { align: 'center' });
+    doc.setTextColor(185, 28, 28);
+    doc.setFont('helvetica', 'bold');
+    doc.text(`Afast.: ${refOffset.toFixed(2)}m`, (curbX + poleX) / 2, dimY - 2.0, { align: 'center' });
+    flow.setY(diagY + 44);
   }
 
   // Prunings & Service Drops
   if (bundle.prunings.length > 0) {
-    ensureSpace(26);
+    ensureSpace(36);
     doc.setFontSize(11);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
-    doc.text('5. Cadastro de Podas e Interferência Arbórea', marginLeft, flow.getY());
+    doc.text('4. Cadastro de Podas e Interferência Arbórea', marginLeft, flow.getY());
     autoTable(doc, {
       startY: flow.getY() + 3,
       margin: tableMargin,
@@ -887,12 +932,12 @@ export function generatePdfBlob(
   }
 
   if (bundle.serviceDrops.length > 0) {
-    ensureSpace(26);
+    ensureSpace(36);
     const y = flow.getY();
     doc.setTextColor(15, 23, 42);
     doc.setFontSize(11);
     doc.setFont('helvetica', 'bold');
-    doc.text('6. Levantamento de Ramais de Clientes (ND 5.1 / 5.2)', 14, y);
+    doc.text('5. Levantamento de Ramais de Clientes (ND 5.1 / 5.2)', 14, y);
     autoTable(doc, {
       startY: y + 3,
       margin: tableMargin,
@@ -965,7 +1010,7 @@ export function generatePdfBlob(
     const fnPhotos = getFencePhotos(fn);
     const a = pointMap.get(fn.fromPointId);
     const b = pointMap.get(fn.toPointId);
-    const label = `${fn.wireCount}${fn.fenceType} (${a?.code ?? ''} ↔ ${b?.code ?? ''})`;
+    const label = `${fn.wireCount}${fn.fenceType} (${a?.code ?? ''} <-> ${b?.code ?? ''})`;
     fnPhotos.forEach((ph, idx) => {
       const src = ph.dataUrl || ph.thumbnailDataUrl || '';
       if (!src.startsWith('data:image/')) return;
@@ -991,14 +1036,16 @@ export function generatePdfBlob(
   }
 
   if (photoCards.length > 0) {
-    doc.addPage();
-    drawPdfCompactHeader(doc, bundle);
-    lastHeaderPage = doc.getNumberOfPages();
+    if (flow.getY() > compactTopY + 4) {
+      doc.addPage();
+      drawPdfCompactHeader(doc, bundle);
+      lastHeaderPage = doc.getNumberOfPages();
+    }
     doc.setFontSize(11.5);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
     doc.text(
-      `7. Relatório Fotográfico Georreferenciado (${photoCards.length} fotos)`,
+      `6. Relatório Fotográfico Georreferenciado (${photoCards.length} fotos)`,
       marginLeft,
       compactTopY + 2,
     );
@@ -1092,7 +1139,7 @@ export function generatePdfBlob(
       'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda',
       `Página ${p}/${totalPages}`,
       { left: marginLeft, right: marginRight },
-      12,
+      13,
       7.2,
     );
   }
