@@ -539,21 +539,29 @@ export function recomputePrordrRowFromManualEdit(
     ? row.zenithDeg
     : (parseDmToDeg(row.zenithDms) ?? 90);
   const safeHz = normalizeAngle360(parsedHz);
-  const safeZen = Math.max(1, Math.min(179, parsedZen));
+  const safeZen = Math.max(0.1, Math.min(179.9, parsedZen));
   const zRad = (safeZen * Math.PI) / 180;
   const sinZ = Math.sin(zRad);
   const fs = Number(row.fsM) || 0;
   const fi = Number(row.fiM) || 0;
-  const fm = Number(row.fmM) || Number(((fs + fi) / 2).toFixed(3));
-  const hi = Number(row.instrumentHeightM) || 1.5;
+  const fm = Number.isFinite(row.fmM)
+    ? Number(row.fmM)
+    : Number(((fs + fi) / 2).toFixed(3));
+  const hi = Number.isFinite(row.instrumentHeightM)
+    ? Number(row.instrumentHeightM)
+    : 1.5;
 
-  const stadia = Math.max(0, fs - fi);
-  const dh = Number((100 * stadia * sinZ * sinZ).toFixed(2));
-  const tanZ = Math.tan(zRad);
-  const deltaZM =
-    dh >= 0.01 && Math.abs(90 - safeZen) > 1e-4 && Math.abs(tanZ) > 1e-6
-      ? Number((dh / tanZ + hi - fm).toFixed(3))
-      : Number((hi - fm).toFixed(3));
+  let dh = 0;
+  if (Number.isFinite(row.horizontalDistM) && row.horizontalDistM > 0) {
+    dh = Number(Math.abs(row.horizontalDistM).toFixed(2));
+  } else {
+    // Fallback retroativo apenas para linhas legadas com estádia FS/FI e DH zerado
+    const stadia = Math.max(0, fs - fi);
+    dh = Number((100 * stadia * sinZ * sinZ).toFixed(2));
+  }
+
+  const cotZ = Math.abs(safeZen - 90) < 1e-6 ? 0 : 1 / Math.tan(zRad);
+  const deltaZM = Number((Math.abs(dh) * cotZ + hi - fm).toFixed(3));
 
   const targetElev = Number((row.stationElevationM + deltaZM).toFixed(3));
   const preserveDisplay = options?.preserveDisplayStrings === true;
@@ -572,4 +580,173 @@ export function recomputePrordrRowFromManualEdit(
     deltaZM,
     targetElevationM: targetElev,
   };
+}
+
+export interface PropagatePrordrOptions {
+  enabled: boolean;
+  initialStationElevationM?: number;
+  referencePointElevations?: Record<string, number>;
+}
+
+export interface PropagatePrordrResult {
+  rows: PrordrTacheometricRow[];
+  diffsByRowId: Record<string, number | undefined>;
+}
+
+function normPrordrCode(s: string): string {
+  return String(s ?? '').trim().toUpperCase();
+}
+
+/**
+ * Propaga cotas em cadeia pela estação (E0 -> Vante/E1 -> Estação E1 -> Vante...),
+ * recalculando ΔZ diretamente por DH, Z (DM), HI e FM:
+ *   ΔZ = |DH| / tan(Z_rad) + HI - FM
+ * Em visada de Ré para ponto conhecido/ajustado:
+ *   Cota_Estacao = Cota_Re - ΔZ_Re
+ */
+export function propagatePrordrElevationsChain(
+  rows: PrordrTacheometricRow[],
+  options: PropagatePrordrOptions,
+): PropagatePrordrResult {
+  const diffsByRowId: Record<string, number | undefined> = {};
+  if (rows.length === 0) {
+    return { rows: [], diffsByRowId };
+  }
+
+  const refMap = options.referencePointElevations ?? {};
+
+  if (!options.enabled) {
+    const out = rows.map((raw) => {
+      const r = recomputePrordrRowFromManualEdit(raw, { preserveDisplayStrings: true });
+      const tgKey = normPrordrCode(r.targetCode);
+      const refZ = refMap[tgKey];
+      if (typeof refZ === 'number' && Number.isFinite(refZ)) {
+        diffsByRowId[r.id] = Number((r.targetElevationM - refZ).toFixed(3));
+      }
+      return r;
+    });
+    return { rows: out, diffsByRowId };
+  }
+
+  const knownElev = new Map<string, number>();
+  const firstStKey = normPrordrCode(rows[0].stationCode);
+  const startElev =
+    typeof options.initialStationElevationM === 'number' &&
+    Number.isFinite(options.initialStationElevationM)
+      ? Number(options.initialStationElevationM.toFixed(3))
+      : rows[0].stationElevationM;
+  knownElev.set(firstStKey, startElev);
+
+  const out: PrordrTacheometricRow[] = [];
+
+  for (const raw of rows) {
+    const calc = recomputePrordrRowFromManualEdit(raw, { preserveDisplayStrings: true });
+    const stKey = normPrordrCode(calc.stationCode);
+    const tgKey = normPrordrCode(calc.targetCode);
+    const deltaZM = calc.deltaZM;
+
+    let stationElev = calc.stationElevationM;
+    let targetElev = calc.targetElevationM;
+
+    if (calc.sightKind === 'RE') {
+      const refRe = refMap[tgKey];
+      if (knownElev.has(tgKey)) {
+        const cotaRe = knownElev.get(tgKey)!;
+        stationElev = Number((cotaRe - deltaZM).toFixed(3));
+        targetElev = Number(cotaRe.toFixed(3));
+        knownElev.set(stKey, stationElev);
+      } else if (typeof refRe === 'number' && Number.isFinite(refRe)) {
+        const cotaRe = Number(refRe.toFixed(3));
+        stationElev = Number((cotaRe - deltaZM).toFixed(3));
+        targetElev = cotaRe;
+        knownElev.set(tgKey, cotaRe);
+        knownElev.set(stKey, stationElev);
+      } else {
+        stationElev = knownElev.get(stKey) ?? calc.stationElevationM;
+        targetElev = Number((stationElev + deltaZM).toFixed(3));
+        knownElev.set(stKey, stationElev);
+        knownElev.set(tgKey, targetElev);
+      }
+    } else {
+      if (knownElev.has(stKey)) {
+        stationElev = knownElev.get(stKey)!;
+      } else {
+        knownElev.set(stKey, stationElev);
+      }
+      targetElev = Number((stationElev + deltaZM).toFixed(3));
+      knownElev.set(tgKey, targetElev);
+    }
+
+    const refZ = refMap[tgKey];
+    if (typeof refZ === 'number' && Number.isFinite(refZ)) {
+      diffsByRowId[calc.id] = Number((targetElev - refZ).toFixed(3));
+    }
+
+    out.push({
+      ...calc,
+      stationElevationM: Number(stationElev.toFixed(3)),
+      targetElevationM: Number(targetElev.toFixed(3)),
+    });
+  }
+
+  return { rows: out, diffsByRowId };
+}
+
+export interface PrordrProfileNode {
+  index: number;
+  label: string;
+  cumDistM: number;
+  elevationM: number;
+  zenithDms: string;
+  sightKind?: PrordrTacheometricRow['sightKind'];
+  isOriginStation: boolean;
+}
+
+/**
+ * Constrói a sequência ordenada de nós topográficos (distância acumulada × cota ajustada)
+ * para o Perfil Topográfico simples (apenas terreno e pontos coletados).
+ */
+export function buildPrordrTopographicProfile(
+  rows: PrordrTacheometricRow[],
+): PrordrProfileNode[] {
+  if (rows.length === 0) return [];
+
+  const first = rows[0];
+  const nodes: PrordrProfileNode[] = [
+    {
+      index: 0,
+      label: first.stationCode || 'E0',
+      cumDistM: 0,
+      elevationM: first.stationElevationM,
+      zenithDms: "90°00'",
+      isOriginStation: true,
+    },
+  ];
+
+  const stationCumDist = new Map<string, number>([
+    [normPrordrCode(first.stationCode), 0],
+  ]);
+  let lastCum = 0;
+
+  rows.forEach((r) => {
+    if (r.sightKind === 'RE') return;
+    const stKey = normPrordrCode(r.stationCode);
+    const tgKey = normPrordrCode(r.targetCode);
+    const baseDist = stationCumDist.get(stKey) ?? lastCum;
+    const cumDistM = Number((baseDist + Math.abs(r.horizontalDistM)).toFixed(2));
+    lastCum = cumDistM;
+    stationCumDist.set(tgKey, cumDistM);
+
+    nodes.push({
+      index: nodes.length,
+      label: r.targetCode || `PT-${nodes.length}`,
+      cumDistM,
+      elevationM: r.targetElevationM,
+      zenithDms: r.zenithDms,
+      sightKind: r.sightKind,
+      isOriginStation: false,
+    });
+  });
+
+  return nodes;
 }

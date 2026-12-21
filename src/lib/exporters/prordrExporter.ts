@@ -4,6 +4,7 @@ import type { PrordrTacheometricRow } from '../../types/models';
 import { HAVOC_AUTHORSHIP_FOOTER } from '../remoCemigFormatting';
 import { formatWeatherReportSummary } from '../weather';
 import {
+  buildPrordrTopographicProfile,
   generatePrordrFieldbookFromPoints,
   normalizePrordrRowAnglesToDm,
 } from '../prordrTacheometry';
@@ -87,6 +88,174 @@ function addPrordrA3HeaderFooter(
   return 29;
 }
 
+function drawPrordrTopographicProfilePdf(
+  doc: jsPDF,
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number,
+  rows: PrordrTacheometricRow[],
+): void {
+  const nodes = buildPrordrTopographicProfile(rows);
+
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.35);
+  doc.rect(boxX, boxY, boxW, boxH, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(15, 23, 42);
+  drawFittedSingleLineText(
+    doc,
+    `PERFIL TOPOGRAFICO (PRORDR) — TERRENO E PONTOS COLETADOS (${nodes.length} PONTO${nodes.length === 1 ? '' : 'S'})`,
+    boxX + 4,
+    boxY + 5.2,
+    boxW * 0.72,
+    8.2,
+    5.6,
+  );
+  if (nodes.length > 0) {
+    const totalD = nodes[nodes.length - 1].cumDistM;
+    doc.setTextColor(37, 99, 235);
+    drawFittedSingleLineText(
+      doc,
+      `Extensao Acumulada: ${totalD.toFixed(2)} m`,
+      boxX + boxW - 4,
+      boxY + 5.2,
+      boxW * 0.25,
+      7.4,
+      5.2,
+      'right',
+    );
+  }
+
+  if (nodes.length === 0) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Sem pontos suficientes para tracar o perfil topografico.', boxX + boxW / 2, boxY + boxH / 2 + 2, {
+      align: 'center',
+    });
+    return;
+  }
+
+  const plotLeft = boxX + 20;
+  const plotRight = boxX + boxW - 14;
+  const plotTop = boxY + 12;
+  const plotBottom = boxY + boxH - 13;
+
+  const minD = 0;
+  const maxD = Math.max(1, nodes[nodes.length - 1].cumDistM);
+  const elevs = nodes.map((n) => n.elevationM);
+  const minZRaw = Math.min(...elevs);
+  const maxZRaw = Math.max(...elevs);
+  const padZ = Math.max(0.5, (maxZRaw - minZRaw) * 0.22);
+  const minZ = minZRaw - padZ;
+  const maxZ = maxZRaw + padZ * 1.4;
+  const spanZ = Math.max(1.0, maxZ - minZ);
+
+  const toX = (d: number) =>
+    nodes.length === 1 || maxD <= minD
+      ? (plotLeft + plotRight) / 2
+      : plotLeft + ((d - minD) / (maxD - minD)) * (plotRight - plotLeft);
+  const toY = (z: number) =>
+    plotBottom - ((z - minZ) / spanZ) * (plotBottom - plotTop);
+
+  // Eixo Y com grade horizontal e escala vertical automática
+  doc.setDrawColor(226, 232, 240);
+  doc.setLineWidth(0.22);
+  for (let i = 0; i <= 4; i += 1) {
+    const t = i / 4;
+    const gy = plotBottom - t * (plotBottom - plotTop);
+    const gz = minZ + t * spanZ;
+    doc.line(plotLeft, gy, plotRight, gy);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(5.0);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`${gz.toFixed(2)} m`, plotLeft - 2, gy + 1.1, { align: 'right' });
+  }
+  doc.setDrawColor(100, 116, 139);
+  doc.setLineWidth(0.35);
+  doc.line(plotLeft, plotTop, plotLeft, plotBottom);
+  doc.line(plotLeft, plotBottom, plotRight, plotBottom);
+
+  // Solo limpo (tom bege/terra suave) abaixo da linha do terreno
+  doc.setFillColor(235, 229, 217);
+  for (let i = 0; i < nodes.length - 1; i += 1) {
+    const x1 = toX(nodes[i].cumDistM);
+    const y1 = toY(nodes[i].elevationM);
+    const x2 = toX(nodes[i + 1].cumDistM);
+    const y2 = toY(nodes[i + 1].elevationM);
+    doc.triangle(x1, y1, x2, y2, x2, plotBottom, 'F');
+    doc.triangle(x1, y1, x2, plotBottom, x1, plotBottom, 'F');
+  }
+
+  // Linha superior azul do terreno
+  doc.setDrawColor(37, 99, 235);
+  doc.setLineWidth(0.8);
+  for (let i = 0; i < nodes.length - 1; i += 1) {
+    doc.line(
+      toX(nodes[i].cumDistM),
+      toY(nodes[i].elevationM),
+      toX(nodes[i + 1].cumDistM),
+      toY(nodes[i + 1].elevationM),
+    );
+  }
+
+  // Ícone simples de Estação Total sobre tripé apenas na origem E0 (0,00 m)
+  const origin = nodes[0];
+  const ox = toX(origin.cumDistM);
+  const oy = toY(origin.elevationM);
+  doc.setDrawColor(51, 65, 85);
+  doc.setLineWidth(0.42);
+  doc.line(ox - 2.6, oy, ox, oy - 5.2);
+  doc.line(ox + 2.6, oy, ox, oy - 5.2);
+  doc.line(ox, oy, ox, oy - 5.2);
+  doc.setFillColor(250, 204, 21);
+  doc.setDrawColor(15, 23, 42);
+  doc.rect(ox - 1.5, oy - 7.3, 3.0, 2.2, 'FD');
+
+  // Pontos numerados com linhas tracejadas verticais até o eixo X e rótulos sem sobreposição
+  let lastLblX = -999;
+  nodes.forEach((n, idx) => {
+    const px = toX(n.cumDistM);
+    const py = toY(n.elevationM);
+
+    if (typeof doc.setLineDashPattern === 'function') {
+      doc.setLineDashPattern([1.2, 1.1], 0);
+    }
+    doc.setDrawColor(148, 163, 184);
+    doc.setLineWidth(0.25);
+    doc.line(px, py, px, plotBottom);
+    if (typeof doc.setLineDashPattern === 'function') {
+      doc.setLineDashPattern([], 0);
+    }
+
+    doc.setFillColor(n.isOriginStation ? 217 : 37, n.isOriginStation ? 119 : 99, n.isOriginStation ? 6 : 235);
+    doc.circle(px, py, 1.35, 'F');
+
+    const stagger = Math.abs(px - lastLblX) < 20 ? (idx % 2 === 0 ? 0 : 3.8) : 0;
+    lastLblX = px;
+
+    const topLblY = Math.max(plotTop + 1.5, py - (n.isOriginStation ? 9.0 : 3.2) - stagger);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(4.7);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`${n.index}. ${n.label}`, px, topLblY, { align: 'center' });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(4.3);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`${n.elevationM.toFixed(2)}m | Z:${n.zenithDms}`, px, plotBottom + 3.4 + stagger, {
+      align: 'center',
+    });
+    doc.setFont('helvetica', 'bold');
+    doc.text(`${n.cumDistM.toFixed(2)}m`, px, plotBottom + 6.6 + stagger, {
+      align: 'center',
+    });
+  });
+}
+
 /**
  * Gera a Caderneta Taqueométrica PRORDR formatada em A3 Paisagem (420mm × 297mm)
  * seguindo o padrão REMO Engenharia.
@@ -145,12 +314,10 @@ export function generatePrordrA3PdfBlob(
         'Tipo Visada',
         'Hz (DM)',
         'Z (DM)',
-        'FS (m)',
         'FM (m)',
-        'FI (m)',
         'DH (m)',
-        'ΔZ (m)',
-        'Cota Z (m)',
+        'dZ (m)',
+        'Cota Ajust. (m)',
         'UTM E / N',
         'Deflexão',
         'Observações PRORDR',
@@ -167,9 +334,7 @@ export function generatePrordrA3PdfBlob(
           : 'VANTE IRR.',
       r.hzDms,
       r.zenithDms,
-      r.fsM.toFixed(3),
       r.fmM.toFixed(3),
-      r.fiM.toFixed(3),
       r.horizontalDistM.toFixed(2),
       `${r.deltaZM >= 0 ? '+' : ''}${r.deltaZM.toFixed(3)}`,
       r.targetElevationM.toFixed(3),
@@ -181,33 +346,31 @@ export function generatePrordrA3PdfBlob(
     headStyles: {
       fillColor: [15, 23, 42],
       textColor: [250, 204, 21],
-      fontSize: 7.4,
-      cellPadding: 1.8,
+      fontSize: 7.6,
+      cellPadding: 1.9,
       overflow: 'linebreak',
       valign: 'middle',
     },
     styles: {
-      fontSize: 7.2,
-      cellPadding: 1.6,
+      fontSize: 7.4,
+      cellPadding: 1.7,
       overflow: 'linebreak',
       valign: 'middle',
     },
     columnStyles: {
-      0: { cellWidth: 19, fontStyle: 'bold' },
-      1: { cellWidth: 15, halign: 'right' },
-      2: { cellWidth: 20, fontStyle: 'bold' },
-      3: { cellWidth: 22, halign: 'center' },
-      4: { cellWidth: 24, halign: 'center' },
-      5: { cellWidth: 24, halign: 'center' },
-      6: { cellWidth: 16, halign: 'right' },
-      7: { cellWidth: 16, halign: 'right' },
-      8: { cellWidth: 16, halign: 'right' },
-      9: { cellWidth: 18, halign: 'right', fontStyle: 'bold' },
-      10: { cellWidth: 18, halign: 'right' },
-      11: { cellWidth: 21, halign: 'right', fontStyle: 'bold' },
-      12: { cellWidth: 47 },
-      13: { cellWidth: 19, halign: 'center' },
-      14: { cellWidth: 'auto' },
+      0: { cellWidth: 21, fontStyle: 'bold' },
+      1: { cellWidth: 16, halign: 'right' },
+      2: { cellWidth: 22, fontStyle: 'bold' },
+      3: { cellWidth: 24, halign: 'center' },
+      4: { cellWidth: 26, halign: 'center' },
+      5: { cellWidth: 26, halign: 'center' },
+      6: { cellWidth: 20, halign: 'right' },
+      7: { cellWidth: 22, halign: 'right', fontStyle: 'bold' },
+      8: { cellWidth: 22, halign: 'right' },
+      9: { cellWidth: 26, halign: 'right', fontStyle: 'bold' },
+      10: { cellWidth: 50 },
+      11: { cellWidth: 20, halign: 'center' },
+      12: { cellWidth: 'auto' },
     },
     didParseCell: (data) => {
       if (data.section === 'body') {
@@ -237,7 +400,16 @@ export function generatePrordrA3PdfBlob(
   const stampLines = doc.splitTextToSize(stampTxt, 392) as string[];
   const stampH = Math.max(16, 8 + stampLines.length * 3.8 + 3);
 
+  const profileBoxH = 62;
   let fy = getLastAutoTableY(doc, y + 30) + 6;
+  if (fy + profileBoxH + stampH + 8 > 280) {
+    doc.addPage();
+    page += 1;
+    fy = addPrordrA3HeaderFooter(doc, bundle, page);
+  }
+  drawPrordrTopographicProfilePdf(doc, 10, fy, 400, profileBoxH, rows);
+  fy += profileBoxH + 5;
+
   if (fy + stampH > 280) {
     doc.addPage();
     page += 1;
@@ -284,9 +456,7 @@ export function generatePrordrCsvString(
     'Azimute_Deg',
     'Hz_DM',
     'Z_DM',
-    'FS_m',
     'FM_m',
-    'FI_m',
     'DH_m',
     'DeltaZ_m',
     'Cota_Z_Estacao_m',
@@ -305,9 +475,7 @@ export function generatePrordrCsvString(
     r.azimuthDeg.toFixed(4),
     r.hzDms,
     r.zenithDms,
-    r.fsM.toFixed(3),
     r.fmM.toFixed(3),
-    r.fiM.toFixed(3),
     r.horizontalDistM.toFixed(2),
     r.deltaZM.toFixed(3),
     r.stationElevationM.toFixed(3),

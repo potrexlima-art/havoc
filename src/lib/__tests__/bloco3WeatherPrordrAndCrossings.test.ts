@@ -9,12 +9,14 @@ import type {
 } from '../../types/models';
 import { formatWeatherReportSummary } from '../weather';
 import {
+  buildPrordrTopographicProfile,
   formatDegToDm,
   formatDegToDms,
   generatePrordrFieldbookFromPoints,
   maskAngleDmInput,
   normalizePrordrRowAnglesToDm,
   parseDmToDeg,
+  propagatePrordrElevationsChain,
   recomputePrordrRowFromManualEdit,
 } from '../prordrTacheometry';
 import {
@@ -171,17 +173,93 @@ describe('Bloco 3 — Clima nos Relatórios, PRORDR REMO e Travessias Rodovia/LT
     expect(normalizedLegacy.hzDeg).toBeCloseTo(287 + 4 / 60, 6);
     expect(normalizedLegacy.zenithDeg).toBeCloseTo(85 + 36 / 60, 6);
 
-    // Edição manual recalculada
+    // Edição manual direta por DH (m) + FM (m) + Z (DM)
     const edited = recomputePrordrRowFromManualEdit({
       ...rows[0],
+      horizontalDistM: 50,
+      zenithDeg: 90,
+      fmM: 1.5,
+      instrumentHeightM: 1.5,
+      fsM: 1.5,
+      fiM: 1.5,
+    });
+    expect(edited.horizontalDistM).toBeCloseTo(50, 1);
+    expect(edited.zenithDms).toBe("90°00'");
+    expect(edited.deltaZM).toBeCloseTo(0, 3);
+
+    // Fallback retroativo quando horizontalDistM === 0 e FS/FI preenchidos
+    const legacyEdited = recomputePrordrRowFromManualEdit({
+      ...rows[0],
+      horizontalDistM: 0,
       fsM: 1.75,
       fiM: 1.25,
       zenithDeg: 90,
       fmM: 1.5,
       instrumentHeightM: 1.5,
     });
-    expect(edited.horizontalDistM).toBeCloseTo(50, 1);
-    expect(edited.zenithDms).toBe("90°00'");
+    expect(legacyEdited.horizontalDistM).toBeCloseTo(50, 1);
+
+    // Propagação contínua de cotas em cadeia (E0 -> Vante/E1 -> Estação E1 -> Vante P4)
+    const chainInput = [
+      {
+        ...rows[0],
+        id: 'ch-1',
+        stationCode: 'E0',
+        targetCode: 'E1',
+        sightKind: 'VANTE_ESTACAO' as const,
+        horizontalDistM: 20,
+        zenithDeg: 85,
+        zenithDms: "85°00'",
+        instrumentHeightM: 1.5,
+        fmM: 1.5,
+        stationElevationM: 800,
+      },
+      {
+        ...rows[0],
+        id: 'ch-2',
+        stationCode: 'E1',
+        targetCode: 'P4',
+        sightKind: 'VANTE_IRRADIACAO' as const,
+        horizontalDistM: 20,
+        zenithDeg: 95,
+        zenithDms: "95°00'",
+        instrumentHeightM: 1.5,
+        fmM: 1.5,
+        stationElevationM: 999, // deve herdar a cota calculada de E1
+      },
+      {
+        ...rows[0],
+        id: 'ch-3',
+        stationCode: 'E2',
+        targetCode: 'E1',
+        sightKind: 'RE' as const,
+        horizontalDistM: 10,
+        zenithDeg: 90,
+        zenithDms: "90°00'",
+        instrumentHeightM: 1.5,
+        fmM: 1.2, // deltaZM = +0.300 => Cota_E2 = Cota_E1 - 0.300
+        stationElevationM: 0,
+      },
+    ];
+    const propagated = propagatePrordrElevationsChain(chainInput, {
+      enabled: true,
+      initialStationElevationM: 800,
+      referencePointElevations: { E1: 802.0 },
+    });
+    expect(propagated.rows[0].targetElevationM).toBeCloseTo(801.75, 2);
+    expect(propagated.rows[1].stationElevationM).toBeCloseTo(801.75, 2);
+    expect(propagated.rows[1].targetElevationM).toBeCloseTo(800.0, 2);
+    expect(propagated.rows[2].deltaZM).toBeCloseTo(0.3, 3);
+    expect(propagated.rows[2].stationElevationM).toBeCloseTo(801.45, 2);
+    expect(propagated.diffsByRowId['ch-1']).toBeCloseTo(-0.25, 2);
+
+    // Perfil topográfico simples (apenas terreno e nós coletados)
+    const nodes = buildPrordrTopographicProfile(propagated.rows);
+    expect(nodes).toHaveLength(3);
+    expect(nodes[0].isOriginStation).toBe(true);
+    expect(nodes[0].cumDistM).toBe(0);
+    expect(nodes[1].cumDistM).toBeCloseTo(20, 2);
+    expect(nodes[2].cumDistM).toBeCloseTo(40, 2);
 
     const bundle: ExportBundle = {
       project: BASE_PROJECT,
@@ -198,6 +276,8 @@ describe('Bloco 3 — Clima nos Relatórios, PRORDR REMO e Travessias Rodovia/LT
     expect(pdfBlob.size).toBeGreaterThan(2500);
     const csv = generatePrordrCsvString(bundle, rows);
     expect(csv).toContain("00°00'");
+    expect(csv).not.toContain('FS_m');
+    expect(csv).not.toContain('FI_m');
     expect(csv).toContain('Hz_DM');
     expect(csv).toContain('Z_DM');
     expect(csv).not.toContain('00°00\'00"');

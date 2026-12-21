@@ -15,11 +15,13 @@ import type {
   SurveyPoint,
 } from '../types/models';
 import {
+  buildPrordrTopographicProfile,
   formatDegToDm,
   generatePrordrFieldbookFromPoints,
   maskAngleDmInput,
   normalizePrordrRowAnglesToDm,
   parseDmToDeg,
+  propagatePrordrElevationsChain,
   recomputePrordrRowFromManualEdit,
 } from '../lib/prordrTacheometry';
 import {
@@ -44,6 +46,7 @@ interface PrordrFieldbookPanelProps {
 
 interface PrordrRowItemProps {
   row: PrordrTacheometricRow;
+  diffM?: number;
   inputCls: string;
   onUpdateRow: (
     id: string,
@@ -56,6 +59,7 @@ interface PrordrRowItemProps {
 
 const PrordrRowItem = memo<PrordrRowItemProps>(({
   row: r,
+  diffM,
   inputCls,
   onUpdateRow,
   onDeleteRow,
@@ -180,41 +184,55 @@ const PrordrRowItem = memo<PrordrRowItemProps>(({
       <input
         type="number"
         step="0.001"
-        value={r.fsM}
-        onChange={(e) => onUpdateRow(r.id, { fsM: Number(e.target.value) })}
-        className={`w-16 ${inputCls}`}
-      />
-    </td>
-    <td className="p-1.5">
-      <input
-        type="number"
-        step="0.001"
         value={r.fmM}
         onChange={(e) => onUpdateRow(r.id, { fmM: Number(e.target.value) })}
-        className={`w-16 ${inputCls}`}
+        className={`w-20 ${inputCls}`}
+        title="Ponto médio / altura do prisma (FM)"
       />
     </td>
     <td className="p-1.5">
       <input
         type="number"
-        step="0.001"
-        value={r.fiM}
-        onChange={(e) => onUpdateRow(r.id, { fiM: Number(e.target.value) })}
-        className={`w-16 ${inputCls}`}
+        step="0.01"
+        value={r.horizontalDistM}
+        onChange={(e) => {
+          const val = Math.max(0, Number(e.target.value) || 0);
+          onUpdateRow(r.id, {
+            horizontalDistM: val,
+            fsM: r.fmM,
+            fiM: r.fmM,
+          });
+        }}
+        className={`w-20 font-bold text-sky-300 ${inputCls}`}
+        title="Distância Horizontal (DH) editável diretamente"
       />
     </td>
-    <td className="p-1.5 text-right font-mono font-bold text-sky-300">
-      {r.horizontalDistM.toFixed(2)}
+    <td className="p-1.5 text-right font-mono font-bold text-amber-300">
+      {`${r.deltaZM >= 0 ? '+' : ''}${r.deltaZM.toFixed(3)}`}
     </td>
     <td className="p-1.5 text-right font-mono font-bold text-emerald-300">
       {r.targetElevationM.toFixed(3)}
+    </td>
+    <td className="p-1.5 text-right font-mono text-[10px]">
+      {typeof diffM === 'number' && Number.isFinite(diffM) ? (
+        <span
+          className={
+            Math.abs(diffM) > 0.1 ? 'text-amber-300 font-bold' : 'text-emerald-400'
+          }
+          title="Diferença entre cota ajustada e cota de referência/GPS"
+        >
+          {`${diffM >= 0 ? '+' : ''}${diffM.toFixed(3)}`}
+        </span>
+      ) : (
+        <span className="opacity-40">—</span>
+      )}
     </td>
     <td className="p-1.5">
       <input
         type="text"
         value={r.notes}
         onChange={(e) => onUpdateRow(r.id, { notes: e.target.value }, false)}
-        className={`w-44 ${inputCls}`}
+        className={`w-48 ${inputCls}`}
       />
     </td>
     <td className="p-1.5">
@@ -240,6 +258,7 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
 }) => {
   const [defaultHiM, setDefaultHiM] = useState<number>(1.5);
   const [curveThresholdDeg, setCurveThresholdDeg] = useState<number>(3);
+  const [propagateElevations, setPropagateElevations] = useState<boolean>(true);
   const [rows, setRows] = useState<PrordrTacheometricRow[]>(() =>
     initialRows && initialRows.length > 0
       ? initialRows.map(normalizePrordrRowAnglesToDm)
@@ -248,12 +267,43 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
           stationChangeThresholdDeg: 3,
         }),
   );
+  const [initialStationElevationM, setInitialStationElevationM] = useState<number>(
+    () =>
+      initialRows && initialRows.length > 0
+        ? initialRows[0].stationElevationM
+        : (points[0]?.elevation ?? 850),
+  );
   const [statusMsg, setStatusMsg] = useState<string>('');
   const [busyExport, setBusyExport] = useState<boolean>(false);
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isFirstMountRef = useRef<boolean>(true);
   const onSaveRowsRef = useRef(onSaveRows);
   onSaveRowsRef.current = onSaveRows;
+
+  const referencePointElevations = useMemo(() => {
+    const map: Record<string, number> = {};
+    points.forEach((pt) => {
+      if (pt.code && Number.isFinite(pt.elevation)) {
+        map[pt.code.trim().toUpperCase()] = pt.elevation;
+      }
+    });
+    return map;
+  }, [points]);
+
+  const propagatedResult = useMemo(
+    () =>
+      propagatePrordrElevationsChain(rows, {
+        enabled: propagateElevations,
+        initialStationElevationM,
+        referencePointElevations,
+      }),
+    [rows, propagateElevations, initialStationElevationM, referencePointElevations],
+  );
+  const displayRows = propagatedResult.rows;
+  const profileNodes = useMemo(
+    () => buildPrordrTopographicProfile(displayRows),
+    [displayRows],
+  );
 
   // Debounce de 1000ms para salvar alterações da caderneta sem travar a digitação no Android
   useEffect(() => {
@@ -266,7 +316,7 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
       clearTimeout(autoSaveTimerRef.current);
     }
     autoSaveTimerRef.current = setTimeout(() => {
-      const normalized = rows.map(normalizePrordrRowAnglesToDm);
+      const normalized = displayRows.map(normalizePrordrRowAnglesToDm);
       void onSaveRowsRef.current?.(normalized);
     }, 1000);
     return () => {
@@ -274,16 +324,16 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
         clearTimeout(autoSaveTimerRef.current);
       }
     };
-  }, [rows]);
+  }, [displayRows]);
 
   const summary = useMemo(() => {
-    const stations = new Set(rows.map((r) => r.stationCode)).size;
-    const stationChanges = rows.filter((r) => r.sightKind === 'RE').length;
-    const totalDh = rows
+    const stations = new Set(displayRows.map((r) => r.stationCode)).size;
+    const stationChanges = displayRows.filter((r) => r.sightKind === 'RE').length;
+    const totalDh = displayRows
       .filter((r) => r.sightKind !== 'RE')
       .reduce((acc, r) => acc + r.horizontalDistM, 0);
     return { stations, stationChanges, totalDh };
-  }, [rows]);
+  }, [displayRows]);
 
   const handleGenerateAuto = () => {
     const generated = generatePrordrFieldbookFromPoints(points, {
@@ -291,6 +341,9 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
       stationChangeThresholdDeg: curveThresholdDeg,
     });
     setRows(generated);
+    if (generated.length > 0 && Number.isFinite(generated[0].stationElevationM)) {
+      setInitialStationElevationM(generated[0].stationElevationM);
+    }
     setStatusMsg(
       generated.length > 0
         ? `Caderneta PRORDR gerada (${generated.length} visadas, regra de curva > ${curveThresholdDeg}°).`
@@ -318,9 +371,9 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
       hzDms: "00°00'",
       zenithDeg: 90,
       zenithDms: "90°00'",
-      fsM: 1.65,
+      fsM: 1.5,
       fmM: 1.5,
-      fiM: 1.35,
+      fiM: 1.5,
       horizontalDistM: 30,
       deltaZM: 0,
       targetEasting: baseE,
@@ -359,7 +412,7 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
       clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
     }
-    const normalizedRows = rows.map(normalizePrordrRowAnglesToDm);
+    const normalizedRows = displayRows.map(normalizePrordrRowAnglesToDm);
     setRows(normalizedRows);
     await onSaveRows(normalizedRows);
     setStatusMsg('Caderneta PRORDR salva no serviço!');
@@ -368,7 +421,7 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
   const handleExportA3Pdf = async () => {
     setBusyExport(true);
     try {
-      const normalizedRows = rows.map(normalizePrordrRowAnglesToDm);
+      const normalizedRows = displayRows.map(normalizePrordrRowAnglesToDm);
       const blob = generatePrordrA3PdfBlob(bundle, normalizedRows);
       const filename = buildServiceExportFilename(
         project.name,
@@ -390,7 +443,7 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
   const handleExportCsv = async () => {
     setBusyExport(true);
     try {
-      const normalizedRows = rows.map(normalizePrordrRowAnglesToDm);
+      const normalizedRows = displayRows.map(normalizePrordrRowAnglesToDm);
       const csv = generatePrordrCsvString(bundle, normalizedRows);
       const filename = buildServiceExportFilename(
         project.name,
@@ -500,6 +553,31 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
         </button>
       </div>
 
+      <div className="flex flex-wrap items-center gap-3 text-xs rounded-xl border border-emerald-500/35 bg-emerald-950/20 px-3 py-2">
+        <label className="flex items-center gap-2 font-black cursor-pointer select-none text-emerald-300">
+          <input
+            type="checkbox"
+            checked={propagateElevations}
+            onChange={(e) => setPropagateElevations(e.target.checked)}
+            className="accent-emerald-500 w-4 h-4"
+          />
+          <span>Propagar Cotas pela Estação</span>
+        </label>
+        <label className="flex items-center gap-1.5 font-bold">
+          <span className="opacity-80">Cota Inicial E0 (m):</span>
+          <input
+            type="number"
+            step="0.01"
+            value={initialStationElevationM}
+            onChange={(e) => setInitialStationElevationM(Number(e.target.value) || 0)}
+            className={`w-24 ${inputCls}`}
+          />
+        </label>
+        <span className="text-[10.5px] opacity-75 font-mono">
+          ΔZ = |DH| / tan(Z) + HI - FM
+        </span>
+      </div>
+
       {statusMsg && (
         <div className="px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold">
           {statusMsg}
@@ -527,8 +605,174 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
         </div>
       </div>
 
+      {/* Perfil Topográfico Simples (SVG) — apenas terreno e pontos coletados */}
+      <div className="rounded-xl border border-slate-700/70 bg-slate-950/80 p-3 space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <span className="font-black text-sky-300">
+            Perfil Topográfico (PRORDR) — Terreno e Pontos Coletados
+          </span>
+          <span className="font-mono text-[10px] opacity-75">
+            {profileNodes.length > 0
+              ? `Extensão Acumulada: ${profileNodes[profileNodes.length - 1].cumDistM.toFixed(2)} m`
+              : 'Sem pontos'}
+          </span>
+        </div>
+
+        <svg viewBox="0 0 720 250" className="w-full h-60 sm:h-64">
+          {(() => {
+            const plotLeft = 64;
+            const plotRight = 696;
+            const plotTop = 26;
+            const plotBottom = 192;
+            if (profileNodes.length === 0) {
+              return (
+                <text x={360} y={125} textAnchor="middle" fontSize={11} fill="#64748B">
+                  Adicione ou gere visadas para visualizar o Perfil Topográfico.
+                </text>
+              );
+            }
+            const maxD = Math.max(1, profileNodes[profileNodes.length - 1].cumDistM);
+            const elevs = profileNodes.map((n) => n.elevationM);
+            const minZRaw = Math.min(...elevs);
+            const maxZRaw = Math.max(...elevs);
+            const padZ = Math.max(0.5, (maxZRaw - minZRaw) * 0.22);
+            const minZ = minZRaw - padZ;
+            const maxZ = maxZRaw + padZ * 1.4;
+            const spanZ = Math.max(1.0, maxZ - minZ);
+
+            const toX = (d: number) =>
+              profileNodes.length === 1
+                ? (plotLeft + plotRight) / 2
+                : plotLeft + (d / maxD) * (plotRight - plotLeft);
+            const toY = (z: number) =>
+              plotBottom - ((z - minZ) / spanZ) * (plotBottom - plotTop);
+
+            const linePts = profileNodes
+              .map((n) => `${toX(n.cumDistM).toFixed(1)},${toY(n.elevationM).toFixed(1)}`)
+              .join(' ');
+            const firstX = toX(profileNodes[0].cumDistM).toFixed(1);
+            const lastX = toX(profileNodes[profileNodes.length - 1].cumDistM).toFixed(1);
+            const fillPts = `${firstX},${plotBottom} ${linePts} ${lastX},${plotBottom}`;
+
+            const origin = profileNodes[0];
+            const ox = toX(origin.cumDistM);
+            const oy = toY(origin.elevationM);
+            let lastLblX = -999;
+
+            return (
+              <g>
+                {/* Eixo Y com grade horizontal */}
+                {[0, 1, 2, 3, 4].map((i) => {
+                  const t = i / 4;
+                  const gy = plotBottom - t * (plotBottom - plotTop);
+                  const gz = minZ + t * spanZ;
+                  return (
+                    <g key={`pr-gy-${i}`}>
+                      <line
+                        x1={plotLeft}
+                        y1={gy}
+                        x2={plotRight}
+                        y2={gy}
+                        stroke="#334155"
+                        strokeWidth={0.8}
+                        strokeDasharray="3 3"
+                      />
+                      <text
+                        x={plotLeft - 6}
+                        y={gy + 3}
+                        textAnchor="end"
+                        fontSize={8}
+                        fill="#94A3B8"
+                        fontFamily="monospace"
+                      >
+                        {`${gz.toFixed(2)}m`}
+                      </text>
+                    </g>
+                  );
+                })}
+                <line x1={plotLeft} y1={plotTop} x2={plotLeft} y2={plotBottom} stroke="#64748B" strokeWidth={1.2} />
+                <line x1={plotLeft} y1={plotBottom} x2={plotRight} y2={plotBottom} stroke="#64748B" strokeWidth={1.2} />
+
+                {/* Solo limpo bege/terra suave com linha superior azul */}
+                <polygon
+                  points={fillPts}
+                  fill={sunlightMode ? '#E7DEC8' : 'rgba(214, 198, 165, 0.25)'}
+                />
+                <polyline fill="none" stroke="#38BDF8" strokeWidth={2.5} points={linePts} />
+
+                {/* Ícone simples de Estação Total sobre tripé apenas na origem E0 (0,00 m) */}
+                <g>
+                  <line x1={ox - 7} y1={oy} x2={ox} y2={oy - 14} stroke="#CBD5E1" strokeWidth={1.5} />
+                  <line x1={ox + 7} y1={oy} x2={ox} y2={oy - 14} stroke="#CBD5E1" strokeWidth={1.5} />
+                  <line x1={ox} y1={oy} x2={ox} y2={oy - 14} stroke="#CBD5E1" strokeWidth={1.2} />
+                  <rect x={ox - 5} y={oy - 21} width={10} height={7} rx={1.2} fill="#FACC15" stroke="#0F172A" strokeWidth={1} />
+                </g>
+
+                {/* Pontos numerados com linhas tracejadas verticais até o eixo X */}
+                {profileNodes.map((n, idx) => {
+                  const px = toX(n.cumDistM);
+                  const py = toY(n.elevationM);
+                  const stagger = Math.abs(px - lastLblX) < 62 ? (idx % 2 === 0 ? 0 : 18) : 0;
+                  lastLblX = px;
+                  return (
+                    <g key={`pr-node-${n.index}-${n.label}`}>
+                      <line
+                        x1={px}
+                        y1={py}
+                        x2={px}
+                        y2={plotBottom}
+                        stroke="#64748B"
+                        strokeWidth={0.9}
+                        strokeDasharray="3 3"
+                      />
+                      <circle
+                        cx={px}
+                        cy={py}
+                        r={4.2}
+                        fill={n.isOriginStation ? '#F59E0B' : '#38BDF8'}
+                        stroke="#0F172A"
+                        strokeWidth={1.1}
+                      />
+                      <text
+                        x={px}
+                        y={Math.max(14, py - (n.isOriginStation ? 26 : 9) - stagger * 0.4)}
+                        textAnchor="middle"
+                        fontSize={8}
+                        fontWeight="bold"
+                        fill="#F8FAFC"
+                      >
+                        {`${n.index}. ${n.label}`}
+                      </text>
+                      <text
+                        x={px}
+                        y={plotBottom + 14 + stagger}
+                        textAnchor="middle"
+                        fontSize={7.6}
+                        fontWeight="bold"
+                        fill="#E2E8F0"
+                      >
+                        {`${n.cumDistM.toFixed(2)}m`}
+                      </text>
+                      <text
+                        x={px}
+                        y={plotBottom + 24 + stagger}
+                        textAnchor="middle"
+                        fontSize={6.8}
+                        fill="#94A3B8"
+                      >
+                        {`${n.elevationM.toFixed(2)}m | Z:${n.zenithDms}`}
+                      </text>
+                    </g>
+                  );
+                })}
+              </g>
+            );
+          })()}
+        </svg>
+      </div>
+
       <div className="overflow-x-auto rounded-xl border border-slate-700/70">
-        <table className="w-full text-[11px] border-collapse min-w-[920px]">
+        <table className="w-full text-[11px] border-collapse min-w-[960px]">
           <thead className="bg-slate-950 text-amber-300 text-left">
             <tr>
               <th className="p-2">Estação</th>
@@ -537,26 +781,27 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
               <th className="p-2">Tipo</th>
               <th className="p-2">Hz (DM)</th>
               <th className="p-2">Z (DM)</th>
-              <th className="p-2">FS (m)</th>
               <th className="p-2">FM (m)</th>
-              <th className="p-2">FI (m)</th>
-              <th className="p-2 text-right">DH (m)</th>
-              <th className="p-2 text-right">Cota Z (m)</th>
-              <th className="p-2">Obs.</th>
+              <th className="p-2">DH (m)</th>
+              <th className="p-2 text-right">ΔZ (m)</th>
+              <th className="p-2 text-right">Cota Ajust. (m)</th>
+              <th className="p-2 text-right">Dif. / Erro</th>
+              <th className="p-2">Observação</th>
               <th className="p-2"></th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((r) => (
+            {displayRows.map((r) => (
               <PrordrRowItem
                 key={r.id}
                 row={r}
+                diffM={propagatedResult.diffsByRowId[r.id]}
                 inputCls={inputCls}
                 onUpdateRow={updateRow}
                 onDeleteRow={deleteRow}
               />
             ))}
-            {rows.length === 0 && (
+            {displayRows.length === 0 && (
               <tr>
                 <td colSpan={13} className="p-4 text-center opacity-70">
                   Nenhuma linha na caderneta PRORDR. Clique em &quot;Gerar Automático&quot; ou &quot;+ Linha Manual&quot;.
