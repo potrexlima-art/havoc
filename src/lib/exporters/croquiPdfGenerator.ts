@@ -41,7 +41,6 @@ import {
 } from '../cemigBlocksCatalog';
 import { resolveNetworkCrossingFlyTapMarker } from '../networkCrossingProfile';
 import {
-  HAVOC_AUTHORSHIP_FOOTER,
   HAVOC_CEMIG_HEADER_TITLE,
   buildCroquiPoleBlockLines,
   formatCemigTransformerLabel,
@@ -3810,17 +3809,16 @@ function renderCroquiPdfPages(
     if (includeStamp) {
       const stampTop = drawY + drawH + stampGap;
       const padX = 2.0;
-      const headerH = 4.4;
-      const row1H = 4.9;
-      const row2H = 4.9;
-      const row3H = 4.8;
-      const footerH = stampHeight - headerH - row1H - row2H - row3H;
+      const headerH = 4.6;
+      const row1H = 5.8;
+      const row2H = 5.8;
+      const row3H = stampHeight - headerH - row1H - row2H;
 
       const yHeader = stampTop;
       const yRow1 = yHeader + headerH;
       const yRow2 = yRow1 + row1H;
       const yRow3 = yRow2 + row2H;
-      const yFooter = yRow3 + row3H;
+      const yStampBottom = stampTop + stampHeight;
 
       doc.setFillColor(248, 250, 252);
       doc.setDrawColor(15, 23, 42);
@@ -3840,7 +3838,7 @@ function renderCroquiPdfPages(
       doc.setTextColor(245, 158, 11);
       drawFittedCellText(
         doc,
-        `HAVOC • ${HAVOC_CEMIG_HEADER_TITLE}`,
+        HAVOC_CEMIG_HEADER_TITLE,
         drawX + padX,
         yHeader + 3.05,
         Math.max(20, drawW - padX * 2 - badgeW - 4),
@@ -3853,7 +3851,6 @@ function renderCroquiPdfPages(
       doc.setLineWidth(0.22);
       doc.line(drawX, yRow2, drawX + drawW, yRow2);
       doc.line(drawX, yRow3, drawX + drawW, yRow3);
-      doc.line(drawX, yFooter, drawX + drawW, yFooter);
 
       // Linha 1: Obra | OS | Município/Clima
       const r1w1 = drawW * 0.50;
@@ -3958,10 +3955,10 @@ function renderCroquiPdfPages(
       const r3x3 = r3x2 + r3w2;
       const r3x4 = r3x3 + r3w3;
       const r3x5 = r3x4 + r3w4;
-      doc.line(r3x2, yRow3, r3x2, yFooter);
-      doc.line(r3x3, yRow3, r3x3, yFooter);
-      doc.line(r3x4, yRow3, r3x4, yFooter);
-      doc.line(r3x5, yRow3, r3x5, yFooter);
+      doc.line(r3x2, yRow3, r3x2, yStampBottom);
+      doc.line(r3x3, yRow3, r3x3, yStampBottom);
+      doc.line(r3x4, yRow3, r3x4, yStampBottom);
+      doc.line(r3x5, yRow3, r3x5, yStampBottom);
 
       doc.setFont('helvetica', 'normal');
       drawFittedCellText(
@@ -4009,21 +4006,6 @@ function renderCroquiPdfPages(
         drawX + drawW - r3x5 - padX * 2,
         6.0,
         4.2,
-      );
-
-      // Linha 4: Faixa inferior de autoria
-      doc.setFillColor(241, 245, 249);
-      doc.rect(drawX, yFooter, drawW, footerH, 'F');
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(71, 85, 105);
-      drawFittedCellText(
-        doc,
-        HAVOC_AUTHORSHIP_FOOTER,
-        drawX + padX,
-        yFooter + footerH * 0.72,
-        drawW - padX * 2,
-        5.7,
-        4.1,
       );
 
       // Contorno externo nítido do carimbo

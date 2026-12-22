@@ -46,7 +46,7 @@ export async function generateDocxBlob(
   const pointMap = new Map(bundle.points.map((p) => [p.id, p]));
   const children: Array<Paragraph | Table> = [
     new Paragraph({
-      text: 'HAVOC — RELATÓRIO TÉCNICO DE CAMPO E PROJETO',
+      text: 'RELATÓRIO TÉCNICO DE CAMPO E PROJETO',
       heading: HeadingLevel.TITLE,
     }),
     new Paragraph({

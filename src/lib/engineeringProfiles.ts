@@ -929,7 +929,7 @@ function drawProfileFootersAllPages(doc: jsPDF): void {
     doc.setPage(p);
     drawPageFooterLine(
       doc,
-      'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda',
+      '',
       `Página ${p}/${totalPages}`,
       { left: 12, right: 12 },
       11,

@@ -13,7 +13,6 @@ import {
   resolvePoleServiceDropItems,
 } from '../cemigNormsCatalog';
 import {
-  HAVOC_AUTHORSHIP_FOOTER,
   formatCombinedPoleStructures,
   formatRemoPoleSpec,
 } from '../remoCemigFormatting';
@@ -319,7 +318,7 @@ function addRamaisHeaderAndFooter(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.0);
   doc.text(
-    'Havoc — Engenharia & Topografia de Redes | Normas ND-5.1 / ND-5.2',
+    'LEVANTAMENTO TÉCNICO DE RAMAIS DE LIGAÇÃO (ND-5.1 / ND-5.2)',
     10,
     6.5,
   );
@@ -344,12 +343,6 @@ function addRamaisHeaderAndFooter(
   doc.setTextColor(71, 85, 105);
   doc.setFontSize(6.8);
   const pageTxt = `Página ${pageNumber} • ${new Date().toLocaleDateString('pt-BR')}`;
-  const rightW = doc.getTextWidth(pageTxt) + 6;
-  const footerLines = doc.splitTextToSize(
-    HAVOC_AUTHORSHIP_FOOTER,
-    w - 20 - rightW,
-  );
-  doc.text(footerLines[0] ?? HAVOC_AUTHORSHIP_FOOTER, 10, h - 5.5);
   doc.text(pageTxt, w - 10, h - 5.5, { align: 'right' });
 
   return headerH + 5;

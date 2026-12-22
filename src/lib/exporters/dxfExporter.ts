@@ -14,7 +14,6 @@ import { computeClearanceFootprintUtm } from '../clearanceTemplates';
 import { findCemigBlockDefinition } from '../cemigBlocksCatalog';
 import { latLngToUtm } from '../coords';
 import {
-  HAVOC_AUTHORSHIP_FOOTER,
   HAVOC_CEMIG_HEADER_TITLE,
   formatCemigTransformerLabel,
   formatCleanLuminaireBalloon,
@@ -1018,22 +1017,6 @@ export function generateDxfString(bundle: ExportBundle): string {
     cleanDxfText(
       `SERVICO: ${bundle.project.name} | RESP. TECNICO: ${respName || '-'} | CREA/CFT: ${respCre || '-'} | EQUIP: ${surv?.equipment || '-'}`,
     ),
-    '0',
-    'TEXT',
-    '8',
-    'CEMIG_TEXTOS',
-    '62',
-    '7',
-    '10',
-    minE.toFixed(3),
-    '20',
-    (maxN + 2.9).toFixed(3),
-    '30',
-    '0.0',
-    '40',
-    '0.85',
-    '1',
-    cleanDxfText(HAVOC_AUTHORSHIP_FOOTER),
   );
 
   // Insert poles as BLOCK INSERT + ATTRIBs + CEMIG ND-3.1 composite tags
@@ -2868,7 +2851,7 @@ export function generateDxfString(bundle: ExportBundle): string {
       '1.8',
       '1',
       cleanDxfText(
-        `FOLHA: ${sh.sheetCode} | ESCALA: 1:${sh.scaleDenom} | FORMATO: ${sh.format} | ${HAVOC_AUTHORSHIP_FOOTER}`,
+        `FOLHA: ${sh.sheetCode} | ESCALA: 1:${sh.scaleDenom} | FORMATO: ${sh.format}`,
       ),
     );
   }

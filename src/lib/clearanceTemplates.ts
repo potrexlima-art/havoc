@@ -321,7 +321,7 @@ export function buildDefaultDimensions(
 
 export function defaultClearanceStamp(engineer = ''): ClearanceStamp {
   return {
-    proj: engineer || 'HAVOC PROJETOS',
+    proj: engineer || '',
     lev: engineer || 'EQUIPE DE CAMPO',
     conf: '',
     visto: '',

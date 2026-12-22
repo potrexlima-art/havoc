@@ -1,7 +1,6 @@
 import { jsPDF } from 'jspdf';
 import type { Project } from '../../types/models';
 import {
-  HAVOC_AUTHORSHIP_FOOTER,
   HAVOC_CEMIG_HEADER_TITLE,
 } from '../remoCemigFormatting';
 import { resolveProjectMunicipality } from '../reverseGeocode';
@@ -427,16 +426,6 @@ export async function renderCroquiSvgToA4CanvasPng(
         maxTextW,
       );
 
-      // Linha 5: Rodapé discreto de autoria exclusiva
-      ctx.fillStyle = '#475569';
-      ctx.font = `${Math.round(2.1 * pxPerMm)}px sans-serif`;
-      ctx.fillText(
-        HAVOC_AUTHORSHIP_FOOTER,
-        sx + padPx,
-        sy + stampH - Math.round(1.5 * pxPerMm),
-        maxFullW,
-      );
-
       if (surv?.signatureDataUrl && surv.signatureDataUrl.startsWith('data:image/')) {
         try {
           const sigImg = await loadImg(surv.signatureDataUrl);
@@ -528,12 +517,6 @@ export function generateCroquiA4PdfBlob(
     infoLines.forEach((ln, lIdx) => {
       doc.text(ln, m + 6, infoY + lIdx * 4.2);
     });
-    doc.text(
-      HAVOC_AUTHORSHIP_FOOTER,
-      dims.widthMm / 2,
-      dims.heightMm - m - 3,
-      { align: 'center' },
-    );
   }
 
   return doc.output('blob');

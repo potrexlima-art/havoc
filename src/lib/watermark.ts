@@ -20,32 +20,6 @@ export const DEFAULT_JPEG_QUALITY = 0.96;
 export const WATERMARK_PADDING_BOTTOM_MIN_PX = 8;
 export const WATERMARK_PADDING_BOTTOM_FONT_RATIO = 0.35;
 
-function drawHavocBrandIcon(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  size: number,
-) {
-  ctx.save();
-  ctx.fillStyle = '#F59E0B';
-  ctx.beginPath();
-  ctx.arc(x + size / 2, y + size / 2, size / 2, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Raio vetorial nítido dentro do selo HAVOC
-  ctx.fillStyle = '#090D18';
-  ctx.beginPath();
-  ctx.moveTo(x + size * 0.56, y + size * 0.14);
-  ctx.lineTo(x + size * 0.26, y + size * 0.54);
-  ctx.lineTo(x + size * 0.48, y + size * 0.54);
-  ctx.lineTo(x + size * 0.42, y + size * 0.86);
-  ctx.lineTo(x + size * 0.74, y + size * 0.44);
-  ctx.lineTo(x + size * 0.52, y + size * 0.44);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
 function drawTechnicalHudOverlay(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -96,18 +70,16 @@ function drawTechnicalHudOverlay(
   ctx.fillStyle = colorSpec.hex;
   ctx.fillRect(0, y0, w, accentH);
 
-  // Top row: Small HAVOC logo icon + HAVOC // City/OS + Point Badge
-  const iconSize = Math.round(titleFont * 1.05);
-  drawHavocBrandIcon(ctx, pad, headerY, iconSize);
-
-  const cityPrefix = meta.municipality ? `${meta.municipality} • ` : '';
+  // Top row: Municipality / Project (neutral) + Point Badge
+  const safeProj =
+    meta.projectName && meta.projectName.trim().toLowerCase() !== 'havoc'
+      ? meta.projectName.trim()
+      : '';
+  const headerLabel =
+    [meta.municipality, safeProj].filter(Boolean).join(' • ') || meta.pointCode;
   ctx.fillStyle = '#F59E0B';
   ctx.font = `bold ${titleFont}px monospace`;
-  ctx.fillText(
-    `HAVOC // ${cityPrefix}${meta.projectName}`.slice(0, 52),
-    pad + iconSize + Math.round(baseFont * 0.5),
-    headerY + titleFont * 0.88,
-  );
+  ctx.fillText(headerLabel.slice(0, 52), pad, headerY + titleFont * 0.88);
 
   // Point ID + Status badge on right
   const badgeText = meta.photoLabel
@@ -363,16 +335,16 @@ function drawPruningOverlay(
   ctx.fillStyle = badgeColor;
   ctx.fillRect(0, y0, w, accentH);
 
-  const iconSize = Math.round(titleFont * 1.05);
-  drawHavocBrandIcon(ctx, pad, headerY, iconSize);
-
+  const safeProj =
+    meta.projectName && meta.projectName.trim().toLowerCase() !== 'havoc'
+      ? meta.projectName.trim()
+      : '';
+  const pruningHeaderLabel = safeProj
+    ? `PODA // ${safeProj.slice(0, 42)}`
+    : `PODA // ${meta.code}`;
   ctx.fillStyle = '#4ADE80';
   ctx.font = `bold ${titleFont}px monospace`;
-  ctx.fillText(
-    `HAVOC PODA // ${meta.projectName.slice(0, 34)}`,
-    pad + iconSize + Math.round(baseFont * 0.5),
-    headerY + titleFont * 0.88,
-  );
+  ctx.fillText(pruningHeaderLabel, pad, headerY + titleFont * 0.88);
 
   const badgeText = `${meta.code} • ${meta.pruningType}`;
   ctx.font = `bold ${bodyFont}px sans-serif`;

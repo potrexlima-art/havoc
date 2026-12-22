@@ -537,7 +537,7 @@ export function generateRailwayCrossingPdfBlob(
     doc.text('Nenhum perfil transversal cadastrado neste registro.', 14, startY + 10);
     drawPageFooterLine(
       doc,
-      `Havoc Topografia - Ferrovia (${record.railwayName})`,
+      `Ferrovia (${record.railwayName})`,
       'Pag. 1/1',
       { left: 12, right: 12 },
     );
@@ -1052,7 +1052,7 @@ export function generateRailwayCrossingPdfBlob(
     doc.setPage(i);
     drawPageFooterLine(
       doc,
-      `Havoc Topografia - Travessia de Ferrovia (${record.railwayName})`,
+      `Travessia de Ferrovia (${record.railwayName})`,
       `Pag. ${i}/${totalPages}`,
       { left: 12, right: 12 },
     );

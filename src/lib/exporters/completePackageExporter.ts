@@ -2,7 +2,6 @@ import JSZip from 'jszip';
 import { jsPDF } from 'jspdf';
 import type { SatelliteProvider } from '../../types/models';
 import {
-  HAVOC_AUTHORSHIP_FOOTER,
   HAVOC_CEMIG_HEADER_TITLE,
   formatPointBtStructureLabel,
   formatPointMtStructureLabel,
@@ -310,7 +309,7 @@ function addCemigHeaderAndFooter(
 
   drawPageFooterLine(
     doc,
-    HAVOC_AUTHORSHIP_FOOTER,
+    '',
     `Página ${pageNumber} • ${new Date().toLocaleDateString('pt-BR')}`,
     { left: 10, right: 10 },
     10.5,
@@ -1127,7 +1126,7 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
     bundle,
     'Relatório Técnico — Situação de Afastamento de Rede Predial',
     page,
-    'Havoc — Engenharia & Topografia de Redes | Relatório Técnico (ND-2.1 / ND-2.7 / ND-3.1)',
+    'RELATÓRIO TÉCNICO — AFASTAMENTO DE REDE PREDIAL (ND-2.1 / ND-2.7 / ND-3.1)',
   );
 
   const conformCount = cards.filter((c) => c.status === 'CONFORME').length;
@@ -1218,7 +1217,7 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
         bundle,
         `Relatório Técnico — Afastamento Predial (${card.refId})`,
         page,
-        'Havoc — Engenharia & Topografia de Redes | Relatório Técnico (ND-2.1 / ND-2.7 / ND-3.1)',
+        'RELATÓRIO TÉCNICO — AFASTAMENTO DE REDE PREDIAL (ND-2.1 / ND-2.7 / ND-3.1)',
       );
     }
 
@@ -1345,7 +1344,7 @@ export function generatePruningsOnlyKmlString(bundle: ExportBundle): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">
   <Document>
-    <name>Podas - ${escapeXml(bundle.project.name)} (Havoc CEMIG)</name>
+    <name>Podas - ${escapeXml(bundle.project.name)}</name>
     <Style id="style_poda_leve">
       <IconStyle>
         <color>ff00ff00</color>

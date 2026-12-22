@@ -974,7 +974,7 @@ export function generateNetworkCrossingPdfBlob(
     doc.setPage(i);
     drawPageFooterLine(
       doc,
-      `Havoc Topografia • Travessia ${record.upperNetworkLevel} × ${record.lowerNetworkLevel} (${project.name})`,
+      `Travessia ${record.upperNetworkLevel} × ${record.lowerNetworkLevel} (${project.name})`,
       `Pág. ${i}/${totalPages}`,
       { left: 12, right: 12 },
     );

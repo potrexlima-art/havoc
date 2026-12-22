@@ -331,7 +331,7 @@ export function generateClearancePranchaPdfBlob(
     doc.setPage(p);
     drawPageFooterLine(
       doc,
-      'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda',
+      '',
       `Folha ${p}/${totalPages}`,
       { left: 10, right: 10 },
       10,

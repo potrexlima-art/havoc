@@ -183,15 +183,17 @@ export function drawPageFooterLine(
   const rightW = doc.getTextWidth(rightText);
   doc.text(rightText, w - margins.right, textY, { align: 'right' });
 
-  const maxLeftW = Math.max(20, w - margins.left - margins.right - rightW - 4);
-  drawFittedSingleLineText(
-    doc,
-    leftText,
-    margins.left,
-    textY,
-    maxLeftW,
-    fontSizePt,
-    5.0,
-    'left',
-  );
+  if (leftText.trim().length > 0) {
+    const maxLeftW = Math.max(20, w - margins.left - margins.right - rightW - 4);
+    drawFittedSingleLineText(
+      doc,
+      leftText,
+      margins.left,
+      textY,
+      maxLeftW,
+      fontSizePt,
+      5.0,
+      'left',
+    );
+  }
 }

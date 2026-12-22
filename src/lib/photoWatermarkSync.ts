@@ -67,7 +67,7 @@ export async function syncPointPhotosWatermark(params: {
     const ph = photos[idx];
     const prevMeta = ph.watermark;
     const updatedMeta: WatermarkMeta = {
-      projectName: project.name || prevMeta?.projectName || 'Havoc',
+      projectName: project.name || prevMeta?.projectName || '',
       pointCode: point.code,
       status: point.status,
       easting: point.easting,

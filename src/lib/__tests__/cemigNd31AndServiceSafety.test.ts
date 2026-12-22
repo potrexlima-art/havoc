@@ -199,8 +199,10 @@ describe('Padrão CEMIG ND-3.1, Identidade Exclusiva e Segurança de Serviço', 
 
     const dxf = generateDxfString(bundle);
     expect(HAVOC_CEMIG_HEADER_TITLE).toContain('ND-5.1 / ND-5.2');
-    expect(HAVOC_AUTHORSHIP_FOOTER).toContain('Brayan Silva e Neudson Miranda');
-    expect(dxf).toContain('Brayan Silva e Neudson Miranda');
+    expect(HAVOC_AUTHORSHIP_FOOTER).toBe('');
+    expect(dxf).not.toContain('Brayan Silva');
+    expect(dxf).not.toContain('Neudson Miranda');
+    expect(dxf).not.toContain('Havoc');
     expect(dxf).toContain('ND-2.1 / ND-2.2 / ND-2.7 / ND-2.9 / ND-3.1 / ND-3.2 / ND-5.1 / ND-5.2');
     expect(dxf).not.toContain('REMO / CEMIG');
     expect(dxf).not.toContain('Construtora Remo');

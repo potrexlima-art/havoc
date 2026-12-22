@@ -947,7 +947,7 @@ export function generateLtParallelismPdfBlob(
     doc.setPage(p);
     drawPageFooterLine(
       doc,
-      `Havoc Topografia - Paralelismo LT (${record.ltName} ${record.ltVoltageKv} kV)`,
+      `Paralelismo LT (${record.ltName} ${record.ltVoltageKv} kV)`,
       `Pag. ${p}/${totalPages}`,
       { left: 12, right: 12 },
     );
