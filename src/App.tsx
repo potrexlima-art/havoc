@@ -3962,10 +3962,11 @@ export function App() {
               );
               showToast('Clima e Região aplicados nos relatórios!');
             }}
-            onSavePrordrRows={async (prordrRows) => {
+            onSavePrordrRows={async (prordrRows, prordrFieldbooks) => {
               const updated: Project = {
                 ...activeProject,
                 prordrRows,
+                ...(prordrFieldbooks ? { prordrFieldbooks } : {}),
                 updatedAt: new Date().toISOString(),
               };
               await db.projects.put(updated);

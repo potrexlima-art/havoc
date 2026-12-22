@@ -607,9 +607,9 @@ export function generateRailwayCrossingPdfBlob(
             : prof.inputMode === 'GPS_RTK'
               ? 'GPS/RTK'
               : 'Manual',
-          `${metrics.minRailClearanceM.toFixed(2)} m`,
-          `${metrics.minRequiredRailClearanceM.toFixed(2)} m`,
-          metrics.isCompliant ? 'CONFORME' : 'CORRIGIR',
+          prof.terrainOnly ? '—' : `${metrics.minRailClearanceM.toFixed(2)} m`,
+          prof.terrainOnly ? '—' : `${metrics.minRequiredRailClearanceM.toFixed(2)} m`,
+          prof.terrainOnly ? 'APENAS TERRENO (SEM TRAVESSIA)' : metrics.isCompliant ? 'CONFORME' : 'CORRIGIR',
         ],
       ],
       theme: 'grid',
@@ -651,7 +651,9 @@ export function generateRailwayCrossingPdfBlob(
     );
     drawFittedSingleLineText(
       doc,
-      `dV Min. s/ Trilho: ${metrics.minRailClearanceM.toFixed(2)} m (Exig. ${metrics.minRequiredRailClearanceM.toFixed(2)} m) -> ${metrics.isCompliant ? 'CONFORME' : 'CORRIGIR'}`,
+      prof.terrainOnly
+        ? 'Apenas Perfil do Terreno (Sem Travessia de Rede)'
+        : `dV Min. s/ Trilho: ${metrics.minRailClearanceM.toFixed(2)} m (Exig. ${metrics.minRequiredRailClearanceM.toFixed(2)} m) -> ${metrics.isCompliant ? 'CONFORME' : 'CORRIGIR'}`,
       boxX + boxW - 4,
       curY + 4.8,
       92,
@@ -827,8 +829,9 @@ export function generateRailwayCrossingPdfBlob(
         return Math.max(plotTop + 3.5, gy - hPx);
       };
 
-      const supStart = supportPts[0];
-      const supEnd = supportPts.length >= 2 ? supportPts[supportPts.length - 1] : undefined;
+      const isTerrainOnly = prof.terrainOnly === true;
+      const supStart = isTerrainOnly ? undefined : supportPts[0];
+      const supEnd = !isTerrainOnly && supportPts.length >= 2 ? supportPts[supportPts.length - 1] : undefined;
       const sagPx = 4.6;
       const cableYAtX = (xVal: number, fallbackP: RailwayProfilePoint) => {
         if (supStart && supEnd && supStart !== supEnd) {
@@ -873,26 +876,34 @@ export function generateRailwayCrossingPdfBlob(
         const py = toGroundY(p.elevationM);
         if (
           p.role === 'POSTE_LADO_1' ||
-          p.role === 'POSTE_LADO_2' ||
-          typeof p.lowestCableHeightM === 'number'
+          (!isTerrainOnly && p.role === 'POSTE_LADO_2') ||
+          (!isTerrainOnly && typeof p.lowestCableHeightM === 'number')
         ) {
           const topY = poleTopY(p);
           doc.setDrawColor(15, 23, 42);
           doc.setLineWidth(1.1);
           doc.line(px, py, px, topY);
-          doc.setLineWidth(0.65);
-          doc.line(px - 3, topY + 0.8, px + 3, topY + 0.8);
-          doc.setFillColor(37, 99, 235);
-          doc.circle(px, topY + 0.8, 0.9, 'F');
+          if (!isTerrainOnly) {
+            doc.setLineWidth(0.65);
+            doc.line(px - 3, topY + 0.8, px + 3, topY + 0.8);
+            doc.setFillColor(37, 99, 235);
+            doc.circle(px, topY + 0.8, 0.9, 'F');
+          }
         } else if (p.role === 'TRILHO') {
-          const topY = cableYAtX(px, p);
-          const clr = Number(
-            (metrics.cableElevAtDist(p.distFromStartM) - p.elevationM).toFixed(2),
-          );
-          const ok = clr >= metrics.minRequiredRailClearanceM;
-          doc.setDrawColor(ok ? 22 : 220, ok ? 163 : 38, ok ? 74 : 38);
-          doc.setLineWidth(0.45);
-          doc.line(px, py - 3.0, px, topY);
+          if (!isTerrainOnly) {
+            const topY = cableYAtX(px, p);
+            const clr = Number(
+              (metrics.cableElevAtDist(p.distFromStartM) - p.elevationM).toFixed(2),
+            );
+            const ok = clr >= metrics.minRequiredRailClearanceM;
+            doc.setDrawColor(ok ? 22 : 220, ok ? 163 : 38, ok ? 74 : 38);
+            doc.setLineWidth(0.45);
+            doc.line(px, py - 3.0, px, topY);
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(4.4);
+            doc.setTextColor(ok ? 22 : 220, ok ? 163 : 38, ok ? 74 : 38);
+            doc.text(`dV ${clr.toFixed(2)}m`, px, (py - 3.0 + topY) / 2, { align: 'center' });
+          }
 
           // Dormente de madeira/concreto + perfil metálico do trilho em aço (patim/alma/boleto)
           doc.setFillColor(92, 64, 51);
@@ -901,11 +912,6 @@ export function generateRailwayCrossingPdfBlob(
           doc.rect(px - 1.5, py - 0.9, 3.0, 0.6, 'F'); // patim
           doc.rect(px - 0.45, py - 2.3, 0.9, 1.4, 'F'); // alma
           doc.rect(px - 1.2, py - 3.0, 2.4, 0.75, 'F'); // boleto
-
-          doc.setFont('helvetica', 'bold');
-          doc.setFontSize(4.4);
-          doc.setTextColor(ok ? 22 : 220, ok ? 163 : 38, ok ? 74 : 38);
-          doc.text(`dV ${clr.toFixed(2)}m`, px, (py - 3.0 + topY) / 2, { align: 'center' });
         } else {
           doc.setFillColor(71, 85, 105);
           doc.circle(px, py, 1.0, 'F');

@@ -10,12 +10,14 @@ import {
 } from 'lucide-react';
 import type {
   Project,
+  PrordrFieldbook,
   PrordrSightKind,
   PrordrTacheometricRow,
   SurveyPoint,
 } from '../types/models';
 import {
   buildPrordrTopographicProfile,
+  computePrordrAlignedExtentM,
   formatDegToDm,
   generatePrordrFieldbookFromPoints,
   maskAngleDmInput,
@@ -41,7 +43,8 @@ interface PrordrFieldbookPanelProps {
   bundle: ExportBundle;
   sunlightMode: boolean;
   initialRows?: PrordrTacheometricRow[];
-  onSaveRows?: (rows: PrordrTacheometricRow[]) => Promise<void>;
+  initialFieldbooks?: PrordrFieldbook[];
+  onSaveRows?: (rows: PrordrTacheometricRow[], fieldbooks?: PrordrFieldbook[]) => Promise<void>;
 }
 
 interface PrordrRowItemProps {
@@ -254,24 +257,56 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
   bundle,
   sunlightMode,
   initialRows,
+  initialFieldbooks,
   onSaveRows,
 }) => {
   const [defaultHiM, setDefaultHiM] = useState<number>(1.5);
   const [curveThresholdDeg, setCurveThresholdDeg] = useState<number>(3);
-  const [propagateElevations, setPropagateElevations] = useState<boolean>(true);
-  const [rows, setRows] = useState<PrordrTacheometricRow[]>(() =>
-    initialRows && initialRows.length > 0
-      ? initialRows.map(normalizePrordrRowAnglesToDm)
-      : generatePrordrFieldbookFromPoints(points, {
-          instrumentHeightM: 1.5,
-          stationChangeThresholdDeg: 3,
-        }),
+  const [fieldbooks, setFieldbooks] = useState<PrordrFieldbook[]>(() => {
+    if (initialFieldbooks && initialFieldbooks.length > 0) {
+      return initialFieldbooks.map((fb) => ({
+        ...fb,
+        rows: (fb.rows ?? []).map(normalizePrordrRowAnglesToDm),
+      }));
+    }
+    const seedRows =
+      initialRows && initialRows.length > 0
+        ? initialRows.map(normalizePrordrRowAnglesToDm)
+        : generatePrordrFieldbookFromPoints(points, {
+            instrumentHeightM: 1.5,
+            stationChangeThresholdDeg: 3,
+          });
+    const now = new Date().toISOString();
+    return [
+      {
+        id: 'prordr-fb-1',
+        name: 'Caderneta PRORDR 01',
+        initialStationElevationM:
+          seedRows.length > 0 ? seedRows[0].stationElevationM : (points[0]?.elevation ?? 850),
+        propagateElevations: true,
+        rows: seedRows,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+  });
+  const [activeFieldbookId, setActiveFieldbookId] = useState<string>(
+    () => (initialFieldbooks && initialFieldbooks[0]?.id) || 'prordr-fb-1',
+  );
+  const activeFieldbook = useMemo(
+    () => fieldbooks.find((fb) => fb.id === activeFieldbookId) ?? fieldbooks[0],
+    [fieldbooks, activeFieldbookId],
+  );
+  const [propagateElevations, setPropagateElevations] = useState<boolean>(
+    () => activeFieldbook?.propagateElevations ?? true,
+  );
+  const [rows, setRows] = useState<PrordrTacheometricRow[]>(
+    () => activeFieldbook?.rows ?? [],
   );
   const [initialStationElevationM, setInitialStationElevationM] = useState<number>(
     () =>
-      initialRows && initialRows.length > 0
-        ? initialRows[0].stationElevationM
-        : (points[0]?.elevation ?? 850),
+      activeFieldbook?.initialStationElevationM ??
+      (activeFieldbook?.rows?.[0]?.stationElevationM ?? points[0]?.elevation ?? 850),
   );
   const [statusMsg, setStatusMsg] = useState<string>('');
   const [busyExport, setBusyExport] = useState<boolean>(false);
@@ -305,6 +340,22 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
     [displayRows],
   );
 
+  const buildUpdatedFieldbooks = useCallback(
+    (nextRows: PrordrTacheometricRow[]) =>
+      fieldbooks.map((fb) =>
+        fb.id === activeFieldbook?.id
+          ? {
+              ...fb,
+              rows: nextRows,
+              initialStationElevationM,
+              propagateElevations,
+              updatedAt: new Date().toISOString(),
+            }
+          : fb,
+      ),
+    [fieldbooks, activeFieldbook?.id, initialStationElevationM, propagateElevations],
+  );
+
   // Debounce de 1000ms para salvar alterações da caderneta sem travar a digitação no Android
   useEffect(() => {
     if (isFirstMountRef.current) {
@@ -317,23 +368,88 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
     }
     autoSaveTimerRef.current = setTimeout(() => {
       const normalized = displayRows.map(normalizePrordrRowAnglesToDm);
-      void onSaveRowsRef.current?.(normalized);
+      const nextBooks = buildUpdatedFieldbooks(normalized);
+      setFieldbooks(nextBooks);
+      void onSaveRowsRef.current?.(normalized, nextBooks);
     }, 1000);
     return () => {
       if (autoSaveTimerRef.current) {
         clearTimeout(autoSaveTimerRef.current);
       }
     };
-  }, [displayRows]);
+  }, [displayRows, buildUpdatedFieldbooks]);
 
   const summary = useMemo(() => {
     const stations = new Set(displayRows.map((r) => r.stationCode)).size;
     const stationChanges = displayRows.filter((r) => r.sightKind === 'RE').length;
-    const totalDh = displayRows
-      .filter((r) => r.sightKind !== 'RE')
-      .reduce((acc, r) => acc + r.horizontalDistM, 0);
+    const totalDh = computePrordrAlignedExtentM(displayRows);
     return { stations, stationChanges, totalDh };
   }, [displayRows]);
+
+  const handleSelectFieldbook = (id: string) => {
+    if (id === activeFieldbook?.id) return;
+    const normalized = displayRows.map(normalizePrordrRowAnglesToDm);
+    const updatedBooks = buildUpdatedFieldbooks(normalized);
+    setFieldbooks(updatedBooks);
+    const target = updatedBooks.find((fb) => fb.id === id);
+    if (!target) return;
+    setActiveFieldbookId(target.id);
+    setRows(target.rows ?? []);
+    setInitialStationElevationM(
+      target.initialStationElevationM ?? target.rows?.[0]?.stationElevationM ?? points[0]?.elevation ?? 850,
+    );
+    setPropagateElevations(target.propagateElevations ?? true);
+    setStatusMsg(`Caderneta "${target.name}" aberta.`);
+  };
+
+  const handleCreateFieldbook = () => {
+    const normalized = displayRows.map(normalizePrordrRowAnglesToDm);
+    const updatedBooks = buildUpdatedFieldbooks(normalized);
+    const idx = updatedBooks.length + 1;
+    const now = new Date().toISOString();
+    const newFb: PrordrFieldbook = {
+      id: `prordr-fb-${Date.now()}-${idx}`,
+      name: `Caderneta PRORDR ${String(idx).padStart(2, '0')}`,
+      initialStationElevationM: points[0]?.elevation ?? 850,
+      propagateElevations: true,
+      rows: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    const nextBooks = [...updatedBooks, newFb];
+    setFieldbooks(nextBooks);
+    setActiveFieldbookId(newFb.id);
+    setRows([]);
+    setInitialStationElevationM(newFb.initialStationElevationM ?? 850);
+    setPropagateElevations(true);
+    void onSaveRowsRef.current?.([], nextBooks);
+    setStatusMsg(`Nova caderneta "${newFb.name}" criada.`);
+  };
+
+  const handleRenameActiveFieldbook = (name: string) => {
+    setFieldbooks((prev) =>
+      prev.map((fb) =>
+        fb.id === activeFieldbook?.id
+          ? { ...fb, name, updatedAt: new Date().toISOString() }
+          : fb,
+      ),
+    );
+  };
+
+  const handleDeleteActiveFieldbook = () => {
+    if (fieldbooks.length <= 1 || !activeFieldbook) return;
+    const nextBooks = fieldbooks.filter((fb) => fb.id !== activeFieldbook.id);
+    const fallback = nextBooks[0];
+    setFieldbooks(nextBooks);
+    setActiveFieldbookId(fallback.id);
+    setRows(fallback.rows ?? []);
+    setInitialStationElevationM(
+      fallback.initialStationElevationM ?? fallback.rows?.[0]?.stationElevationM ?? points[0]?.elevation ?? 850,
+    );
+    setPropagateElevations(fallback.propagateElevations ?? true);
+    void onSaveRowsRef.current?.(fallback.rows ?? [], nextBooks);
+    setStatusMsg(`Caderneta excluída. Ativa: "${fallback.name}".`);
+  };
 
   const handleGenerateAuto = () => {
     const generated = generatePrordrFieldbookFromPoints(points, {
@@ -413,19 +529,21 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
       autoSaveTimerRef.current = null;
     }
     const normalizedRows = displayRows.map(normalizePrordrRowAnglesToDm);
+    const nextBooks = buildUpdatedFieldbooks(normalizedRows);
     setRows(normalizedRows);
-    await onSaveRows(normalizedRows);
-    setStatusMsg('Caderneta PRORDR salva no serviço!');
+    setFieldbooks(nextBooks);
+    await onSaveRows(normalizedRows, nextBooks);
+    setStatusMsg(`Caderneta "${activeFieldbook?.name ?? 'PRORDR'}" salva no serviço!`);
   };
 
   const handleExportA3Pdf = async () => {
     setBusyExport(true);
     try {
       const normalizedRows = displayRows.map(normalizePrordrRowAnglesToDm);
-      const blob = generatePrordrA3PdfBlob(bundle, normalizedRows);
+      const blob = generatePrordrA3PdfBlob(bundle, normalizedRows, activeFieldbook?.name);
       const filename = buildServiceExportFilename(
         project.name,
-        'PRORDR_REMO_A3',
+        `PRORDR_A3_${(activeFieldbook?.name || '01').replace(/\s+/g, '_')}`,
         'pdf',
       );
       await exportFileNativeOrWeb({
@@ -447,7 +565,7 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
       const csv = generatePrordrCsvString(bundle, normalizedRows);
       const filename = buildServiceExportFilename(
         project.name,
-        'PRORDR_REMO',
+        `PRORDR_${(activeFieldbook?.name || '01').replace(/\s+/g, '_')}`,
         'csv',
       );
       await exportTextFileNativeOrWeb(
@@ -475,7 +593,7 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
         <div>
           <h3 className="text-sm font-black flex items-center gap-1.5 text-amber-400">
             <ClipboardList className="w-4 h-4" />
-            Caderneta Taqueométrica PRORDR (Padrão REMO Engenharia — A3)
+            Caderneta Taqueométrica PRORDR (A3)
           </h3>
           <p className="text-[11px] opacity-75">
             Cálculo reverso das coordenadas/elevações ou edição manual. Curvas &gt; {curveThresholdDeg}° geram mudança de estação e Ré zerada 00°00&apos;.
@@ -504,6 +622,53 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
             />
           </label>
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 text-xs rounded-xl border border-slate-700/70 bg-slate-950/50 px-3 py-2">
+        <span className="font-bold text-amber-300 shrink-0">Cadernetas ({fieldbooks.length}):</span>
+        <div className="flex flex-wrap gap-1">
+          {fieldbooks.map((fb) => (
+            <button
+              key={fb.id}
+              type="button"
+              onClick={() => handleSelectFieldbook(fb.id)}
+              className={`px-2 py-1 rounded-lg border text-[10.5px] font-bold ${
+                fb.id === activeFieldbook?.id
+                  ? 'bg-amber-500 text-slate-950 border-amber-300'
+                  : 'border-slate-700 bg-slate-900 text-slate-300'
+              }`}
+            >
+              {fb.name}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={handleCreateFieldbook}
+          className="px-2 py-1 rounded-lg border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 text-[10.5px] font-bold flex items-center gap-1"
+        >
+          <Plus className="w-3 h-3" />
+          Nova Caderneta
+        </button>
+        {activeFieldbook && (
+          <input
+            type="text"
+            value={activeFieldbook.name}
+            onChange={(e) => handleRenameActiveFieldbook(e.target.value)}
+            className={`w-40 ${inputCls}`}
+            title="Renomear caderneta ativa"
+          />
+        )}
+        {fieldbooks.length > 1 && (
+          <button
+            type="button"
+            onClick={handleDeleteActiveFieldbook}
+            className="p-1.5 rounded-lg border border-rose-500/40 text-rose-400"
+            title="Excluir caderneta ativa"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -540,7 +705,7 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
           className="px-3 py-1.5 rounded-xl bg-amber-500 text-slate-950 font-black flex items-center gap-1.5 disabled:opacity-50"
         >
           <FileDown className="w-3.5 h-3.5" />
-          Exportar PDF A3 (REMO)
+          Exportar PDF A3
         </button>
         <button
           type="button"
@@ -620,8 +785,8 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
 
         <svg viewBox="0 0 720 250" className="w-full h-60 sm:h-64">
           {(() => {
-            const plotLeft = 64;
-            const plotRight = 696;
+            const plotLeft = 68;
+            const plotRight = 668;
             const plotTop = 26;
             const plotBottom = 192;
             if (profileNodes.length === 0) {
@@ -714,6 +879,8 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
                   const py = toY(n.elevationM);
                   const stagger = Math.abs(px - lastLblX) < 62 ? (idx % 2 === 0 ? 0 : 18) : 0;
                   lastLblX = px;
+                  const anchorAlign: 'start' | 'middle' | 'end' =
+                    px <= plotLeft + 26 ? 'start' : px >= plotRight - 26 ? 'end' : 'middle';
                   return (
                     <g key={`pr-node-${n.index}-${n.label}`}>
                       <line
@@ -736,7 +903,7 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
                       <text
                         x={px}
                         y={Math.max(14, py - (n.isOriginStation ? 26 : 9) - stagger * 0.4)}
-                        textAnchor="middle"
+                        textAnchor={anchorAlign}
                         fontSize={8}
                         fontWeight="bold"
                         fill="#F8FAFC"
@@ -746,7 +913,7 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
                       <text
                         x={px}
                         y={plotBottom + 14 + stagger}
-                        textAnchor="middle"
+                        textAnchor={anchorAlign}
                         fontSize={7.6}
                         fontWeight="bold"
                         fill="#E2E8F0"
@@ -756,7 +923,7 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
                       <text
                         x={px}
                         y={plotBottom + 24 + stagger}
-                        textAnchor="middle"
+                        textAnchor={anchorAlign}
                         fontSize={6.8}
                         fill="#94A3B8"
                       >

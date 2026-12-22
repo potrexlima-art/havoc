@@ -48,7 +48,7 @@ function drawPdfMainHeader(doc: jsPDF, bundle: ExportBundle): number {
   doc.setFont('helvetica', 'bold');
   drawFittedSingleLineText(
     doc,
-    'CROQUI GEORREFERENCIADO — PADRÃO TÉCNICO CEMIG',
+    'CROQUI GEORREFERENCIADO — RELATÓRIO TÉCNICO',
     14,
     9.5,
     maxTextW,
@@ -89,7 +89,7 @@ function drawPdfCompactHeader(doc: jsPDF, bundle: ExportBundle): number {
   doc.setFont('helvetica', 'bold');
   drawFittedSingleLineText(
     doc,
-    `CROQUI GEORREFERENCIADO CEMIG — ${bundle.project.name}`,
+    `CROQUI GEORREFERENCIADO — ${bundle.project.name}`,
     14,
     6.8,
     maxTextW,
@@ -437,7 +437,7 @@ export function generatePdfBlob(
     margin: tableMargin,
     rowPageBreak: 'avoid',
     tableWidth: 182,
-    head: [['Indicador', 'Quantidade', 'Detalhe Normativo CEMIG']],
+    head: [['Indicador', 'Quantidade', 'Detalhe Normativo']],
     body: [
       ['Pontos / Postes Levantados', String(bundle.points.length), `Vermelho (Implantar): ${impCount} | Azul (Existente): ${exCount} | Verde (Retirar): ${retCount}`],
       ['Vãos de Rede Projetados/Cadastrados', String(bundle.spans.length), `Extensão total: ${bundle.spans.reduce((acc, s) => acc + s.lengthM, 0).toFixed(1)} m`],
@@ -504,7 +504,7 @@ export function generatePdfBlob(
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
     doc.text(
-      '2. Croqui Esquemático da Rede (Cores CEMIG — Enquadramento Automático)',
+      '2. Croqui Esquemático da Rede (Enquadramento Automático)',
       marginLeft,
       landTopY + 1,
     );
@@ -547,7 +547,7 @@ export function generatePdfBlob(
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
     doc.text(
-      '2. Croqui Esquemático da Rede (Cores CEMIG — Enquadramento Automático)',
+      '2. Croqui Esquemático da Rede (Enquadramento Automático)',
       marginLeft,
       flow.getY(),
     );
@@ -787,7 +787,7 @@ export function generatePdfBlob(
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
     doc.text(
-      '3.2. Afastamento e Caracterização Viária (Padrão Técnico CEMIG ND-3.1 / ND-3.2)',
+      '3.2. Afastamento e Caracterização Viária (Normas ND-3.1 / ND-3.2)',
       marginLeft,
       flow.getY(),
     );

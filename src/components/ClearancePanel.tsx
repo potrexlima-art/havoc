@@ -379,7 +379,7 @@ export const ClearancePanel: React.FC<ClearancePanelProps> = ({
         filename,
         blob: pdfBlob,
         mimeType: 'application/pdf',
-        dialogTitle: `Prancha CEMIG ${draft.code}`,
+        dialogTitle: `Prancha ${draft.code}`,
       });
       setStatusMsg(
         res.mode === 'NATIVE_SHARE'
@@ -422,7 +422,7 @@ export const ClearancePanel: React.FC<ClearancePanelProps> = ({
         <div className="flex flex-wrap items-center gap-1.5">
           <Ruler className="w-4 h-4 text-amber-400" />
           <span className="font-black text-sm">
-            Afastamento Predial CEMIG (Situações 01–10)
+            Afastamento Predial (Situações 01–10)
           </span>
           {clearances.map((cl) => (
             <button
@@ -535,7 +535,7 @@ export const ClearancePanel: React.FC<ClearancePanelProps> = ({
       {/* 1. Visual Selector of the 10 CEMIG Situations */}
       <div className={`rounded-2xl border p-3 space-y-2 ${cardBg}`}>
         <div className="text-[11px] font-black uppercase tracking-wider opacity-75">
-          1. Selecione o Modelo Oficial CEMIG (Situações 01 a 10)
+          1. Selecione o Modelo Técnico (Situações 01 a 10)
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
           {CLEARANCE_SITUATIONS.map((s) => {
@@ -822,7 +822,7 @@ export const ClearancePanel: React.FC<ClearancePanelProps> = ({
           {/* Official CEMIG Stamp */}
           <div className={`rounded-2xl border p-3 space-y-2 ${cardBg}`}>
             <div className="font-black text-amber-400">
-              4. Carimbo Oficial CEMIG & Notas
+              4. Carimbo Técnico & Notas
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {(

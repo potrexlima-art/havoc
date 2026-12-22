@@ -319,7 +319,7 @@ export const AngleCalculator: React.FC<AngleCalculatorProps> = memo(({
             <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs space-y-1.5">
               <div className="font-black text-amber-400 flex items-center gap-1.5">
                 <ShieldAlert className="w-4 h-4" />
-                Recomendação Estrutural CEMIG (ND 3.2 / ND 2.7)
+                Recomendação Estrutural (ND 3.2 / ND 2.7)
               </div>
               <p>
                 <b>Estrutura MT:</b> {result.nd32Recommendation.suggestedStructureMt}

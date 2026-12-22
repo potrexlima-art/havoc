@@ -169,12 +169,16 @@ describe('Bloco 2 — Travessia LT', () => {
       ltLowerCableHeightM: 14.5,
       distCableHeightM: 9.8,
     });
-    expect(rows).toHaveLength(3);
+    expect(rows).toHaveLength(4);
     expect(rows[0].sightKind).toBe('RE');
+    expect(rows[0].description).toBe('Ré no poste anterior');
     expect(rows[0].signedDistFromStationM).toBeCloseTo(-8.0, 2);
-    expect(rows[1].signedDistFromStationM).toBeCloseTo(0.0, 2);
+    expect(rows[1].sightKind).toBe('VANTE');
+    expect(rows[1].signedDistFromStationM).toBeCloseTo(7.0, 2);
     expect(rows[2].sightKind).toBe('VANTE');
     expect(rows[2].signedDistFromStationM).toBeCloseTo(8.0, 2);
+    expect(rows[3].sightKind).toBe('VANTE');
+    expect(rows[3].signedDistFromStationM).toBeCloseTo(9.0, 2);
 
     // Cálculo direto por DH, Z, HI e FM (sem depender de FS/FI)
     const acliveSight = computeLtPrordrSightRow(
@@ -255,13 +259,14 @@ describe('Bloco 2 — Travessia LT', () => {
     });
     expect(builtTracks).toHaveLength(3);
     expect(builtTracks[0].captureSource).toBe('TOTAL_STATION_PRORDR');
-    expect(builtTracks[0].distFromTrack1M).toBeCloseTo(-8.0, 2);
-    expect(builtTracks[2].distFromTrack1M).toBeCloseTo(8.0, 2);
+    expect(builtTracks[0].distFromTrack1M).toBeCloseTo(7.0, 2);
+    expect(builtTracks[1].distFromTrack1M).toBeCloseTo(8.0, 2);
+    expect(builtTracks[2].distFromTrack1M).toBeCloseTo(9.0, 2);
 
     const metrics = computeLtThreeTrackMetrics(builtTracks, 138, 'MT_13_8');
-    // Distância negativa de Ré deve ser preservada!
-    expect(metrics.orderedTracks[0].distFromTrack1M).toBeCloseTo(-8.0, 2);
-    expect(metrics.orderedTracks[2].distFromTrack1M).toBeCloseTo(8.0, 2);
+    expect(metrics.orderedTracks[0].distFromTrack1M).toBeCloseTo(7.0, 2);
+    expect(metrics.orderedTracks[1].distFromTrack1M).toBeCloseTo(8.0, 2);
+    expect(metrics.orderedTracks[2].distFromTrack1M).toBeCloseTo(9.0, 2);
   });
 
   it('gera PDF individual e Dossiê Unificado com múltiplas travessias, vínculo Rede × LT e 0/PRORDR faixas', () => {

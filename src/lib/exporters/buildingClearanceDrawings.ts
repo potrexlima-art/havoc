@@ -50,7 +50,7 @@ export function getCemigMinBuildingClearance(
       minHorizontalM: 1.0,
       minVerticalM: 2.5,
       minGroundHeightM: 5.0,
-      normRef: 'CEMIG ND-2.1 / ND-2.2 (BT)',
+      normRef: 'Norma ND-2.1 / ND-2.2 (BT)',
     };
   }
   if (voltageLevel === 'MT_COMPACTA') {
@@ -58,14 +58,14 @@ export function getCemigMinBuildingClearance(
       minHorizontalM: 1.0,
       minVerticalM: 3.0,
       minGroundHeightM: 6.0,
-      normRef: 'CEMIG ND-2.9 / ND-2.7 (MT Compacta)',
+      normRef: 'Norma ND-2.9 / ND-2.7 (MT Compacta)',
     };
   }
   return {
     minHorizontalM: 1.5,
     minVerticalM: 3.2,
     minGroundHeightM: 6.0,
-    normRef: 'CEMIG ND-2.1 / ND-2.7 (MT Conv.)',
+    normRef: 'Norma ND-2.1 / ND-2.7 (MT Conv.)',
   };
 }
 

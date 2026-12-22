@@ -48,6 +48,7 @@ import type {
   PoleServiceDropItem,
   Project,
   ProjectRoadProfile,
+  PrordrFieldbook,
   PrordrTacheometricRow,
   PruningRecord,
   PruningSeverity,
@@ -217,7 +218,7 @@ interface FieldModulesPanelProps {
   onDeleteTransmissionCrossing?: (id: string) => Promise<void>;
   onUpdateProjectRoadProfile?: (profile: ProjectRoadProfile) => Promise<void>;
   onUpdateProjectWeather?: (weather: WeatherSnapshot) => Promise<void>;
-  onSavePrordrRows?: (rows: PrordrTacheometricRow[]) => Promise<void>;
+  onSavePrordrRows?: (rows: PrordrTacheometricRow[], fieldbooks?: PrordrFieldbook[]) => Promise<void>;
   onSaveNetworkCrossings?: (records: NetworkCrossingRecord[]) => Promise<void>;
   onSaveRailwayCrossings?: (records: RailwayCrossingRecord[]) => Promise<void>;
   onSaveLtParallelisms?: (records: LtParallelismRecord[]) => Promise<void>;
@@ -1446,6 +1447,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
             bundle={bundle}
             sunlightMode={sunlightMode}
             initialRows={project.prordrRows}
+            initialFieldbooks={project.prordrFieldbooks}
             onSaveRows={onSavePrordrRows}
           />
         )}
@@ -2625,7 +2627,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                   <ClipboardList className="w-4 h-4" />
                   {exportingFormat === 'PRORDR_A3_PDF'
                     ? 'Gerando...'
-                    : 'Exportar Caderneta PRORDR A3 (REMO)'}
+                    : 'Exportar Caderneta PRORDR A3'}
                 </button>
                 <button
                   type="button"
@@ -2801,13 +2803,13 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                   [
                     'DXF',
                     'CAD AutoCAD (.DXF)',
-                    'Layers e cores CEMIG (Vermelho/Azul/Verde), blocos 3D com cota Z e atributos.',
+                    'Layers e cores técnicas (Vermelho/Azul/Verde), blocos 3D com cota Z e atributos.',
                     FileText,
                   ],
                   [
                     'KMZ',
                     'Google Earth (.KMZ)',
-                    'Georreferenciado com ícones CEMIG e fotos carimbadas embutidas no pacote.',
+                    'Georreferenciado com ícones técnicos e fotos carimbadas embutidas no pacote.',
                     Globe,
                   ],
                   [
@@ -2819,13 +2821,13 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                   [
                     'CROQUI_A4',
                     `Croqui ${croquiFormat} Dedicado (300 DPI)`,
-                    `Prancha ${croquiFormat} exclusiva do croqui (${croquiScalePct}%) com margens técnicas e carimbo CEMIG atualizado.`,
+                    `Prancha ${croquiFormat} exclusiva do croqui (${croquiScalePct}%) com margens e carimbo técnico.`,
                     FileText,
                   ],
                   [
                     'PDF',
                     'Relatório Técnico (.PDF)',
-                    'Pronto p/ Prefeitura/CEMIG: croqui, coordenadas, materiais, podas, ramais e fotos.',
+                    'Relatório completo: croqui, coordenadas, materiais, podas, ramais e fotos.',
                     FileText,
                   ],
                   [
@@ -2837,7 +2839,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                   [
                     'XLSX',
                     'Planilha Excel (.XLSX)',
-                    'Múltiplas abas: Resumo, Pontos, Vãos, Materiais CEMIG, Podas e Ramais.',
+                    'Múltiplas abas: Resumo, Pontos, Vãos, Materiais, Podas e Ramais.',
                     FileSpreadsheet,
                   ],
                   [
@@ -2956,7 +2958,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                 )}
               </div>
               <p className="opacity-75">
-                O RAG local das normas CEMIG funciona 100% offline. Informe uma chave Gemini API (AI Studio ou Vertex AI Express) abaixo caso deseje habilitar análise neural de fotos de postes e respostas avançadas quando houver internet.
+                O RAG local das normas técnicas funciona 100% offline. Informe uma chave Gemini API (AI Studio ou Vertex AI Express) abaixo caso deseje habilitar análise neural de fotos de postes e respostas avançadas quando houver internet.
               </p>
               <input
                 type="password"
@@ -2992,7 +2994,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                 Havoc — Engenharia &amp; Topografia de Redes
               </div>
               <div className="text-[11px] opacity-75">
-                Versão 1.0.0 • Offline-First (CEMIG-MG / SIRGAS 2000)
+                Versão 1.0.0 • Offline-First (SIRGAS 2000)
               </div>
               <div className="text-xs font-bold text-slate-300 pt-1">
                 Desenvolvido por Brayan Silva e Neudson Miranda

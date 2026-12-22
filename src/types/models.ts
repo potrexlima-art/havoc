@@ -253,6 +253,7 @@ export interface Project {
   roadProfile?: ProjectRoadProfile;
   weatherReport?: WeatherSnapshot;
   prordrRows?: PrordrTacheometricRow[];
+  prordrFieldbooks?: PrordrFieldbook[];
   networkCrossings?: NetworkCrossingRecord[];
   railwayCrossings?: RailwayCrossingRecord[];
   ltParallelisms?: LtParallelismRecord[];
@@ -756,6 +757,7 @@ export interface HighwayTransversalProfile {
   inputMode: HighwayProfileInputMode;
   cableSagM: number;
   minRequiredRoadClearanceM: number;
+  terrainOnly?: boolean;
   stationCode?: string;
   stationElevationM?: number;
   stationInstrumentHeightM?: number;
@@ -801,6 +803,8 @@ export interface LtTrackPoint {
   role: LtTrackPointRole;
   order: number;
   label: string;
+  ltGroup?: string;
+  description?: string;
   lat: number;
   lng: number;
   easting: number;
@@ -820,6 +824,8 @@ export interface LtPrordrSightRow {
   instrumentHeightM: number;
   targetCode: string;
   sightKind: 'RE' | 'VANTE';
+  ltGroup?: string;
+  description?: string;
   hzDms: string;
   zenithDms: string;
   fsM: number;
@@ -833,12 +839,19 @@ export interface LtPrordrSightRow {
   distCableHeightM: number;
 }
 
+export interface LtCrossingLineGroup {
+  id: string;
+  name: string;
+  voltageKv: 69 | 138 | 230 | 345 | 500;
+}
+
 export interface TransmissionCrossingRecord {
   id: string;
   projectId: string;
   ltName: string;
   concessionaire?: string;
   ltVoltageKv: 69 | 138 | 230 | 345 | 500;
+  ltGroups?: LtCrossingLineGroup[];
   distNetworkType: 'MT_13_8' | 'MT_24_2' | 'BT';
   distCircuitStatus?: 'EXISTENTE' | 'PROJETADA';
   ltStripWidthM?: number;
@@ -847,6 +860,7 @@ export interface TransmissionCrossingRecord {
   distDestinationPointId?: string;
   distPrevPointId?: string;
   distNextPointId?: string;
+  extraPolePointIds?: string[];
   distHeightCalculatedFromPole?: boolean;
   ltPointIds?: string[];
   trackInputMode?: 'GPS_RTK' | 'MANUAL' | 'TOTAL_STATION_PRORDR';
@@ -1037,6 +1051,16 @@ export interface WeatherSnapshot {
 }
 
 export type PrordrSightKind = 'RE' | 'VANTE_ESTACAO' | 'VANTE_IRRADIACAO';
+
+export interface PrordrFieldbook {
+  id: string;
+  name: string;
+  initialStationElevationM?: number;
+  propagateElevations?: boolean;
+  rows: PrordrTacheometricRow[];
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface PrordrTacheometricRow {
   id: string;
@@ -1330,6 +1354,7 @@ export interface RailwayTransversalProfile {
   name: string;
   polePointIds: string[];
   inputMode: 'GPS_RTK' | 'MANUAL' | 'TOTAL_STATION_PRORDR';
+  terrainOnly?: boolean;
   stationCode?: string;
   stationElevationM?: number;
   stationInstrumentHeightM?: number;

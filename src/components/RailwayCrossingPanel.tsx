@@ -659,6 +659,21 @@ export const RailwayCrossingPanel: React.FC<RailwayCrossingPanelProps> = ({
                 </div>
               </div>
 
+              <label className="flex items-center gap-2 text-[11px] font-bold cursor-pointer select-none px-2.5 py-1.5 rounded-lg border border-sky-500/35 bg-sky-950/20 text-sky-300">
+                <input
+                  type="checkbox"
+                  checked={Boolean(activeProfile.terrainOnly)}
+                  onChange={(e) =>
+                    updateActiveProfile((p) => ({
+                      ...p,
+                      terrainOnly: e.target.checked,
+                    }))
+                  }
+                  className="accent-sky-500 w-3.5 h-3.5"
+                />
+                <span>Apenas perfil do terreno (sem travessia de rede)</span>
+              </label>
+
               {points.length > 0 && (
                 <div className="space-y-1">
                   <span className="font-bold opacity-75 flex items-center gap-1">
@@ -926,7 +941,7 @@ export const RailwayCrossingPanel: React.FC<RailwayCrossingPanelProps> = ({
                   })()}
 
                   {/* Cabo aéreo parabólico entre postes */}
-                  {supStart && supEnd && supStart !== supEnd && (() => {
+                  {!activeProfile.terrainOnly && supStart && supEnd && supStart !== supEnd && (() => {
                     const xA = toX(supStart.distFromStartM);
                     const yA = poleTopY(supStart) + 3;
                     const xB = toX(supEnd.distFromStartM);
@@ -947,10 +962,11 @@ export const RailwayCrossingPanel: React.FC<RailwayCrossingPanelProps> = ({
                   {pts.map((p, idx) => {
                     const px = toX(p.distFromStartM);
                     const py = toGroundY(p.elevationM);
+                    const isTerrainOnly = activeProfile.terrainOnly === true;
                     const isPole =
                       p.role === 'POSTE_LADO_1' ||
-                      p.role === 'POSTE_LADO_2' ||
-                      typeof p.lowestCableHeightM === 'number';
+                      (!isTerrainOnly && p.role === 'POSTE_LADO_2') ||
+                      (!isTerrainOnly && typeof p.lowestCableHeightM === 'number');
                     const isRail = p.role === 'TRILHO';
                     const cableY = cableYAtX(px, p);
                     const clr = Number(
@@ -972,21 +988,27 @@ export const RailwayCrossingPanel: React.FC<RailwayCrossingPanelProps> = ({
                         {isPole && (
                           <g>
                             <line x1={px} y1={py} x2={px} y2={poleTopY(p)} stroke="#F8FAFC" strokeWidth={3.8} />
-                            <line x1={px - 10} y1={poleTopY(p) + 3} x2={px + 10} y2={poleTopY(p) + 3} stroke="#CBD5E1" strokeWidth={2.2} />
-                            <circle cx={px} cy={poleTopY(p) + 3} r={2.8} fill="#38BDF8" />
+                            {!isTerrainOnly && (
+                              <>
+                                <line x1={px - 10} y1={poleTopY(p) + 3} x2={px + 10} y2={poleTopY(p) + 3} stroke="#CBD5E1" strokeWidth={2.2} />
+                                <circle cx={px} cy={poleTopY(p) + 3} r={2.8} fill="#38BDF8" />
+                              </>
+                            )}
                           </g>
                         )}
                         {isRail && (
                           <g>
-                            <line
-                              x1={px}
-                              y1={py - 11}
-                              x2={px}
-                              y2={cableY}
-                              stroke={ok ? '#22C55E' : '#EF4444'}
-                              strokeWidth={1.7}
-                              strokeDasharray="3 2"
-                            />
+                            {!isTerrainOnly && (
+                              <line
+                                x1={px}
+                                y1={py - 11}
+                                x2={px}
+                                y2={cableY}
+                                stroke={ok ? '#22C55E' : '#EF4444'}
+                                strokeWidth={1.7}
+                                strokeDasharray="3 2"
+                              />
+                            )}
                             {/* Dormente */}
                             <rect x={px - 9} y={py - 1} width={18} height={4.5} fill="#5C4033" rx={0.8} />
                             {/* Perfil de trilho em aço: patim, alma e boleto */}

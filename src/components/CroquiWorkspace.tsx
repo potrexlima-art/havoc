@@ -1174,7 +1174,7 @@ const CroquiBasemapBar = memo<CroquiBasemapBarProps>(({
           Camadas
         </button>
         {layersMenuOpen && (
-          <div className="absolute right-0 mt-1 z-40 w-56 rounded-xl border border-slate-700 bg-slate-900 text-slate-100 shadow-2xl p-2.5 space-y-1.5 text-[11px]">
+          <div className="absolute right-0 mt-1 z-40 w-56 rounded-xl border border-slate-700 bg-slate-900 text-slate-100 p-2.5 space-y-1.5 text-[11px]">
             <div className="font-black text-sky-400 uppercase text-[10px] pb-1 border-b border-slate-700/70 flex items-center justify-between">
               <span>Camadas Visíveis</span>
               <button
@@ -1277,7 +1277,7 @@ const CroquiTitleblockPanel = memo<CroquiTitleblockPanelProps>(({
         fontWeight="900"
         fill="#F59E0B"
       >
-        CROQUI CEMIG — ND 3.2
+        CROQUI GEORREFERENCIADO — ND 3.2
       </text>
       <text x={12} y={42} fontSize={9} fill={textMain} opacity={0.8}>
         {project.name.slice(0, 26)}
@@ -1656,6 +1656,48 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
   const mirrorCameraLayerRef = useRef<SVGGElement | null>(null);
   const cameraPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rafIdRef = useRef<number | null>(null);
+  const pointerStateRafRef = useRef<number | null>(null);
+  const pendingPointerStateRef = useRef<{
+    hasHover?: boolean;
+    hover?: { x: number; y: number } | null;
+    hasSnap?: boolean;
+    snap?: MagneticSnapResult | null;
+    rotating?: {
+      type: 'MANUAL' | 'POLE' | 'GUY';
+      id: string;
+      anchorId?: string;
+      deg: number;
+    } | null;
+    drawPts?: VectorDrawingPoint[];
+    spanCurve?: {
+      spanId: string;
+      easting: number;
+      northing: number;
+      vertexIndex?: number;
+    } | null;
+  }>({});
+  const flushPointerState = useCallback(() => {
+    pointerStateRafRef.current = null;
+    const pending = pendingPointerStateRef.current;
+    pendingPointerStateRef.current = {};
+    if (pending.hasHover) setHoverSvgPos(pending.hover ?? null);
+    if (pending.hasSnap) setActiveSnap(pending.snap ?? null);
+    if (pending.rotating !== undefined) setRotatingPreviewDeg(pending.rotating);
+    if (pending.drawPts !== undefined) setActiveDrawPoints(pending.drawPts);
+    if (pending.spanCurve !== undefined) setDraggingSpanCurvePos(pending.spanCurve);
+  }, []);
+  const schedulePointerState = useCallback(
+    (patch: typeof pendingPointerStateRef.current) => {
+      pendingPointerStateRef.current = {
+        ...pendingPointerStateRef.current,
+        ...patch,
+      };
+      if (pointerStateRafRef.current === null) {
+        pointerStateRafRef.current = requestAnimationFrame(flushPointerState);
+      }
+    },
+    [flushPointerState],
+  );
 
   useEffect(() => {
     return () => {
@@ -1666,6 +1708,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       if (rafIdRef.current !== null) {
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
+      }
+      if (pointerStateRafRef.current !== null) {
+        cancelAnimationFrame(pointerStateRafRef.current);
+        pointerStateRafRef.current = null;
       }
     };
   }, []);
@@ -2863,9 +2909,13 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
         }
         canvas.width = 0;
         canvas.height = 0;
+        img.src = '';
         URL.revokeObjectURL(url);
       };
-      img.onerror = () => URL.revokeObjectURL(url);
+      img.onerror = () => {
+        img.src = '';
+        URL.revokeObjectURL(url);
+      };
       img.src = url;
     },
     [
@@ -4518,23 +4568,40 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
           const rawUtm = proj.toUtm(hover.x, hover.y);
           const snap = snapUtmCoord(rawUtm.easting, rawUtm.northing);
           if (snap.snapped) {
-            setActiveSnap(snap.snapped);
-            setHoverSvgPos(proj.toSvg(snap.easting, snap.northing));
+            schedulePointerState({
+              hasSnap: true,
+              snap: snap.snapped,
+              hasHover: true,
+              hover: proj.toSvg(snap.easting, snap.northing),
+            });
           } else {
-            if (activeSnap) setActiveSnap(null);
-            setHoverSvgPos(hover);
+            schedulePointerState({
+              ...(activeSnap ? { hasSnap: true, snap: null } : {}),
+              hasHover: true,
+              hover,
+            });
           }
         } else {
-          if (activeSnap) setActiveSnap(null);
-          setHoverSvgPos(hover);
+          schedulePointerState({
+            ...(activeSnap ? { hasSnap: true, snap: null } : {}),
+            hasHover: true,
+            hover,
+          });
         }
       } else {
-        setHoverSvgPos(null);
-        if (activeSnap) setActiveSnap(null);
+        schedulePointerState({
+          hasHover: true,
+          hover: null,
+          ...(activeSnap ? { hasSnap: true, snap: null } : {}),
+        });
       }
     } else {
-      if (hoverSvgPos !== null) setHoverSvgPos(null);
-      if (activeSnap !== null) setActiveSnap(null);
+      if (hoverSvgPos !== null || activeSnap !== null) {
+        schedulePointerState({
+          ...(hoverSvgPos !== null ? { hasHover: true, hover: null } : {}),
+          ...(activeSnap !== null ? { hasSnap: true, snap: null } : {}),
+        });
+      }
     }
 
     if (blockRotateRef.current?.active) {
@@ -4567,11 +4634,13 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       const normDeg = rotationSnap15
         ? (Math.round(rawNorm / 15) * 15) % 360
         : Math.round(rawNorm);
-      setRotatingPreviewDeg({
-        type: blockRotateRef.current.targetType,
-        id: blockRotateRef.current.targetId,
-        anchorId: blockRotateRef.current.anchorId,
-        deg: normDeg,
+      schedulePointerState({
+        rotating: {
+          type: blockRotateRef.current.targetType,
+          id: blockRotateRef.current.targetId,
+          anchorId: blockRotateRef.current.anchorId,
+          deg: normDeg,
+        },
       });
       return;
     }
@@ -4625,7 +4694,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
         const minStepM = Math.max(0.05, 2.0 / Math.max(0.1, proj.scalePxPerM));
         if (!last || Math.hypot(utm.easting - last.easting, utm.northing - last.northing) >= minStepM) {
           pts.push(makeVectorPt(utm.easting, utm.northing));
-          setActiveDrawPoints([...pts]);
+          schedulePointerState({ drawPts: [...pts] });
         }
       }
       return;
@@ -4689,7 +4758,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       };
       spanCurveDragRef.current.easting = nextPos.easting;
       spanCurveDragRef.current.northing = nextPos.northing;
-      setDraggingSpanCurvePos(nextPos);
+      schedulePointerState({ spanCurve: nextPos });
       return;
     }
 
@@ -7133,7 +7202,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   ? 'Restaurar barras do Croqui'
                   : 'Expandir Croqui em tela cheia'
               }
-              className="absolute top-2 left-2 z-20 p-1.5 rounded-lg border border-slate-600/80 bg-slate-900/85 hover:bg-slate-800 text-amber-400 shadow-lg transition"
+              className="absolute top-2 left-2 z-20 p-1.5 rounded-lg border border-slate-600/80 bg-slate-900/90 hover:bg-slate-800 text-amber-400 transition"
             >
               {isCanvasExpanded ? (
                 <Minimize2 className="w-4 h-4" />
@@ -7156,7 +7225,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   : 'Mostrar legenda na tela'
               }
               aria-pressed={showLegendOnScreen}
-              className={`absolute top-2 right-2 z-20 px-2 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 shadow-lg transition ${
+              className={`absolute top-2 right-2 z-20 px-2 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 transition ${
                 showLegendOnScreen
                   ? 'border-amber-400 bg-amber-500/25 text-amber-200'
                   : 'border-slate-600/80 bg-slate-900/85 hover:bg-slate-800 text-slate-200'
@@ -7174,7 +7243,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                 aria-label="Legenda do Croqui"
                 onPointerDown={(e) => e.stopPropagation()}
                 onWheel={(e) => e.stopPropagation()}
-                className={`absolute top-11 right-2 z-20 w-56 max-h-[calc(100%-3.25rem)] overflow-y-auto havoc-scroll rounded-xl border p-2.5 shadow-xl space-y-2 text-[10px] leading-snug ${
+                className={`absolute top-11 right-2 z-20 w-56 max-h-[calc(100%-3.25rem)] overflow-y-auto havoc-scroll rounded-xl border p-2.5 space-y-2 text-[10px] leading-snug ${
                   isLightPaper
                     ? 'bg-white/85 border-slate-300/85 text-slate-900'
                     : 'bg-slate-950/75 border-slate-700/80 text-slate-100'
@@ -7182,7 +7251,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               >
                 <div className="border-b border-slate-600/40 pb-1.5">
                   <div className="text-[11px] font-black text-amber-400">
-                    CROQUI CEMIG — ND 3.2
+                    CROQUI GEORREFERENCIADO — ND 3.2
                   </div>
                   <div className="font-semibold truncate opacity-85">
                     {project.name}
@@ -7322,8 +7391,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               }`}
             style={{
               background: boardBg,
-              transform: 'translate3d(0, 0, 0)',
-              willChange: 'transform',
+              touchAction: 'none',
               backfaceVisibility: 'hidden',
               WebkitBackfaceVisibility: 'hidden',
             }}
@@ -10689,8 +10757,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               className="havoc-gpu-layer havoc-croqui-canvas block w-full h-full rounded-lg border border-slate-500 select-none touch-none"
               style={{
                 background: '#FFFFFF',
-                transform: 'translate3d(0, 0, 0)',
-                willChange: 'transform',
+                touchAction: 'none',
                 backfaceVisibility: 'hidden',
                 WebkitBackfaceVisibility: 'hidden',
               }}
@@ -12262,7 +12329,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
           className="havoc-modal-backdrop"
         >
           <div
-            className={`w-full max-w-sm rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${
+            className={`w-full max-w-sm rounded-2xl border p-4 shadow-none space-y-3 text-xs ${
               sunlightMode
                 ? 'bg-white border-slate-300 text-slate-900'
                 : 'bg-slate-900 border-slate-700 text-slate-100'
@@ -12383,7 +12450,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
           className="havoc-modal-backdrop"
         >
           <div
-            className={`w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${
+            className={`w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl border p-4 shadow-none space-y-3 text-xs ${
               sunlightMode
                 ? 'bg-white border-slate-300 text-slate-900'
                 : 'bg-slate-900 border-slate-700 text-slate-100'
@@ -12819,7 +12886,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
           className="havoc-modal-backdrop"
         >
           <div
-            className={`w-full max-w-lg rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${
+            className={`w-full max-w-lg rounded-2xl border p-4 shadow-none space-y-3 text-xs ${
               sunlightMode
                 ? 'bg-white border-slate-300 text-slate-900'
                 : 'bg-slate-900 border-slate-700 text-slate-100'
@@ -12957,7 +13024,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
           className="havoc-modal-backdrop"
         >
           <div
-            className={`w-full max-w-lg max-h-[88vh] overflow-y-auto havoc-scroll rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${
+            className={`w-full max-w-lg max-h-[88vh] overflow-y-auto havoc-scroll rounded-2xl border p-4 shadow-none space-y-3 text-xs ${
               sunlightMode
                 ? 'bg-white border-slate-300 text-slate-900'
                 : 'bg-slate-900 border-slate-700 text-slate-100'
@@ -13171,7 +13238,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
           className="havoc-modal-backdrop"
         >
           <div
-            className={`w-full max-w-sm rounded-2xl border p-4 shadow-2xl space-y-3 text-xs ${
+            className={`w-full max-w-sm rounded-2xl border p-4 shadow-none space-y-3 text-xs ${
               sunlightMode
                 ? 'bg-white border-slate-300 text-slate-900'
                 : 'bg-slate-900 border-slate-700 text-slate-100'

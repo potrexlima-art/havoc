@@ -319,7 +319,7 @@ function addRamaisHeaderAndFooter(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.0);
   doc.text(
-    'Havoc — Engenharia & Topografia de Redes | Padrão CEMIG (ND-5.1 / ND-5.2)',
+    'Havoc — Engenharia & Topografia de Redes | Normas ND-5.1 / ND-5.2',
     10,
     6.5,
   );
@@ -838,7 +838,7 @@ export function generateRamaisReportPdfBlob(bundle: ExportBundle): Blob {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
   doc.setTextColor(15, 23, 42);
-  doc.text('CARIMBO TÉCNICO — LEVANTAMENTO DE RAMAIS DE LIGAÇÃO CEMIG', 13, y + 5.2);
+  doc.text('CARIMBO TÉCNICO — LEVANTAMENTO DE RAMAIS DE LIGAÇÃO', 13, y + 5.2);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.0);
   let stampY = y + 10.2;

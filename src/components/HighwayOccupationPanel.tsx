@@ -1014,6 +1014,21 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                 </div>
               </div>
 
+              <label className="flex items-center gap-2 text-[11px] font-bold cursor-pointer select-none px-2.5 py-1.5 rounded-lg border border-sky-500/35 bg-sky-950/20 text-sky-300">
+                <input
+                  type="checkbox"
+                  checked={Boolean(activeProfile.terrainOnly)}
+                  onChange={(e) =>
+                    updateActiveProfile((p) => ({
+                      ...p,
+                      terrainOnly: e.target.checked,
+                    }))
+                  }
+                  className="accent-sky-500 w-3.5 h-3.5"
+                />
+                <span>Apenas perfil do terreno (sem travessia de rede)</span>
+              </label>
+
               {/* Seleção múltipla de postes deste perfil */}
               {points.length > 0 && (
                 <div className="text-[11px] space-y-1">
@@ -1213,7 +1228,9 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                       const axX = toX(axisPt.distFromStartM);
                       const axGY = toGroundY(axisPt.elevationM);
 
-                      const supportPts = pts.filter((p) => typeof p.lowestCableHeightM === 'number');
+                      const isTerrainOnly = activeProfile.terrainOnly === true;
+                      const allSupportPts = pts.filter((p) => typeof p.lowestCableHeightM === 'number');
+                      const supportPts = isTerrainOnly ? allSupportPts.slice(0, 1) : allSupportPts;
                       const maxCableH = Math.max(
                         9.5,
                         ...supportPts.map((p) => p.lowestCableHeightM ?? 0),
@@ -1336,8 +1353,12 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                             return (
                               <g key={`sup-${ci}`}>
                                 <line x1={sx} y1={gy} x2={sx} y2={ty} stroke="#F8FAFC" strokeWidth={3.8} />
-                                <line x1={sx - 10} y1={ty + 3} x2={sx + 10} y2={ty + 3} stroke="#CBD5E1" strokeWidth={2.2} />
-                                <circle cx={sx} cy={ty + 3} r={2.8} fill="#38BDF8" />
+                                {!isTerrainOnly && (
+                                  <>
+                                    <line x1={sx - 10} y1={ty + 3} x2={sx + 10} y2={ty + 3} stroke="#CBD5E1" strokeWidth={2.2} />
+                                    <circle cx={sx} cy={ty + 3} r={2.8} fill="#38BDF8" />
+                                  </>
+                                )}
                                 <text x={sx} y={Math.max(14, ty - 6)} textAnchor="middle" fontSize={8.5} fontWeight="bold" fill="#7DD3FC">
                                   {cp.poleCode || (ci === 0 ? 'E0' : 'PT-002')}
                                 </text>
@@ -1346,7 +1367,7 @@ export const HighwayOccupationPanel: React.FC<HighwayOccupationPanelProps> = ({
                           })}
 
                           {/* Cabo aéreo com leve flecha parabólica e gabarito livre */}
-                          {sup1 && sup2 && sup1 !== sup2 && (() => {
+                          {!isTerrainOnly && sup1 && sup2 && sup1 !== sup2 && (() => {
                             const xA = toX(sup1.distFromStartM);
                             const yA = poleTopY(sup1) + 3;
                             const xB = toX(sup2.distFromStartM);

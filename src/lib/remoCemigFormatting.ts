@@ -10,7 +10,7 @@ import type {
 import { formatCableForReport, resolveSpanCables } from './spanCables';
 
 export const HAVOC_CEMIG_HEADER_TITLE =
-  'CROQUI GEORREFERENCIADO — PADRÃO TÉCNICO CEMIG (ND-2.1 / ND-2.2 / ND-2.7 / ND-2.9 / ND-3.1 / ND-3.2 / ND-5.1 / ND-5.2)';
+  'CROQUI GEORREFERENCIADO — PADRÃO TÉCNICO DE ENGENHARIA (ND-2.1 / ND-2.2 / ND-2.7 / ND-2.9 / ND-3.1 / ND-3.2 / ND-5.1 / ND-5.2)';
 
 export const HAVOC_AUTHORSHIP_FOOTER =
   'Havoc — Engenharia & Topografia de Redes | Desenvolvido por Brayan Silva e Neudson Miranda';

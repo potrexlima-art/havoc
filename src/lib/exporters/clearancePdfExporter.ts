@@ -39,7 +39,7 @@ export function generateClearancePranchaPdfBlob(
   doc.setFont('helvetica', 'bold');
   drawFittedSingleLineText(
     doc,
-    `CEMIG DISTRIBUIÇÃO S.A. — MODELO DE LEVANTAMENTO PARA ELIMINAR CONDIÇÃO INSEGURA — SITUAÇÃO ${sitStr}`,
+    `RELATÓRIO TÉCNICO — MODELO DE LEVANTAMENTO PARA ELIMINAR CONDIÇÃO INSEGURA — SITUAÇÃO ${sitStr}`,
     13,
     16,
     271,
@@ -177,7 +177,7 @@ export function generateClearancePranchaPdfBlob(
   doc.setFont('helvetica', 'bold');
   drawFittedSingleLineText(
     doc,
-    'CEMIG DISTRIBUIÇÃO S.A.',
+    'CARIMBO TÉCNICO — AFASTAMENTO PREDIAL',
     sx + 3,
     sy + 6,
     hasSig ? 49 : 80,

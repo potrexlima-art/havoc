@@ -253,13 +253,14 @@ describe('Bloco 3 — Clima nos Relatórios, PRORDR REMO e Travessias Rodovia/LT
     expect(propagated.rows[2].stationElevationM).toBeCloseTo(801.45, 2);
     expect(propagated.diffsByRowId['ch-1']).toBeCloseTo(-0.25, 2);
 
-    // Perfil topográfico simples (apenas terreno e nós coletados)
+    // Perfil topográfico simples (apenas terreno e nós coletados, incluindo estação E2 com RÉ em E1)
     const nodes = buildPrordrTopographicProfile(propagated.rows);
-    expect(nodes).toHaveLength(3);
+    expect(nodes).toHaveLength(4);
     expect(nodes[0].isOriginStation).toBe(true);
     expect(nodes[0].cumDistM).toBe(0);
     expect(nodes[1].cumDistM).toBeCloseTo(20, 2);
-    expect(nodes[2].cumDistM).toBeCloseTo(40, 2);
+    expect(nodes[2].cumDistM).toBeCloseTo(30, 2);
+    expect(nodes[3].cumDistM).toBeCloseTo(40, 2);
 
     const bundle: ExportBundle = {
       project: BASE_PROJECT,

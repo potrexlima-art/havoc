@@ -371,7 +371,7 @@ export const ClearanceDiagramSvg = forwardRef<
 
         {/* Title Header inside Blueprint */}
         <text x={18} y={24} fontSize={12} fontWeight="900" fill={ink}>
-          CEMIG — {spec.fullTitle.toUpperCase()}
+          RELATÓRIO — {spec.fullTitle.toUpperCase()}
         </text>
         <text x={18} y={39} fontSize={9.5} fill={curb}>
           {record.code} • Lado da Edificação: {record.ladoEdificacao ?? 'ESQUERDO'}

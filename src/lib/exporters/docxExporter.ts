@@ -46,7 +46,7 @@ export async function generateDocxBlob(
   const pointMap = new Map(bundle.points.map((p) => [p.id, p]));
   const children: Array<Paragraph | Table> = [
     new Paragraph({
-      text: 'HAVOC — RELATÓRIO TÉCNICO DE CAMPO E PROJETO CEMIG',
+      text: 'HAVOC — RELATÓRIO TÉCNICO DE CAMPO E PROJETO',
       heading: HeadingLevel.TITLE,
     }),
     new Paragraph({
@@ -75,7 +75,7 @@ export async function generateDocxBlob(
   if (croquiDataUrl && croquiDataUrl.startsWith('data:image/')) {
     children.push(
       new Paragraph({
-        text: '1. Croqui da Rede (Padrão Cores CEMIG)',
+        text: '1. Croqui da Rede (Padrão de Cores)',
         heading: HeadingLevel.HEADING_1,
       }),
       new Paragraph({
@@ -153,7 +153,7 @@ export async function generateDocxBlob(
   if (materials.length > 0) {
     children.push(
       new Paragraph({
-        text: '3. Quantitativo de Materiais e Estruturas CEMIG',
+        text: '3. Quantitativo de Materiais e Estruturas',
         heading: HeadingLevel.HEADING_1,
       }),
       new Table({

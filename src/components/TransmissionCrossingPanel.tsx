@@ -74,8 +74,12 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
   const defaultElev = telemetry?.elevation ?? points[0]?.elevation ?? 850;
 
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [ltName, setLtName] = useState('LT 138 kV CEMIG');
-  const [concessionaire, setConcessionaire] = useState('CEMIG / Transmissora');
+  const [ltName, setLtName] = useState('LT 138 kV');
+  const [concessionaire, setConcessionaire] = useState('Transmissora');
+  const [ltGroups, setLtGroups] = useState<Array<{ id: string; name: string; voltageKv: 69 | 138 | 230 | 345 | 500 }>>([
+    { id: 'LT-1', name: 'LT 138 kV', voltageKv: 138 },
+  ]);
+  const [extraPolePointIds, setExtraPolePointIds] = useState<string[]>([]);
   const [ltVoltageKv, setLtVoltageKv] =
     useState<TransmissionCrossingRecord['ltVoltageKv']>(138);
   const [distNetworkType, setDistNetworkType] =
@@ -351,13 +355,17 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
 
   const handleAddPrordrRow = () => {
     setPrordrRows((prev) => {
-      const nextNum = prev.length + 1;
+      const phaseCount = prev.filter((r) => r.sightKind !== 'RE').length;
+      const nextPhase = phaseCount + 1;
+      const activeGroup = ltGroups[0]?.id ?? 'LT-1';
       const newRow: LtPrordrSightRow = {
-        id: `lt-prordr-${Date.now()}-${nextNum}`,
+        id: `lt-prordr-${Date.now()}-${nextPhase}`,
         stationCode: stationCode.trim() || 'E0',
         instrumentHeightM: Number(stationInstrumentHeightM) || 1.5,
-        targetCode: `Cabo LT ${nextNum}`,
+        targetCode: `${nextPhase}ª Fase ${activeGroup}`,
         sightKind: 'VANTE',
+        ltGroup: activeGroup,
+        description: `${nextPhase}ª Fase ${activeGroup}`,
         hzDms: formatDegToDm(180),
         zenithDms: formatDegToDm(90),
         fsM: 1.5,
@@ -374,6 +382,13 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
     });
   };
 
+  const handleAddLtGroup = () => {
+    setLtGroups((prev) => {
+      const idx = prev.length + 1;
+      return [...prev, { id: `LT-${idx}`, name: `LT-${idx} (${ltVoltageKv} kV)`, voltageKv: ltVoltageKv }];
+    });
+  };
+
   const handleDeletePrordrRow = (rowId: string) => {
     setPrordrRows((prev) => prev.filter((r) => r.id !== rowId));
   };
@@ -382,6 +397,7 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
     setPrordrRows(
       createDefaultLtPrordrRows({
         stationCode: stationCode.trim() || 'E0',
+        prevPoleCode: points.find((p) => p.id === distPrevPointId)?.code || longitudinalPoles.prev.code,
         stationElevationM,
         instrumentHeightM: stationInstrumentHeightM,
         ltLowerCableHeightM,
@@ -411,9 +427,9 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
     setLtName(
       isNewCrossing && records.length > 0
         ? `LT 138 kV — Travessia ${seq}`
-        : 'LT 138 kV CEMIG',
+        : 'LT 138 kV',
     );
-    setConcessionaire('CEMIG / Transmissora');
+    setConcessionaire('Transmissora');
     setLtVoltageKv(138);
     setDistNetworkType('MT_13_8');
     setDistCircuitStatus('PROJETADA');
@@ -548,6 +564,8 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
       ltTrackPoints: trackMetrics.orderedTracks,
       distOriginPointId: distOriginPointId || undefined,
       distDestinationPointId: distDestinationPointId || undefined,
+      ltGroups,
+      extraPolePointIds,
       distPrevPointId: distPrevPointId || undefined,
       distNextPointId: distNextPointId || undefined,
       distHeightCalculatedFromPole,
@@ -693,7 +711,7 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
               type="text"
               value={ltName}
               onChange={(e) => setLtName(e.target.value)}
-              placeholder="Ex: LT 138 kV Furnas / CEMIG"
+              placeholder="Ex: LT 138 kV"
               className={`mt-1 ${inputCls}`}
               required
             />
@@ -861,6 +879,58 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                 ))}
               </select>
             </div>
+          </div>
+
+          {points.length > 0 && (
+            <div className="space-y-1">
+              <span className="font-bold opacity-75 block">
+                Postes adjacentes extras (ex.: PT-004, PT-005...) ({extraPolePointIds.length} selecionado{extraPolePointIds.length === 1 ? '' : 's'}):
+              </span>
+              <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto p-1">
+                {points.map((pt) => {
+                  const selected = extraPolePointIds.includes(pt.id);
+                  return (
+                    <button
+                      key={`extra-${pt.id}`}
+                      type="button"
+                      onClick={() =>
+                        setExtraPolePointIds((prev) =>
+                          prev.includes(pt.id)
+                            ? prev.filter((id) => id !== pt.id)
+                            : [...prev, pt.id],
+                        )
+                      }
+                      className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold ${
+                        selected
+                          ? 'bg-sky-500 text-slate-950 border-sky-300'
+                          : 'border-slate-700 bg-slate-950/50 text-slate-300'
+                      }`}
+                    >
+                      {pt.code}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-bold opacity-75 text-[10px]">Linhas de Transmissão (LTs):</span>
+            {ltGroups.map((g) => (
+              <span
+                key={g.id}
+                className="px-2 py-0.5 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-300 text-[10px] font-bold"
+              >
+                {g.id} ({g.voltageKv} kV)
+              </span>
+            ))}
+            <button
+              type="button"
+              onClick={handleAddLtGroup}
+              className="px-2 py-0.5 rounded-md border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 text-[10px] font-bold"
+            >
+              + Adicionar LT
+            </button>
           </div>
 
           {points.length > 0 && (
@@ -1436,7 +1506,7 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                               : 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
                           }`}
                         >
-                          {row.sightKind === 'RE' ? 'RÉ (Dist. Negativa)' : 'VANTE (À Frente)'}
+                          {row.sightKind === 'RE' ? 'RÉ (Poste Anterior)' : `VANTE (${row.ltGroup || 'LT-1'})`}
                         </span>
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[10px]">
                           <span className="whitespace-nowrap">
@@ -1494,14 +1564,45 @@ export const TransmissionCrossingPanel: React.FC<TransmissionCrossingPanelProps>
                             className={`mt-0.5 font-mono ${inputCls}`}
                           />
                         </div>
-                        <div className="col-span-2 sm:col-span-3 min-w-0">
-                          <label className="block truncate leading-tight opacity-70">Visado (Cabo / Faixa)</label>
+                        <div className="col-span-2 sm:col-span-2 min-w-0">
+                          <label className="block truncate leading-tight opacity-70">
+                            {row.sightKind === 'RE' ? 'Visado (Poste Anterior)' : 'Visado (Fase / Cabo)'}
+                          </label>
                           <input
                             type="text"
                             value={row.targetCode}
                             onChange={(e) =>
                               handleUpdatePrordrRow(row.id, { targetCode: e.target.value })
                             }
+                            className={`mt-0.5 ${inputCls}`}
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <label className="block truncate leading-tight opacity-70">LT</label>
+                          <select
+                            value={row.ltGroup ?? (row.sightKind === 'RE' ? '' : 'LT-1')}
+                            onChange={(e) =>
+                              handleUpdatePrordrRow(row.id, { ltGroup: e.target.value })
+                            }
+                            className={`mt-0.5 ${inputCls}`}
+                          >
+                            <option value="">—</option>
+                            {ltGroups.map((g) => (
+                              <option key={g.id} value={g.id}>
+                                {g.id}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="col-span-2 sm:col-span-6 min-w-0">
+                          <label className="block truncate leading-tight opacity-70">Descrição / Observação (ex.: Poste anterior, 1ª Fase LT-1, Solo)</label>
+                          <input
+                            type="text"
+                            value={row.description ?? ''}
+                            onChange={(e) =>
+                              handleUpdatePrordrRow(row.id, { description: e.target.value })
+                            }
+                            placeholder={row.sightKind === 'RE' ? 'Ré no poste anterior' : 'Descreva o que foi visado'}
                             className={`mt-0.5 ${inputCls}`}
                           />
                         </div>

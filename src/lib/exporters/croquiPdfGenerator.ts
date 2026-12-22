@@ -3648,31 +3648,35 @@ function renderCroquiPdfPages(
     doc.setTextColor(15, 23, 42);
     doc.text('N', northX, northY - 4.4, { align: 'center' });
 
-    // Legenda fixa compacta de Fly-Tap (Derivação no Vão) no canto inferior esquerdo interno
+    // Legenda fixa compacta com as 4 cores reais do Havoc no canto inferior esquerdo interno
     {
+      const items: Array<{ label: string; rgb: [number, number, number] }> = [
+        { label: 'Existente', rgb: resolveCemigPoleStatusRgb('EXISTENTE') },
+        { label: 'Implantar / Nova', rgb: resolveCemigPoleStatusRgb('IMPLANTAR') },
+        { label: 'Retirar', rgb: resolveCemigPoleStatusRgb('RETIRAR') },
+        { label: 'Deslocar', rgb: resolveCemigPoleStatusRgb('DESLOCAR') },
+      ];
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(4.8);
+      const itemWidths = items.map((it) => 3.4 + doc.getTextWidth(it.label) + 3.2);
+      const totalItemsW = itemWidths.reduce((acc, w) => acc + w, 0);
       const lgX = drawX + 2.4;
       const lgY = drawY + drawH - 7.6;
-      const lgW = 79;
+      const lgW = totalItemsW + 3.6;
       const lgH = 5.4;
       doc.setFillColor(255, 255, 255);
       doc.setDrawColor(15, 23, 42);
       doc.setLineWidth(0.28);
       doc.roundedRect(lgX, lgY, lgW, lgH, 0.8, 0.8, 'FD');
       const dotY = lgY + lgH / 2;
-      doc.setFillColor(15, 23, 42);
-      doc.circle(lgX + 3.0, dotY, 1.05, 'F');
-      doc.setFillColor(239, 68, 68);
-      doc.circle(lgX + 6.0, dotY, 1.05, 'F');
-      doc.setFillColor(22, 163, 74);
-      doc.circle(lgX + 9.0, dotY, 1.05, 'F');
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(4.7);
-      doc.setTextColor(15, 23, 42);
-      doc.text(
-        'Fly-Tap (Derivação no Vão): Preto=Exist. | Verm.=Nova | Verde=Ret.',
-        lgX + 11.4,
-        dotY + 0.8,
-      );
+      let cursorX = lgX + 2.6;
+      items.forEach((it, idx) => {
+        doc.setFillColor(...it.rgb);
+        doc.circle(cursorX + 1.0, dotY, 1.05, 'F');
+        doc.setTextColor(15, 23, 42);
+        doc.text(it.label, cursorX + 2.9, dotY + 0.85);
+        cursorX += itemWidths[idx];
+      });
     }
 
     // Moldura técnica externa exata da janela útil

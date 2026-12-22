@@ -705,48 +705,132 @@ export interface PrordrProfileNode {
 /**
  * Constrói a sequência ordenada de nós topográficos (distância acumulada × cota ajustada)
  * para o Perfil Topográfico simples (apenas terreno e pontos coletados).
+ * Trata corretamente visadas de RÉ (ex.: estação no ponto 2 e ré no ponto 1) e mudança de estação,
+ * normalizando o eixo X para iniciar sempre em 0,00 m.
  */
 export function buildPrordrTopographicProfile(
   rows: PrordrTacheometricRow[],
 ): PrordrProfileNode[] {
   if (rows.length === 0) return [];
 
-  const first = rows[0];
-  const nodes: PrordrProfileNode[] = [
+  const rawByKey = new Map<
+    string,
     {
-      index: 0,
-      label: first.stationCode || 'E0',
-      cumDistM: 0,
-      elevationM: first.stationElevationM,
-      zenithDms: "90°00'",
-      isOriginStation: true,
-    },
-  ];
+      label: string;
+      pos: number;
+      elevationM: number;
+      zenithDms: string;
+      sightKind?: PrordrTacheometricRow['sightKind'];
+      isOriginStation: boolean;
+      order: number;
+    }
+  >();
 
-  const stationCumDist = new Map<string, number>([
-    [normPrordrCode(first.stationCode), 0],
-  ]);
-  let lastCum = 0;
-
-  rows.forEach((r) => {
-    if (r.sightKind === 'RE') return;
-    const stKey = normPrordrCode(r.stationCode);
-    const tgKey = normPrordrCode(r.targetCode);
-    const baseDist = stationCumDist.get(stKey) ?? lastCum;
-    const cumDistM = Number((baseDist + Math.abs(r.horizontalDistM)).toFixed(2));
-    lastCum = cumDistM;
-    stationCumDist.set(tgKey, cumDistM);
-
-    nodes.push({
-      index: nodes.length,
-      label: r.targetCode || `PT-${nodes.length}`,
-      cumDistM,
-      elevationM: r.targetElevationM,
-      zenithDms: r.zenithDms,
-      sightKind: r.sightKind,
-      isOriginStation: false,
-    });
+  let seq = 0;
+  const first = rows[0];
+  const firstStKey = normPrordrCode(first.stationCode || 'E0');
+  rawByKey.set(firstStKey, {
+    label: first.stationCode || 'E0',
+    pos: 0,
+    elevationM: first.stationElevationM,
+    zenithDms: "90°00'",
+    isOriginStation: true,
+    order: seq++,
   });
 
-  return nodes;
+  let lastPos = 0;
+
+  rows.forEach((r) => {
+    const stKey = normPrordrCode(r.stationCode || 'E0');
+    const tgKey = normPrordrCode(r.targetCode || `PT-${seq}`);
+    const absDh = Math.abs(Number(r.horizontalDistM) || 0);
+
+    if (r.sightKind === 'RE') {
+      const hasSt = rawByKey.has(stKey);
+      const hasTg = rawByKey.has(tgKey);
+      if (hasTg && !hasSt) {
+        const tgNode = rawByKey.get(tgKey)!;
+        const stPos = Number((tgNode.pos + absDh).toFixed(3));
+        rawByKey.set(stKey, {
+          label: r.stationCode || stKey,
+          pos: stPos,
+          elevationM: r.stationElevationM,
+          zenithDms: "90°00'",
+          isOriginStation: false,
+          order: seq++,
+        });
+        lastPos = stPos;
+      } else if (hasSt && !hasTg) {
+        const stNode = rawByKey.get(stKey)!;
+        const rePos = Number((stNode.pos - absDh).toFixed(3));
+        rawByKey.set(tgKey, {
+          label: r.targetCode || tgKey,
+          pos: rePos,
+          elevationM: r.targetElevationM,
+          zenithDms: r.zenithDms,
+          sightKind: 'RE',
+          isOriginStation: false,
+          order: seq++,
+        });
+      }
+      return;
+    }
+
+    if (!rawByKey.has(stKey)) {
+      rawByKey.set(stKey, {
+        label: r.stationCode || stKey,
+        pos: lastPos,
+        elevationM: r.stationElevationM,
+        zenithDms: "90°00'",
+        isOriginStation: false,
+        order: seq++,
+      });
+    }
+
+    const basePos = rawByKey.get(stKey)!.pos;
+    const nextPos = Number((basePos + absDh).toFixed(3));
+    lastPos = nextPos;
+    const existing = rawByKey.get(tgKey);
+    if (existing) {
+      existing.elevationM = r.targetElevationM;
+      existing.zenithDms = r.zenithDms;
+      existing.sightKind = r.sightKind;
+      existing.pos = nextPos;
+    } else {
+      rawByKey.set(tgKey, {
+        label: r.targetCode || `PT-${seq}`,
+        pos: nextPos,
+        elevationM: r.targetElevationM,
+        zenithDms: r.zenithDms,
+        sightKind: r.sightKind,
+        isOriginStation: false,
+        order: seq++,
+      });
+    }
+  });
+
+  const sorted = Array.from(rawByKey.values()).sort((a, b) =>
+    Math.abs(a.pos - b.pos) > 1e-4 ? a.pos - b.pos : a.order - b.order,
+  );
+  const minPos = sorted[0]?.pos ?? 0;
+
+  return sorted.map((item, idx) => ({
+    index: idx,
+    label: item.label,
+    cumDistM: Number((item.pos - minPos).toFixed(2)),
+    elevationM: item.elevationM,
+    zenithDms: item.zenithDms,
+    sightKind: item.sightKind,
+    isOriginStation: item.isOriginStation || idx === 0,
+  }));
+}
+
+/**
+ * Retorna a extensão acumulada alinhada com o Perfil Topográfico (Extensão Vante / Perfil),
+ * evitando divergência entre os cards da caderneta e o cabeçalho do gráfico.
+ */
+export function computePrordrAlignedExtentM(rows: PrordrTacheometricRow[]): number {
+  const nodes = buildPrordrTopographicProfile(rows);
+  if (nodes.length === 0) return 0;
+  return Number((nodes[nodes.length - 1].cumDistM ?? 0).toFixed(2));
 }

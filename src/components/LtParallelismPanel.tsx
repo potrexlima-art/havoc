@@ -65,9 +65,9 @@ export const LtParallelismPanel: React.FC<LtParallelismPanelProps> = ({
   const defaultElev = points[0]?.elevation ?? 850;
 
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [ltName, setLtName] = useState('LT 138 kV CEMIG');
+  const [ltName, setLtName] = useState('LT 138 kV');
   const [concessionaire, setConcessionaire] = useState(
-    project.concessionaire || 'CEMIG / Transmissora',
+    project.concessionaire || 'Transmissora',
   );
   const [ltVoltageKv, setLtVoltageKv] =
     useState<LtParallelismRecord['ltVoltageKv']>(138);
@@ -258,9 +258,9 @@ export const LtParallelismPanel: React.FC<LtParallelismPanelProps> = ({
     setLtName(
       isNew && records.length > 0
         ? `LT 138 kV — Paralelismo ${seq}`
-        : 'LT 138 kV CEMIG',
+        : 'LT 138 kV',
     );
-    setConcessionaire(project.concessionaire || 'CEMIG / Transmissora');
+    setConcessionaire(project.concessionaire || 'Transmissora');
     setLtVoltageKv(138);
     setStripWidthM(30);
     setMinRequiredDistM(15);

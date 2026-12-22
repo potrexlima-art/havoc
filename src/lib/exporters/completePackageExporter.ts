@@ -1106,13 +1106,13 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
       sidewalkWidthM: metrics.sidewalkWidthM,
       buildingSide: cl.ladoEdificacao ?? 'DIREITO',
       voltageLevel: 'MT_CONVENCIONAL',
-      voltageLabel: `Situação CEMIG ${cl.situationNumber}`,
+      voltageLabel: `Situação ${cl.situationNumber}`,
       status: metrics.status,
       statusLabel,
       solutionLabel:
         metrics.status === 'CONFORME'
-          ? 'Atende referência normativa CEMIG ND-2.1/2.7'
-          : 'Adequação / Afastamento Predial CEMIG ND-2.1/2.7',
+          ? 'Atende referência normativa ND-2.1/2.7'
+          : 'Adequação / Afastamento Predial ND-2.1/2.7',
       notes: fullNotes,
       photoDataUrl:
         cl.photos?.[0]?.dataUrl ||
@@ -1127,7 +1127,7 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
     bundle,
     'Relatório Técnico — Situação de Afastamento de Rede Predial',
     page,
-    'Havoc — Engenharia & Topografia de Redes | Padrão CEMIG (ND-2.1 / ND-2.7 / ND-3.1)',
+    'Havoc — Engenharia & Topografia de Redes | Relatório Técnico (ND-2.1 / ND-2.7 / ND-3.1)',
   );
 
   const conformCount = cards.filter((c) => c.status === 'CONFORME').length;
@@ -1218,7 +1218,7 @@ export function generateBuildingClearancePdfBlob(bundle: ExportBundle): Blob {
         bundle,
         `Relatório Técnico — Afastamento Predial (${card.refId})`,
         page,
-        'Havoc — Engenharia & Topografia de Redes | Padrão CEMIG (ND-2.1 / ND-2.7 / ND-3.1)',
+        'Havoc — Engenharia & Topografia de Redes | Relatório Técnico (ND-2.1 / ND-2.7 / ND-3.1)',
       );
     }
 

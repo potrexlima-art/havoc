@@ -577,12 +577,14 @@ export function computeLtPrordrSightRow(
 
 export function createDefaultLtPrordrRows(params: {
   stationCode?: string;
+  prevPoleCode?: string;
   stationElevationM?: number;
   instrumentHeightM?: number;
   ltLowerCableHeightM?: number;
   distCableHeightM?: number;
 }): LtPrordrSightRow[] {
   const stCode = params.stationCode?.trim() || 'E0';
+  const prevCode = params.prevPoleCode?.trim() || 'PT-001';
   const stElev = Number(params.stationElevationM ?? 850);
   const hi = Number(params.instrumentHeightM ?? 1.5);
   const ltH = Number(params.ltLowerCableHeightM ?? 14.5);
@@ -592,8 +594,10 @@ export function createDefaultLtPrordrRows(params: {
       id: 'lt-prordr-re-1',
       stationCode: stCode,
       instrumentHeightM: hi,
-      targetCode: 'Fase Lateral 1 (Ré)',
+      targetCode: prevCode,
       sightKind: 'RE',
+      ltGroup: '',
+      description: 'Ré no poste anterior',
       hzDms: formatDegToDm(0),
       zenithDms: formatDegToDm(90),
       fsM: 1.54,
@@ -603,6 +607,26 @@ export function createDefaultLtPrordrRows(params: {
       signedDistFromStationM: -8.0,
       deltaZM: 0,
       elevationM: stElev,
+      ltCableHeightM: 0,
+      distCableHeightM: distH,
+    },
+    {
+      id: 'lt-prordr-fase-1',
+      stationCode: stCode,
+      instrumentHeightM: hi,
+      targetCode: '1ª Fase LT-1',
+      sightKind: 'VANTE',
+      ltGroup: 'LT-1',
+      description: '1ª Fase LT-1',
+      hzDms: formatDegToDm(180),
+      zenithDms: formatDegToDm(90),
+      fsM: 1.535,
+      fmM: 1.5,
+      fiM: 1.465,
+      horizontalDistM: 7.0,
+      signedDistFromStationM: 7.0,
+      deltaZM: 0,
+      elevationM: stElev,
       ltCableHeightM: Number((ltH + 0.35).toFixed(2)),
       distCableHeightM: distH,
     },
@@ -610,15 +634,17 @@ export function createDefaultLtPrordrRows(params: {
       id: 'lt-prordr-eixo-2',
       stationCode: stCode,
       instrumentHeightM: hi,
-      targetCode: 'Eixo Central LT',
+      targetCode: '2ª Fase LT-1 (Eixo)',
       sightKind: 'VANTE',
+      ltGroup: 'LT-1',
+      description: '2ª Fase / Eixo Central LT-1',
       hzDms: formatDegToDm(180),
       zenithDms: formatDegToDm(90),
-      fsM: 1.5,
+      fsM: 1.54,
       fmM: 1.5,
-      fiM: 1.5,
-      horizontalDistM: 0,
-      signedDistFromStationM: 0,
+      fiM: 1.46,
+      horizontalDistM: 8.0,
+      signedDistFromStationM: 8.0,
       deltaZM: 0,
       elevationM: stElev,
       ltCableHeightM: ltH,
@@ -628,15 +654,17 @@ export function createDefaultLtPrordrRows(params: {
       id: 'lt-prordr-vante-3',
       stationCode: stCode,
       instrumentHeightM: hi,
-      targetCode: 'Fase Lateral 2',
+      targetCode: '3ª Fase LT-1',
       sightKind: 'VANTE',
+      ltGroup: 'LT-1',
+      description: '3ª Fase LT-1',
       hzDms: formatDegToDm(180),
       zenithDms: formatDegToDm(90),
-      fsM: 1.54,
+      fsM: 1.545,
       fmM: 1.5,
-      fiM: 1.46,
-      horizontalDistM: 8.0,
-      signedDistFromStationM: 8.0,
+      fiM: 1.455,
+      horizontalDistM: 9.0,
+      signedDistFromStationM: 9.0,
       deltaZM: 0,
       elevationM: stElev,
       ltCableHeightM: Number((ltH + 0.35).toFixed(2)),
@@ -660,6 +688,7 @@ export function buildLtTrackPointsFromPrordr(params: {
     computeLtPrordrSightRow(r, params.stationElevationM),
   );
   return computed
+    .filter((r) => r.sightKind !== 'RE' && Number(r.ltCableHeightM) > 0)
     .sort((a, b) => a.signedDistFromStationM - b.signedDistFromStationM)
     .map((r, idx) => {
       const easting = Number((baseUtm.easting + r.signedDistFromStationM).toFixed(3));
@@ -671,7 +700,9 @@ export function buildLtTrackPointsFromPrordr(params: {
         id: `lt-prordr-${r.id}`,
         role: inferLtRoleFromLabel(r.targetCode),
         order: idx + 1,
-        label: r.targetCode.trim() || `Visada ${idx + 1}`,
+        label: r.targetCode.trim() || `${idx + 1}ª Fase`,
+        ltGroup: r.ltGroup || 'LT-1',
+        description: r.description ?? r.targetCode,
         lat: Number(ll.lat.toFixed(7)),
         lng: Number(ll.lng.toFixed(7)),
         easting,
@@ -1022,13 +1053,17 @@ export function drawHighwayIllustratedProfilePdf(
     compact ? 5.8 : 7.0,
     4.4,
   );
-  const badgeCol: [number, number, number] = metrics.isCompliant
-    ? [22, 163, 74]
-    : [220, 38, 38];
+  const badgeCol: [number, number, number] = profile.terrainOnly
+    ? [14, 116, 144]
+    : metrics.isCompliant
+      ? [22, 163, 74]
+      : [220, 38, 38];
   doc.setTextColor(...badgeCol);
   drawFittedSingleLineText(
     doc,
-    `Eixo H=${metrics.axisClearanceM.toFixed(2)}m (Min ${metrics.minRequiredClearanceM.toFixed(2)}m) -> ${metrics.isCompliant ? 'CONFORME' : 'CORRIGIR'}`,
+    profile.terrainOnly
+      ? 'Apenas Perfil do Terreno (Sem Travessia)'
+      : `Eixo H=${metrics.axisClearanceM.toFixed(2)}m (Min ${metrics.minRequiredClearanceM.toFixed(2)}m) -> ${metrics.isCompliant ? 'CONFORME' : 'CORRIGIR'}`,
     boxX + boxW - 3,
     boxY + 4.4,
     boxW * 0.42,
@@ -1190,7 +1225,9 @@ export function drawHighwayIllustratedProfilePdf(
   doc.text('EIXO', axX, plotTop + 1.5, { align: 'center' });
 
   // Postes sobre o terreno com cruzeta simples e cabo aéreo com leve flecha
-  const supportPts = pts.filter((p) => typeof p.lowestCableHeightM === 'number');
+  const isTerrainOnly = profile.terrainOnly === true;
+  const allSupportPts = pts.filter((p) => typeof p.lowestCableHeightM === 'number');
+  const supportPts = isTerrainOnly ? allSupportPts.slice(0, 1) : allSupportPts;
   const maxCableH = Math.max(
     9.5,
     ...supportPts.map((p) => p.lowestCableHeightM ?? 0),
@@ -1208,19 +1245,21 @@ export function drawHighwayIllustratedProfilePdf(
     doc.setDrawColor(15, 23, 42);
     doc.setLineWidth(compact ? 0.9 : 1.15);
     doc.line(sx, gy, sx, ty);
-    doc.setLineWidth(compact ? 0.5 : 0.65);
-    doc.line(sx - (compact ? 2.2 : 3.2), ty + 0.8, sx + (compact ? 2.2 : 3.2), ty + 0.8);
-    doc.setFillColor(37, 99, 235);
-    doc.circle(sx, ty + 0.8, compact ? 0.75 : 0.95, 'F');
+    if (!isTerrainOnly) {
+      doc.setLineWidth(compact ? 0.5 : 0.65);
+      doc.line(sx - (compact ? 2.2 : 3.2), ty + 0.8, sx + (compact ? 2.2 : 3.2), ty + 0.8);
+      doc.setFillColor(37, 99, 235);
+      doc.circle(sx, ty + 0.8, compact ? 0.75 : 0.95, 'F');
+    }
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(compact ? 3.6 : 4.3);
     doc.setTextColor(15, 23, 42);
-    doc.text(sp.poleCode || 'PT', sx, Math.max(plotTop + 2.5, ty - 1.2), {
+    doc.text(sp.poleCode || 'E0', sx, Math.max(plotTop + 2.5, ty - 1.2), {
       align: 'center',
     });
   });
 
-  if (supportPts.length >= 2) {
+  if (!isTerrainOnly && supportPts.length >= 2) {
     const sup1 = supportPts[0];
     const sup2 = supportPts[supportPts.length - 1];
     const xA = toX(sup1.distFromStartM);
@@ -1882,12 +1921,19 @@ export function drawLtLongitudinalPerspectiveProfilePdf(
   const clampMinX = xP2 + 0.13 * spanPx;
   const clampMaxX = xP3 - 0.13 * spanPx;
 
-  // Banner da LT centralizado acima do vão central
+  // Banner da LT centralizado acima do vão central (suporta múltiplas LTs)
+  const ltGroupsList = record.ltGroups && record.ltGroups.length > 0
+    ? record.ltGroups
+    : [{ id: 'LT-1', name: `LT ${record.ltVoltageKv} kV`, voltageKv: record.ltVoltageKv }];
+  const bannerTxt =
+    ltGroupsList.length > 1
+      ? ltGroupsList.map((g) => `${g.id} ${g.voltageKv} kV`).join('  +  ')
+      : `LINHA DE TRANSMISSAO LT ${record.ltVoltageKv} kV`;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(compact ? 4.4 : 5.5);
   doc.setTextColor(180, 83, 9);
   doc.text(
-    `LINHA DE TRANSMISSAO LT ${record.ltVoltageKv} kV`,
+    bannerTxt,
     corridorCenter,
     boxY + (compact ? 8.4 : 10.2),
     { align: 'center' },
@@ -1927,7 +1973,10 @@ export function drawLtLongitudinalPerspectiveProfilePdf(
     const y1 = Math.max(boxY + topHeaderH - 1.5, yLt - dyPersp);
     const y2 = Math.min(groundY - 4, yLt + dyPersp);
 
-    doc.setDrawColor(217, 119, 6);
+    const grpIdx = Math.max(0, ltGroupsList.findIndex((g) => g.id === (tr.ltGroup || 'LT-1')));
+    const grpRgb: [number, number, number] =
+      grpIdx % 3 === 1 ? [147, 51, 234] : grpIdx % 3 === 2 ? [14, 116, 144] : [217, 119, 6];
+    doc.setDrawColor(...grpRgb);
     doc.setLineWidth(compact ? 0.55 : 0.75);
     doc.line(x1, y1, x2, y2);
 
@@ -2154,31 +2203,59 @@ export function generateTransmissionCrossingPdfBlob(
     curY = getLastAutoTableY(doc, curY + 20) + 4;
   }
 
-  // Tabela PRORDR (FM + DH/Dist. direto, ocultando FS/FI na Travessia LT)
-  if (record.trackInputMode === 'TOTAL_STATION_PRORDR' && record.prordrRows && record.prordrRows.length > 0) {
+  // Tabela PRORDR completa abaixo do perfil no PDF (todas as colunas padrão + LT + Descrição/Observação)
+  const prordrSourceRows: LtPrordrSightRow[] =
+    record.prordrRows && record.prordrRows.length > 0
+      ? record.prordrRows
+      : createDefaultLtPrordrRows({
+          stationCode: record.stationCode || originPt?.code || 'E0',
+          prevPoleCode: points.find((p) => p.id === record.distPrevPointId)?.code || 'PT-001',
+          stationElevationM: record.stationElevationM ?? originPt?.elevation ?? 850,
+          instrumentHeightM: record.stationInstrumentHeightM ?? 1.5,
+          ltLowerCableHeightM: record.ltLowerCableHeightM,
+          distCableHeightM: record.distCableHeightM,
+        });
+  if (prordrSourceRows.length > 0) {
     autoTable(doc, {
       startY: curY,
       margin: { top: startY, bottom: 16, left: 12, right: 12 },
       rowPageBreak: 'avoid',
-      head: [['Estação', 'HI (m)', 'Visado', 'Tipo', 'Hz (DM)', 'Z (DM)', 'FM (m)', 'DH / Dist. (m)', 'dZ (m)', 'Cota Z (m)']],
-      body: record.prordrRows.map((raw) => {
+      head: [
+        [
+          'Estação',
+          'HI (m)',
+          'Ponto Visado',
+          'Tipo',
+          'LT',
+          'Hz (DM)',
+          'Z (DM)',
+          'FM (m)',
+          'DH (m)',
+          'dZ (m)',
+          'Cota Ajust. (m)',
+          'Descrição / Observação',
+        ],
+      ],
+      body: prordrSourceRows.map((raw) => {
         const r = computeLtPrordrSightRow(raw, record.stationElevationM ?? 850);
         return [
           r.stationCode,
-          r.instrumentHeightM.toFixed(3),
+          r.instrumentHeightM.toFixed(2),
           r.targetCode,
-          r.sightKind === 'RE' ? 'Ré' : 'Vante',
+          r.sightKind === 'RE' ? 'Ré (Poste Ant.)' : 'Vante',
+          r.ltGroup || (r.sightKind === 'RE' ? '—' : 'LT-1'),
           r.hzDms,
           r.zenithDms,
           r.fmM.toFixed(3),
           r.signedDistFromStationM.toFixed(2),
-          r.deltaZM.toFixed(3),
-          r.elevationM.toFixed(2),
+          `${r.deltaZM >= 0 ? '+' : ''}${r.deltaZM.toFixed(3)}`,
+          r.elevationM.toFixed(3),
+          r.description || (r.sightKind === 'RE' ? 'Ré no poste anterior' : r.targetCode),
         ];
       }),
       theme: 'grid',
-      headStyles: { fillColor: [15, 23, 42], textColor: [250, 204, 21], fontSize: 6.4 },
-      styles: { fontSize: 6.2, cellPadding: 1.2 },
+      headStyles: { fillColor: [15, 23, 42], textColor: [250, 204, 21], fontSize: 6.2, overflow: 'linebreak' },
+      styles: { fontSize: 6.0, cellPadding: 1.2, overflow: 'linebreak' },
       didDrawPage: (data) => {
         if (data.pageNumber > lastHeaderPage) {
           lastHeaderPage = data.pageNumber;
@@ -2191,8 +2268,11 @@ export function generateTransmissionCrossingPdfBlob(
 
   const allLinkedIds = Array.from(
     new Set([
+      ...(record.distPrevPointId ? [record.distPrevPointId] : []),
       ...(record.distOriginPointId ? [record.distOriginPointId] : []),
       ...(record.distDestinationPointId ? [record.distDestinationPointId] : []),
+      ...(record.distNextPointId ? [record.distNextPointId] : []),
+      ...(record.extraPolePointIds ?? []),
       ...(record.ltPointIds ?? []),
       ...(record.linkedPointIds ?? []),
     ]),

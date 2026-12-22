@@ -65,7 +65,7 @@ const SHORTCUT_GROUPS: Array<{
     items: [
       { keys: 'V', description: 'Selecionar / Mover' },
       { keys: 'D  /  P', description: 'Caneta livre (D) / Polilinha (P)' },
-      { keys: 'L  /  T  /  B', description: 'Ligar Vão (L) / Texto (T) / Blocos CEMIG (B)' },
+      { keys: 'L  /  T  /  B', description: 'Ligar Vão (L) / Texto (T) / Blocos Técnicos (B)' },
       { keys: '+  /  -', description: 'Aumentar / diminuir zoom' },
       { keys: 'F  /  0', description: 'Enquadrar obra inteira na tela' },
       { keys: 'M  (alt. F11)', description: 'Expandir / restaurar tela cheia no tablet' },

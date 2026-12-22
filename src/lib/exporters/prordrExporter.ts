@@ -5,6 +5,7 @@ import { HAVOC_AUTHORSHIP_FOOTER } from '../remoCemigFormatting';
 import { formatWeatherReportSummary } from '../weather';
 import {
   buildPrordrTopographicProfile,
+  computePrordrAlignedExtentM,
   generatePrordrFieldbookFromPoints,
   normalizePrordrRowAnglesToDm,
 } from '../prordrTacheometry';
@@ -33,6 +34,7 @@ function addPrordrA3HeaderFooter(
   doc: jsPDF,
   bundle: ExportBundle,
   pageNumber: number,
+  fieldbookName?: string,
 ): number {
   const w = doc.internal.pageSize.getWidth(); // 420mm (A3 landscape)
   const surv = bundle.project.surveyor;
@@ -47,7 +49,7 @@ function addPrordrA3HeaderFooter(
   doc.setFont('helvetica', 'bold');
   drawFittedSingleLineText(
     doc,
-    'CADERNETA TAQUEOMÉTRICA PRORDR — PADRÃO REMO ENGENHARIA / CEMIG (A3)',
+    `CADERNETA TAQUEOMÉTRICA PRORDR — LEVANTAMENTO TOPOGRÁFICO (A3)${fieldbookName ? ` • ${fieldbookName}` : ''}`,
     10,
     7.5,
     maxTextW,
@@ -139,8 +141,8 @@ function drawPrordrTopographicProfilePdf(
     return;
   }
 
-  const plotLeft = boxX + 20;
-  const plotRight = boxX + boxW - 14;
+  const plotLeft = boxX + 24;
+  const plotRight = boxX + boxW - 24;
   const plotTop = boxY + 12;
   const plotBottom = boxY + boxH - 13;
 
@@ -237,45 +239,47 @@ function drawPrordrTopographicProfilePdf(
     const stagger = Math.abs(px - lastLblX) < 20 ? (idx % 2 === 0 ? 0 : 3.8) : 0;
     lastLblX = px;
 
+    const alignOpt: 'left' | 'center' | 'right' =
+      px <= plotLeft + 10 ? 'left' : px >= plotRight - 10 ? 'right' : 'center';
+    const clampedLblX = Math.max(boxX + 3, Math.min(boxX + boxW - 3, px));
+
     const topLblY = Math.max(plotTop + 1.5, py - (n.isOriginStation ? 9.0 : 3.2) - stagger);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(4.7);
     doc.setTextColor(15, 23, 42);
-    doc.text(`${n.index}. ${n.label}`, px, topLblY, { align: 'center' });
+    doc.text(`${n.index}. ${n.label}`, clampedLblX, topLblY, { align: alignOpt });
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(4.3);
     doc.setTextColor(71, 85, 105);
-    doc.text(`${n.elevationM.toFixed(2)}m | Z:${n.zenithDms}`, px, plotBottom + 3.4 + stagger, {
-      align: 'center',
+    doc.text(`${n.elevationM.toFixed(2)}m | Z:${n.zenithDms}`, clampedLblX, plotBottom + 3.4 + stagger, {
+      align: alignOpt,
     });
     doc.setFont('helvetica', 'bold');
-    doc.text(`${n.cumDistM.toFixed(2)}m`, px, plotBottom + 6.6 + stagger, {
-      align: 'center',
+    doc.text(`${n.cumDistM.toFixed(2)}m`, clampedLblX, plotBottom + 6.6 + stagger, {
+      align: alignOpt,
     });
   });
 }
 
 /**
- * Gera a Caderneta Taqueométrica PRORDR formatada em A3 Paisagem (420mm × 297mm)
- * seguindo o padrão REMO Engenharia.
+ * Gera a Caderneta Taqueométrica PRORDR formatada em A3 Paisagem (420mm × 297mm).
  */
 export function generatePrordrA3PdfBlob(
   bundle: ExportBundle,
   rowsOverride?: PrordrTacheometricRow[],
+  fieldbookName?: string,
 ): Blob {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a3' });
   const rows = resolvePrordrRows(bundle, rowsOverride);
 
   let page = 1;
   let lastHeaderPage = 1;
-  let y = addPrordrA3HeaderFooter(doc, bundle, page);
+  let y = addPrordrA3HeaderFooter(doc, bundle, page, fieldbookName);
 
   const uniqueStations = new Set(rows.map((r) => r.stationCode)).size;
   const stationChanges = rows.filter((r) => r.sightKind === 'RE').length;
-  const totalDh = rows
-    .filter((r) => r.sightKind !== 'RE')
-    .reduce((acc, r) => acc + r.horizontalDistM, 0);
+  const totalDh = computePrordrAlignedExtentM(rows);
 
   doc.setFillColor(241, 245, 249);
   doc.setDrawColor(148, 163, 184);
@@ -388,7 +392,7 @@ export function generatePrordrA3PdfBlob(
       if (data.pageNumber > lastHeaderPage) {
         page += 1;
         lastHeaderPage = data.pageNumber;
-        addPrordrA3HeaderFooter(doc, bundle, page);
+        addPrordrA3HeaderFooter(doc, bundle, page, fieldbookName);
       }
     },
   });
@@ -405,7 +409,7 @@ export function generatePrordrA3PdfBlob(
   if (fy + profileBoxH + stampH + 8 > 280) {
     doc.addPage();
     page += 1;
-    fy = addPrordrA3HeaderFooter(doc, bundle, page);
+    fy = addPrordrA3HeaderFooter(doc, bundle, page, fieldbookName);
   }
   drawPrordrTopographicProfilePdf(doc, 10, fy, 400, profileBoxH, rows);
   fy += profileBoxH + 5;
@@ -413,7 +417,7 @@ export function generatePrordrA3PdfBlob(
   if (fy + stampH > 280) {
     doc.addPage();
     page += 1;
-    fy = addPrordrA3HeaderFooter(doc, bundle, page);
+    fy = addPrordrA3HeaderFooter(doc, bundle, page, fieldbookName);
   }
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(15, 23, 42);
@@ -421,7 +425,7 @@ export function generatePrordrA3PdfBlob(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.0);
   doc.setTextColor(15, 23, 42);
-  doc.text('CARIMBO TÉCNICO — CADERNETA PRORDR REMO ENGENHARIA', 14, fy + 5.5);
+  doc.text('CARIMBO TÉCNICO — CADERNETA TAQUEOMÉTRICA PRORDR', 14, fy + 5.5);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.6);
   drawWrappedTextBlock(doc, stampTxt, 14, fy + 10.5, 392, 3.8);
@@ -443,7 +447,7 @@ export function generatePrordrCsvString(
   const rows = resolvePrordrRows(bundle, rowsOverride);
   const weatherLine = formatWeatherReportSummary(bundle.project, bundle.weather);
   const metaRow = [
-    `PRORDR REMO - ${bundle.project.name}`,
+    `PRORDR - ${bundle.project.name}`,
     `OS: ${bundle.project.serviceOrder || '-'}`,
     weatherLine,
     `Datum: ${bundle.project.datum} UTM ${bundle.project.utmZone}${bundle.project.utmHemisphere}`,

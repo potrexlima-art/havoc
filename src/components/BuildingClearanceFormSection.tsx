@@ -549,7 +549,7 @@ export const BuildingClearanceFormSection: React.FC<
 
           <div>
             <div className="text-[10px] font-bold opacity-75 mb-1">
-              Parecer Técnico / Situação Normativa (CEMIG ND-2.1 / ND-2.7 / ND-3.1)
+              Parecer Técnico / Situação Normativa (ND-2.1 / ND-2.7 / ND-3.1)
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-1">
               {(
