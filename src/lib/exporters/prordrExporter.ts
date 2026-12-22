@@ -6,6 +6,7 @@ import { formatWeatherReportSummary } from '../weather';
 import {
   buildPrordrTopographicProfile,
   computePrordrAlignedExtentM,
+  computePrordrProfilePlotLayout,
   generatePrordrFieldbookFromPoints,
   normalizePrordrRowAnglesToDm,
 } from '../prordrTacheometry';
@@ -117,7 +118,7 @@ function drawPrordrTopographicProfilePdf(
     5.6,
   );
   if (nodes.length > 0) {
-    const totalD = nodes[nodes.length - 1].cumDistM;
+    const totalD = Math.max(...nodes.map((n) => n.cumDistM));
     doc.setTextColor(37, 99, 235);
     drawFittedSingleLineText(
       doc,
@@ -141,27 +142,44 @@ function drawPrordrTopographicProfilePdf(
     return;
   }
 
-  const plotLeft = boxX + 24;
-  const plotRight = boxX + boxW - 24;
-  const plotTop = boxY + 12;
-  const plotBottom = boxY + boxH - 13;
+  const plotLeft = boxX + 26;
+  const plotRight = boxX + boxW - 22;
+  const plotTop = boxY + 14;
+  const plotBottom = boxY + boxH - 22;
 
-  const minD = 0;
-  const maxD = Math.max(1, nodes[nodes.length - 1].cumDistM);
-  const elevs = nodes.map((n) => n.elevationM);
-  const minZRaw = Math.min(...elevs);
-  const maxZRaw = Math.max(...elevs);
-  const padZ = Math.max(0.5, (maxZRaw - minZRaw) * 0.22);
-  const minZ = minZRaw - padZ;
-  const maxZ = maxZRaw + padZ * 1.4;
-  const spanZ = Math.max(1.0, maxZ - minZ);
-
-  const toX = (d: number) =>
-    nodes.length === 1 || maxD <= minD
-      ? (plotLeft + plotRight) / 2
-      : plotLeft + ((d - minD) / (maxD - minD)) * (plotRight - plotLeft);
-  const toY = (z: number) =>
-    plotBottom - ((z - minZ) / spanZ) * (plotBottom - plotTop);
+  const layout = computePrordrProfilePlotLayout(nodes, {
+    boxLeft: boxX,
+    boxRight: boxX + boxW,
+    boxTop: boxY,
+    plotLeft,
+    plotRight,
+    plotTop,
+    plotBottom,
+    edgeSafeMargin: 3,
+    minGapX: 2.0,
+    bottomLaneStepY: 6.8,
+    topLaneStepY: 3.6,
+    maxBottomLanes: 3,
+    maxTopLanes: 2,
+    stationTripodClearanceY: 9.5,
+    normalTopOffsetY: 3.2,
+    topMinY: boxY + 9.2,
+    measureTopLabelWidth: (n) => {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(4.7);
+      return doc.getTextWidth(`${n.index}. ${n.label}`) + 1.5;
+    },
+    measureBottomLabelWidth: (n) => {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(4.3);
+      const line1W = doc.getTextWidth(`${n.elevationM.toFixed(2)}m | Z:${n.zenithDms}`);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(4.5);
+      const line2W = doc.getTextWidth(`${n.cumDistM.toFixed(2)}m`);
+      return Math.max(line1W, line2W) + 1.5;
+    },
+  });
+  const { minZ, spanZ, items, stationItems } = layout;
 
   // Eixo Y com grade horizontal e escala vertical automática
   doc.setDrawColor(226, 232, 240);
@@ -183,11 +201,11 @@ function drawPrordrTopographicProfilePdf(
 
   // Solo limpo (tom bege/terra suave) abaixo da linha do terreno
   doc.setFillColor(235, 229, 217);
-  for (let i = 0; i < nodes.length - 1; i += 1) {
-    const x1 = toX(nodes[i].cumDistM);
-    const y1 = toY(nodes[i].elevationM);
-    const x2 = toX(nodes[i + 1].cumDistM);
-    const y2 = toY(nodes[i + 1].elevationM);
+  for (let i = 0; i < items.length - 1; i += 1) {
+    const x1 = items[i].x;
+    const y1 = items[i].y;
+    const x2 = items[i + 1].x;
+    const y2 = items[i + 1].y;
     doc.triangle(x1, y1, x2, y2, x2, plotBottom, 'F');
     doc.triangle(x1, y1, x2, plotBottom, x1, plotBottom, 'F');
   }
@@ -195,33 +213,27 @@ function drawPrordrTopographicProfilePdf(
   // Linha superior azul do terreno
   doc.setDrawColor(37, 99, 235);
   doc.setLineWidth(0.8);
-  for (let i = 0; i < nodes.length - 1; i += 1) {
-    doc.line(
-      toX(nodes[i].cumDistM),
-      toY(nodes[i].elevationM),
-      toX(nodes[i + 1].cumDistM),
-      toY(nodes[i + 1].elevationM),
-    );
+  for (let i = 0; i < items.length - 1; i += 1) {
+    doc.line(items[i].x, items[i].y, items[i + 1].x, items[i + 1].y);
   }
 
-  // Ícone simples de Estação Total sobre tripé apenas na origem E0 (0,00 m)
-  const origin = nodes[0];
-  const ox = toX(origin.cumDistM);
-  const oy = toY(origin.elevationM);
-  doc.setDrawColor(51, 65, 85);
-  doc.setLineWidth(0.42);
-  doc.line(ox - 2.6, oy, ox, oy - 5.2);
-  doc.line(ox + 2.6, oy, ox, oy - 5.2);
-  doc.line(ox, oy, ox, oy - 5.2);
-  doc.setFillColor(250, 204, 21);
-  doc.setDrawColor(15, 23, 42);
-  doc.rect(ox - 1.5, oy - 7.3, 3.0, 2.2, 'FD');
+  // Ícone de Estação Total sobre tripé exclusivamente nos pontos da coluna Estação
+  stationItems.forEach((st) => {
+    const ox = st.x;
+    const oy = st.y;
+    doc.setDrawColor(51, 65, 85);
+    doc.setLineWidth(0.42);
+    doc.line(ox - 2.6, oy, ox, oy - 5.2);
+    doc.line(ox + 2.6, oy, ox, oy - 5.2);
+    doc.line(ox, oy, ox, oy - 5.2);
+    doc.setFillColor(250, 204, 21);
+    doc.setDrawColor(15, 23, 42);
+    doc.rect(ox - 1.5, oy - 7.3, 3.0, 2.2, 'FD');
+  });
 
   // Pontos numerados com linhas tracejadas verticais até o eixo X e rótulos sem sobreposição
-  let lastLblX = -999;
-  nodes.forEach((n, idx) => {
-    const px = toX(n.cumDistM);
-    const py = toY(n.elevationM);
+  items.forEach((it) => {
+    const { node: n, x: px, y: py } = it;
 
     if (typeof doc.setLineDashPattern === 'function') {
       doc.setLineDashPattern([1.2, 1.1], 0);
@@ -233,31 +245,28 @@ function drawPrordrTopographicProfilePdf(
       doc.setLineDashPattern([], 0);
     }
 
-    doc.setFillColor(n.isOriginStation ? 217 : 37, n.isOriginStation ? 119 : 99, n.isOriginStation ? 6 : 235);
+    doc.setFillColor(
+      n.isOccupiedStation ? 217 : 37,
+      n.isOccupiedStation ? 119 : 99,
+      n.isOccupiedStation ? 6 : 235,
+    );
     doc.circle(px, py, 1.35, 'F');
 
-    const stagger = Math.abs(px - lastLblX) < 20 ? (idx % 2 === 0 ? 0 : 3.8) : 0;
-    lastLblX = px;
-
-    const alignOpt: 'left' | 'center' | 'right' =
-      px <= plotLeft + 10 ? 'left' : px >= plotRight - 10 ? 'right' : 'center';
-    const clampedLblX = Math.max(boxX + 3, Math.min(boxX + boxW - 3, px));
-
-    const topLblY = Math.max(plotTop + 1.5, py - (n.isOriginStation ? 9.0 : 3.2) - stagger);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(4.7);
     doc.setTextColor(15, 23, 42);
-    doc.text(`${n.index}. ${n.label}`, clampedLblX, topLblY, { align: alignOpt });
+    doc.text(`${n.index}. ${n.label}`, it.topLabelX, it.topLabelY, { align: it.topAlign });
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(4.3);
     doc.setTextColor(71, 85, 105);
-    doc.text(`${n.elevationM.toFixed(2)}m | Z:${n.zenithDms}`, clampedLblX, plotBottom + 3.4 + stagger, {
-      align: alignOpt,
+    doc.text(`${n.elevationM.toFixed(2)}m | Z:${n.zenithDms}`, it.bottomLabelX, plotBottom + 3.4 + it.bottomStaggerY, {
+      align: it.bottomAlign,
     });
     doc.setFont('helvetica', 'bold');
-    doc.text(`${n.cumDistM.toFixed(2)}m`, clampedLblX, plotBottom + 6.6 + stagger, {
-      align: alignOpt,
+    doc.setFontSize(4.5);
+    doc.text(`${n.cumDistM.toFixed(2)}m`, it.bottomLabelX, plotBottom + 6.4 + it.bottomStaggerY, {
+      align: it.bottomAlign,
     });
   });
 }
@@ -397,38 +406,43 @@ export function generatePrordrA3PdfBlob(
     },
   });
 
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const contentW = pageW - 20;
+  const maxContentY = pageH - 17;
+
   const surv = bundle.project.surveyor;
   const stampTxt = `Responsável: ${surv?.fullName || bundle.project.responsibleEngineer || '-'}   |   CREA/CFT: ${surv?.registryNumber || bundle.project.crea || '-'}   |   ART/TRT: ${surv?.artTrtNumber || '-'}   |   ${formatWeatherReportSummary(bundle.project, bundle.weather)}`;
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.6);
-  const stampLines = doc.splitTextToSize(stampTxt, 392) as string[];
+  const stampLines = doc.splitTextToSize(stampTxt, contentW - 8) as string[];
   const stampH = Math.max(16, 8 + stampLines.length * 3.8 + 3);
 
-  const profileBoxH = 62;
+  const profileBoxH = 74;
   let fy = getLastAutoTableY(doc, y + 30) + 6;
-  if (fy + profileBoxH + stampH + 8 > 280) {
+  if (fy + profileBoxH + stampH + 8 > maxContentY) {
     doc.addPage();
     page += 1;
     fy = addPrordrA3HeaderFooter(doc, bundle, page, fieldbookName);
   }
-  drawPrordrTopographicProfilePdf(doc, 10, fy, 400, profileBoxH, rows);
+  drawPrordrTopographicProfilePdf(doc, 10, fy, contentW, profileBoxH, rows);
   fy += profileBoxH + 5;
 
-  if (fy + stampH > 280) {
+  if (fy + stampH > maxContentY) {
     doc.addPage();
     page += 1;
     fy = addPrordrA3HeaderFooter(doc, bundle, page, fieldbookName);
   }
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(15, 23, 42);
-  doc.rect(10, fy, 400, stampH, 'FD');
+  doc.rect(10, fy, contentW, stampH, 'FD');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.0);
   doc.setTextColor(15, 23, 42);
   doc.text('CARIMBO TÉCNICO — CADERNETA TAQUEOMÉTRICA PRORDR', 14, fy + 5.5);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.6);
-  drawWrappedTextBlock(doc, stampTxt, 14, fy + 10.5, 392, 3.8);
+  drawWrappedTextBlock(doc, stampTxt, 14, fy + 10.5, contentW - 8, 3.8);
 
   return doc.output('blob');
 }

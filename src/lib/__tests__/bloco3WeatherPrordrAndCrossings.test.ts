@@ -10,6 +10,8 @@ import type {
 import { formatWeatherReportSummary } from '../weather';
 import {
   buildPrordrTopographicProfile,
+  computePrordrAlignedExtentM,
+  computePrordrProfilePlotLayout,
   formatDegToDm,
   formatDegToDms,
   generatePrordrFieldbookFromPoints,
@@ -444,5 +446,190 @@ describe('Bloco 3 — Clima nos Relatórios, PRORDR REMO e Travessias Rodovia/LT
     ).not.toBeNull();
     expect(loadedZip.file('12_Caderneta_PRORDR_REMO_A3.pdf')).not.toBeNull();
     expect(loadedZip.file('12_Caderneta_PRORDR_REMO.csv')).not.toBeNull();
+  });
+
+  it('6. posiciona icone da estacao apenas em PT-003 (nao na RE PT-002) e plota todos os 7 pontos (PT-002..PT-008) sem corte', () => {
+    const baseRow = generatePrordrFieldbookFromPoints([
+      makePt(1, 584000, 7792000, 850),
+      makePt(2, 584044.79, 7792000, 850),
+    ])[0];
+
+    const rows = [
+      {
+        ...baseRow,
+        id: 'pr-7-1',
+        stationCode: 'PT-003',
+        targetCode: 'PT-002',
+        sightKind: 'RE' as const,
+        horizontalDistM: 44.79,
+        stationElevationM: 851.2,
+        targetElevationM: 850.0,
+        hzDeg: 0,
+        hzDms: "00°00'",
+        zenithDeg: 91,
+        zenithDms: "91°00'",
+      },
+      {
+        ...baseRow,
+        id: 'pr-7-2',
+        stationCode: 'PT-003',
+        targetCode: 'PT-004',
+        sightKind: 'VANTE_IRRADIACAO' as const,
+        horizontalDistM: 32.5,
+        stationElevationM: 851.2,
+        targetElevationM: 852.1,
+      },
+      {
+        ...baseRow,
+        id: 'pr-7-3',
+        stationCode: 'PT-003',
+        targetCode: 'PT-005',
+        sightKind: 'VANTE_IRRADIACAO' as const,
+        horizontalDistM: 64.1,
+        stationElevationM: 851.2,
+        targetElevationM: 853.0,
+      },
+      {
+        ...baseRow,
+        id: 'pr-7-4',
+        stationCode: 'PT-003',
+        targetCode: 'PT-006',
+        sightKind: 'VANTE_IRRADIACAO' as const,
+        horizontalDistM: 96.4,
+        stationElevationM: 851.2,
+        targetElevationM: 852.4,
+      },
+      {
+        ...baseRow,
+        id: 'pr-7-5',
+        stationCode: 'PT-003',
+        targetCode: 'PT-007',
+        sightKind: 'VANTE_IRRADIACAO' as const,
+        horizontalDistM: 129.8,
+        stationElevationM: 851.2,
+        targetElevationM: 854.0,
+      },
+      {
+        ...baseRow,
+        id: 'pr-7-6',
+        stationCode: 'PT-003',
+        targetCode: 'PT-008',
+        sightKind: 'VANTE_IRRADIACAO' as const,
+        horizontalDistM: 162.35,
+        stationElevationM: 851.2,
+        targetElevationM: 855.1,
+      },
+    ];
+
+    const nodes = buildPrordrTopographicProfile(rows);
+    expect(nodes.map((n) => n.label)).toEqual([
+      'PT-002',
+      'PT-003',
+      'PT-004',
+      'PT-005',
+      'PT-006',
+      'PT-007',
+      'PT-008',
+    ]);
+    expect(nodes[0].cumDistM).toBe(0);
+    expect(nodes[0].isOccupiedStation).toBe(false);
+    expect(nodes[0].isOriginStation).toBe(false);
+    expect(nodes[1].cumDistM).toBeCloseTo(44.79, 2);
+    expect(nodes[1].isOccupiedStation).toBe(true);
+    expect(nodes[1].isOriginStation).toBe(true);
+
+    const expectedMaxDist = 44.79 + 162.35;
+    expect(computePrordrAlignedExtentM(rows)).toBeCloseTo(expectedMaxDist, 2);
+
+    const svgLayout = computePrordrProfilePlotLayout(nodes, {
+      boxLeft: 0,
+      boxRight: 760,
+      boxTop: 0,
+      plotLeft: 74,
+      plotRight: 696,
+      plotTop: 36,
+      plotBottom: 196,
+      edgeSafeMargin: 8,
+      minGapX: 6,
+      bottomLaneStepY: 24,
+      topLaneStepY: 12,
+      maxBottomLanes: 3,
+      maxTopLanes: 2,
+      stationTripodClearanceY: 26,
+      normalTopOffsetY: 9,
+      topMinY: 14,
+      measureTopLabelWidth: (n) => `${n.index}. ${n.label}`.length * 5.2 + 6,
+      measureBottomLabelWidth: (n) =>
+        Math.max(
+          `${n.cumDistM.toFixed(2)}m`.length * 4.8,
+          `${n.elevationM.toFixed(2)}m | Z:${n.zenithDms}`.length * 4.2,
+        ) + 6,
+    });
+    expect(svgLayout.stationItems.map((it) => it.node.label)).toEqual(['PT-003']);
+    expect(svgLayout.maxDistM).toBeCloseTo(expectedMaxDist, 2);
+    svgLayout.items.forEach((it) => {
+      expect(it.x).toBeGreaterThanOrEqual(74);
+      expect(it.x).toBeLessThanOrEqual(696);
+      expect(it.topLeftBound).toBeGreaterThanOrEqual(0);
+      expect(it.topRightBound).toBeLessThanOrEqual(760);
+      expect(it.bottomLeftBound).toBeGreaterThanOrEqual(0);
+      expect(it.bottomRightBound).toBeLessThanOrEqual(760);
+    });
+
+    const pdfLayout = computePrordrProfilePlotLayout(nodes, {
+      boxLeft: 10,
+      boxRight: 410,
+      boxTop: 100,
+      plotLeft: 36,
+      plotRight: 388,
+      plotTop: 114,
+      plotBottom: 152,
+      edgeSafeMargin: 3,
+      minGapX: 2.0,
+      bottomLaneStepY: 6.8,
+      topLaneStepY: 3.6,
+      maxBottomLanes: 3,
+      maxTopLanes: 2,
+      stationTripodClearanceY: 9.5,
+      normalTopOffsetY: 3.2,
+      topMinY: 109.2,
+      measureTopLabelWidth: (n) => `${n.index}. ${n.label}`.length * 1.1 + 1.5,
+      measureBottomLabelWidth: (n) => `${n.elevationM.toFixed(2)}m | Z:${n.zenithDms}`.length * 0.95 + 1.5,
+    });
+    expect(pdfLayout.stationItems.map((it) => it.node.label)).toEqual(['PT-003']);
+    expect(pdfLayout.maxDistM).toBeCloseTo(expectedMaxDist, 2);
+    pdfLayout.items.forEach((it) => {
+      expect(it.x).toBeGreaterThanOrEqual(36);
+      expect(it.x).toBeLessThanOrEqual(388);
+      expect(it.bottomLeftBound).toBeGreaterThanOrEqual(10);
+      expect(it.bottomRightBound).toBeLessThanOrEqual(410);
+    });
+
+    const byLane = new Map<number, typeof pdfLayout.items>();
+    pdfLayout.items.forEach((it) => {
+      const list = byLane.get(it.bottomLane) ?? [];
+      list.push(it);
+      byLane.set(it.bottomLane, list);
+    });
+    byLane.forEach((laneItems) => {
+      const ordered = [...laneItems].sort((a, b) => a.bottomLeftBound - b.bottomLeftBound);
+      for (let i = 1; i < ordered.length; i += 1) {
+        expect(ordered[i].bottomLeftBound).toBeGreaterThanOrEqual(ordered[i - 1].bottomRightBound);
+      }
+    });
+
+    const bundle: ExportBundle = {
+      project: BASE_PROJECT,
+      points: [makePt(2, 584000, 7792000), makePt(3, 584044.79, 7792000)],
+      spans: [],
+      annotations: [],
+      photos: [],
+      prunings: [],
+      serviceDrops: [],
+      weather: WEATHER_SAMPLE,
+      prordrEntries: rows,
+    };
+    const pdfBlob = generatePrordrA3PdfBlob(bundle, rows);
+    expect(pdfBlob.size).toBeGreaterThan(2500);
   });
 });

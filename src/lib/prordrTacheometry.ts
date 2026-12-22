@@ -700,6 +700,7 @@ export interface PrordrProfileNode {
   zenithDms: string;
   sightKind?: PrordrTacheometricRow['sightKind'];
   isOriginStation: boolean;
+  isOccupiedStation: boolean;
 }
 
 /**
@@ -713,9 +714,16 @@ export function buildPrordrTopographicProfile(
 ): PrordrProfileNode[] {
   if (rows.length === 0) return [];
 
+  const occupiedStationKeys = new Set<string>();
+  rows.forEach((r) => {
+    const key = normPrordrCode(r.stationCode);
+    if (key) occupiedStationKeys.add(key);
+  });
+
   const rawByKey = new Map<
     string,
     {
+      key: string;
       label: string;
       pos: number;
       elevationM: number;
@@ -729,7 +737,11 @@ export function buildPrordrTopographicProfile(
   let seq = 0;
   const first = rows[0];
   const firstStKey = normPrordrCode(first.stationCode || 'E0');
+  if (occupiedStationKeys.size === 0 && firstStKey) {
+    occupiedStationKeys.add(firstStKey);
+  }
   rawByKey.set(firstStKey, {
+    key: firstStKey,
     label: first.stationCode || 'E0',
     pos: 0,
     elevationM: first.stationElevationM,
@@ -752,6 +764,7 @@ export function buildPrordrTopographicProfile(
         const tgNode = rawByKey.get(tgKey)!;
         const stPos = Number((tgNode.pos + absDh).toFixed(3));
         rawByKey.set(stKey, {
+          key: stKey,
           label: r.stationCode || stKey,
           pos: stPos,
           elevationM: r.stationElevationM,
@@ -764,6 +777,7 @@ export function buildPrordrTopographicProfile(
         const stNode = rawByKey.get(stKey)!;
         const rePos = Number((stNode.pos - absDh).toFixed(3));
         rawByKey.set(tgKey, {
+          key: tgKey,
           label: r.targetCode || tgKey,
           pos: rePos,
           elevationM: r.targetElevationM,
@@ -772,12 +786,36 @@ export function buildPrordrTopographicProfile(
           isOriginStation: false,
           order: seq++,
         });
+      } else if (!hasSt && !hasTg) {
+        const rePos = lastPos;
+        const stPos = Number((rePos + absDh).toFixed(3));
+        rawByKey.set(tgKey, {
+          key: tgKey,
+          label: r.targetCode || tgKey,
+          pos: rePos,
+          elevationM: r.targetElevationM,
+          zenithDms: r.zenithDms,
+          sightKind: 'RE',
+          isOriginStation: false,
+          order: seq++,
+        });
+        rawByKey.set(stKey, {
+          key: stKey,
+          label: r.stationCode || stKey,
+          pos: stPos,
+          elevationM: r.stationElevationM,
+          zenithDms: "90°00'",
+          isOriginStation: false,
+          order: seq++,
+        });
+        lastPos = stPos;
       }
       return;
     }
 
     if (!rawByKey.has(stKey)) {
       rawByKey.set(stKey, {
+        key: stKey,
         label: r.stationCode || stKey,
         pos: lastPos,
         elevationM: r.stationElevationM,
@@ -798,6 +836,7 @@ export function buildPrordrTopographicProfile(
       existing.pos = nextPos;
     } else {
       rawByKey.set(tgKey, {
+        key: tgKey,
         label: r.targetCode || `PT-${seq}`,
         pos: nextPos,
         elevationM: r.targetElevationM,
@@ -821,7 +860,8 @@ export function buildPrordrTopographicProfile(
     elevationM: item.elevationM,
     zenithDms: item.zenithDms,
     sightKind: item.sightKind,
-    isOriginStation: item.isOriginStation || idx === 0,
+    isOriginStation: item.isOriginStation,
+    isOccupiedStation: occupiedStationKeys.has(item.key),
   }));
 }
 
@@ -832,5 +872,214 @@ export function buildPrordrTopographicProfile(
 export function computePrordrAlignedExtentM(rows: PrordrTacheometricRow[]): number {
   const nodes = buildPrordrTopographicProfile(rows);
   if (nodes.length === 0) return 0;
-  return Number((nodes[nodes.length - 1].cumDistM ?? 0).toFixed(2));
+  const maxDist = Math.max(...nodes.map((n) => n.cumDistM));
+  return Number((Number.isFinite(maxDist) ? maxDist : 0).toFixed(2));
+}
+
+export interface PrordrProfileLayoutConfig {
+  boxLeft: number;
+  boxRight: number;
+  boxTop: number;
+  plotLeft: number;
+  plotRight: number;
+  plotTop: number;
+  plotBottom: number;
+  edgeSafeMargin: number;
+  minGapX: number;
+  bottomLaneStepY: number;
+  topLaneStepY: number;
+  maxBottomLanes: number;
+  maxTopLanes: number;
+  stationTripodClearanceY: number;
+  normalTopOffsetY: number;
+  topMinY: number;
+  measureTopLabelWidth: (node: PrordrProfileNode) => number;
+  measureBottomLabelWidth: (node: PrordrProfileNode) => number;
+}
+
+export interface PrordrProfilePositionedNode {
+  node: PrordrProfileNode;
+  x: number;
+  y: number;
+  topLabelX: number;
+  topLabelY: number;
+  topAlign: 'left' | 'center' | 'right';
+  topLane: number;
+  topLeftBound: number;
+  topRightBound: number;
+  bottomLabelX: number;
+  bottomStaggerY: number;
+  bottomAlign: 'left' | 'center' | 'right';
+  bottomLane: number;
+  bottomLeftBound: number;
+  bottomRightBound: number;
+}
+
+export interface PrordrProfilePlotLayout {
+  minDistM: number;
+  maxDistM: number;
+  minZ: number;
+  maxZ: number;
+  spanZ: number;
+  items: PrordrProfilePositionedNode[];
+  stationItems: PrordrProfilePositionedNode[];
+}
+
+function placeLabelHorizontally(
+  x: number,
+  width: number,
+  safeMinX: number,
+  safeMaxX: number,
+): {
+  align: 'left' | 'center' | 'right';
+  labelX: number;
+  leftBound: number;
+  rightBound: number;
+} {
+  if (x - width / 2 < safeMinX) {
+    const labelX = Math.max(safeMinX, Math.min(x, safeMaxX - width));
+    return {
+      align: 'left',
+      labelX,
+      leftBound: labelX,
+      rightBound: labelX + width,
+    };
+  }
+  if (x + width / 2 > safeMaxX) {
+    const labelX = Math.min(safeMaxX, Math.max(x, safeMinX + width));
+    return {
+      align: 'right',
+      labelX,
+      leftBound: labelX - width,
+      rightBound: labelX,
+    };
+  }
+  return {
+    align: 'center',
+    labelX: x,
+    leftBound: x - width / 2,
+    rightBound: x + width / 2,
+  };
+}
+
+function pickLabelLane(
+  laneRights: number[],
+  leftBound: number,
+  minGapX: number,
+): number {
+  for (let i = 0; i < laneRights.length; i += 1) {
+    if (leftBound >= laneRights[i] + minGapX) {
+      return i;
+    }
+  }
+  let bestIdx = 0;
+  let bestRight = laneRights[0];
+  for (let i = 1; i < laneRights.length; i += 1) {
+    if (laneRights[i] < bestRight) {
+      bestRight = laneRights[i];
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+/**
+ * Calcula coordenadas X/Y, limites verticais e posicionamento de rótulos sem corte
+ * nem sobreposição horizontal para o Perfil Topográfico PRORDR (SVG e PDF).
+ */
+export function computePrordrProfilePlotLayout(
+  nodes: PrordrProfileNode[],
+  config: PrordrProfileLayoutConfig,
+): PrordrProfilePlotLayout {
+  if (nodes.length === 0) {
+    return {
+      minDistM: 0,
+      maxDistM: 0,
+      minZ: 0,
+      maxZ: 1,
+      spanZ: 1,
+      items: [],
+      stationItems: [],
+    };
+  }
+
+  const dists = nodes.map((n) => n.cumDistM);
+  const minDistM = Math.min(...dists);
+  const maxDistM = Math.max(...dists);
+  const distSpan = maxDistM - minDistM;
+
+  const elevs = nodes.map((n) => n.elevationM);
+  const minZRaw = Math.min(...elevs);
+  const maxZRaw = Math.max(...elevs);
+  const padZ = Math.max(0.5, (maxZRaw - minZRaw) * 0.22);
+  const minZ = minZRaw - padZ;
+  const maxZ = maxZRaw + padZ * 1.45;
+  const spanZ = Math.max(1.0, maxZ - minZ);
+
+  const toX = (d: number) =>
+    nodes.length <= 1 || distSpan <= 1e-6
+      ? (config.plotLeft + config.plotRight) / 2
+      : config.plotLeft + ((d - minDistM) / distSpan) * (config.plotRight - config.plotLeft);
+  const toY = (z: number) =>
+    config.plotBottom - ((z - minZ) / spanZ) * (config.plotBottom - config.plotTop);
+
+  const safeMinX = config.boxLeft + config.edgeSafeMargin;
+  const safeMaxX = config.boxRight - config.edgeSafeMargin;
+  const maxBottomLanes = Math.max(1, config.maxBottomLanes);
+  const maxTopLanes = Math.max(1, config.maxTopLanes);
+  const bottomLaneRight = Array<number>(maxBottomLanes).fill(-Infinity);
+  const topLaneRight = Array<number>(maxTopLanes).fill(-Infinity);
+
+  const items: PrordrProfilePositionedNode[] = nodes.map((node) => {
+    const x = toX(node.cumDistM);
+    const y = toY(node.elevationM);
+
+    const topW = Math.max(1, config.measureTopLabelWidth(node));
+    const topPos = placeLabelHorizontally(x, topW, safeMinX, safeMaxX);
+    const topLane = pickLabelLane(topLaneRight, topPos.leftBound, config.minGapX);
+    topLaneRight[topLane] = Math.max(topLaneRight[topLane], topPos.rightBound);
+    const topOffset = node.isOccupiedStation
+      ? config.stationTripodClearanceY
+      : config.normalTopOffsetY;
+    const topLabelY = Math.max(
+      config.topMinY,
+      y - topOffset - topLane * config.topLaneStepY,
+    );
+
+    const bottomW = Math.max(1, config.measureBottomLabelWidth(node));
+    const bottomPos = placeLabelHorizontally(x, bottomW, safeMinX, safeMaxX);
+    const bottomLane = pickLabelLane(bottomLaneRight, bottomPos.leftBound, config.minGapX);
+    bottomLaneRight[bottomLane] = Math.max(bottomLaneRight[bottomLane], bottomPos.rightBound);
+    const bottomStaggerY = bottomLane * config.bottomLaneStepY;
+
+    return {
+      node,
+      x,
+      y,
+      topLabelX: topPos.labelX,
+      topLabelY,
+      topAlign: topPos.align,
+      topLane,
+      topLeftBound: topPos.leftBound,
+      topRightBound: topPos.rightBound,
+      bottomLabelX: bottomPos.labelX,
+      bottomStaggerY,
+      bottomAlign: bottomPos.align,
+      bottomLane,
+      bottomLeftBound: bottomPos.leftBound,
+      bottomRightBound: bottomPos.rightBound,
+    };
+  });
+
+  const stationItems = items.filter((it) => it.node.isOccupiedStation);
+
+  return {
+    minDistM,
+    maxDistM,
+    minZ,
+    maxZ,
+    spanZ,
+    items,
+    stationItems,
+  };
 }

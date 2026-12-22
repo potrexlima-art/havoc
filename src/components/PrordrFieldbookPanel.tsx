@@ -18,6 +18,7 @@ import type {
 import {
   buildPrordrTopographicProfile,
   computePrordrAlignedExtentM,
+  computePrordrProfilePlotLayout,
   formatDegToDm,
   generatePrordrFieldbookFromPoints,
   maskAngleDmInput,
@@ -778,51 +779,62 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
           </span>
           <span className="font-mono text-[10px] opacity-75">
             {profileNodes.length > 0
-              ? `Extensão Acumulada: ${profileNodes[profileNodes.length - 1].cumDistM.toFixed(2)} m`
+              ? `Extensão Acumulada: ${Math.max(...profileNodes.map((n) => n.cumDistM)).toFixed(2)} m`
               : 'Sem pontos'}
           </span>
         </div>
 
-        <svg viewBox="0 0 720 250" className="w-full h-60 sm:h-64">
+        <svg
+          viewBox="0 0 760 278"
+          preserveAspectRatio="xMidYMid meet"
+          className="w-full h-64 sm:h-72 block"
+        >
           {(() => {
-            const plotLeft = 68;
-            const plotRight = 668;
-            const plotTop = 26;
-            const plotBottom = 192;
+            const plotLeft = 74;
+            const plotRight = 696;
+            const plotTop = 36;
+            const plotBottom = 196;
             if (profileNodes.length === 0) {
               return (
-                <text x={360} y={125} textAnchor="middle" fontSize={11} fill="#64748B">
+                <text x={380} y={139} textAnchor="middle" fontSize={11} fill="#64748B">
                   Adicione ou gere visadas para visualizar o Perfil Topográfico.
                 </text>
               );
             }
-            const maxD = Math.max(1, profileNodes[profileNodes.length - 1].cumDistM);
-            const elevs = profileNodes.map((n) => n.elevationM);
-            const minZRaw = Math.min(...elevs);
-            const maxZRaw = Math.max(...elevs);
-            const padZ = Math.max(0.5, (maxZRaw - minZRaw) * 0.22);
-            const minZ = minZRaw - padZ;
-            const maxZ = maxZRaw + padZ * 1.4;
-            const spanZ = Math.max(1.0, maxZ - minZ);
+            const layout = computePrordrProfilePlotLayout(profileNodes, {
+              boxLeft: 0,
+              boxRight: 760,
+              boxTop: 0,
+              plotLeft,
+              plotRight,
+              plotTop,
+              plotBottom,
+              edgeSafeMargin: 8,
+              minGapX: 6,
+              bottomLaneStepY: 24,
+              topLaneStepY: 12,
+              maxBottomLanes: 3,
+              maxTopLanes: 2,
+              stationTripodClearanceY: 26,
+              normalTopOffsetY: 9,
+              topMinY: 14,
+              measureTopLabelWidth: (n) => `${n.index}. ${n.label}`.length * 5.2 + 6,
+              measureBottomLabelWidth: (n) =>
+                Math.max(
+                  `${n.cumDistM.toFixed(2)}m`.length * 4.8,
+                  `${n.elevationM.toFixed(2)}m | Z:${n.zenithDms}`.length * 4.2,
+                ) + 6,
+            });
+            const { minZ, spanZ, items, stationItems } = layout;
 
-            const toX = (d: number) =>
-              profileNodes.length === 1
-                ? (plotLeft + plotRight) / 2
-                : plotLeft + (d / maxD) * (plotRight - plotLeft);
-            const toY = (z: number) =>
-              plotBottom - ((z - minZ) / spanZ) * (plotBottom - plotTop);
-
-            const linePts = profileNodes
-              .map((n) => `${toX(n.cumDistM).toFixed(1)},${toY(n.elevationM).toFixed(1)}`)
+            const linePts = items
+              .map((it) => `${it.x.toFixed(1)},${it.y.toFixed(1)}`)
               .join(' ');
-            const firstX = toX(profileNodes[0].cumDistM).toFixed(1);
-            const lastX = toX(profileNodes[profileNodes.length - 1].cumDistM).toFixed(1);
+            const firstX = items[0].x.toFixed(1);
+            const lastX = items[items.length - 1].x.toFixed(1);
             const fillPts = `${firstX},${plotBottom} ${linePts} ${lastX},${plotBottom}`;
-
-            const origin = profileNodes[0];
-            const ox = toX(origin.cumDistM);
-            const oy = toY(origin.elevationM);
-            let lastLblX = -999;
+            const toSvgAnchor = (align: 'left' | 'center' | 'right'): 'start' | 'middle' | 'end' =>
+              align === 'left' ? 'start' : align === 'right' ? 'end' : 'middle';
 
             return (
               <g>
@@ -865,69 +877,70 @@ export const PrordrFieldbookPanel: React.FC<PrordrFieldbookPanelProps> = memo(({
                 />
                 <polyline fill="none" stroke="#38BDF8" strokeWidth={2.5} points={linePts} />
 
-                {/* Ícone simples de Estação Total sobre tripé apenas na origem E0 (0,00 m) */}
-                <g>
-                  <line x1={ox - 7} y1={oy} x2={ox} y2={oy - 14} stroke="#CBD5E1" strokeWidth={1.5} />
-                  <line x1={ox + 7} y1={oy} x2={ox} y2={oy - 14} stroke="#CBD5E1" strokeWidth={1.5} />
-                  <line x1={ox} y1={oy} x2={ox} y2={oy - 14} stroke="#CBD5E1" strokeWidth={1.2} />
-                  <rect x={ox - 5} y={oy - 21} width={10} height={7} rx={1.2} fill="#FACC15" stroke="#0F172A" strokeWidth={1} />
-                </g>
+                {/* Ícone de Estação Total sobre tripé exclusivamente nos pontos da coluna Estação */}
+                {stationItems.map((st) => (
+                  <g
+                    key={`pr-station-${st.node.index}-${st.node.label}`}
+                    data-station-icon={st.node.label}
+                  >
+                    <line x1={st.x - 7} y1={st.y} x2={st.x} y2={st.y - 14} stroke="#CBD5E1" strokeWidth={1.5} />
+                    <line x1={st.x + 7} y1={st.y} x2={st.x} y2={st.y - 14} stroke="#CBD5E1" strokeWidth={1.5} />
+                    <line x1={st.x} y1={st.y} x2={st.x} y2={st.y - 14} stroke="#CBD5E1" strokeWidth={1.2} />
+                    <rect x={st.x - 5} y={st.y - 21} width={10} height={7} rx={1.2} fill="#FACC15" stroke="#0F172A" strokeWidth={1} />
+                  </g>
+                ))}
 
                 {/* Pontos numerados com linhas tracejadas verticais até o eixo X */}
-                {profileNodes.map((n, idx) => {
-                  const px = toX(n.cumDistM);
-                  const py = toY(n.elevationM);
-                  const stagger = Math.abs(px - lastLblX) < 62 ? (idx % 2 === 0 ? 0 : 18) : 0;
-                  lastLblX = px;
-                  const anchorAlign: 'start' | 'middle' | 'end' =
-                    px <= plotLeft + 26 ? 'start' : px >= plotRight - 26 ? 'end' : 'middle';
+                {items.map((it) => {
+                  const topAnchor = toSvgAnchor(it.topAlign);
+                  const bottomAnchor = toSvgAnchor(it.bottomAlign);
                   return (
-                    <g key={`pr-node-${n.index}-${n.label}`}>
+                    <g key={`pr-node-${it.node.index}-${it.node.label}`}>
                       <line
-                        x1={px}
-                        y1={py}
-                        x2={px}
+                        x1={it.x}
+                        y1={it.y}
+                        x2={it.x}
                         y2={plotBottom}
                         stroke="#64748B"
                         strokeWidth={0.9}
                         strokeDasharray="3 3"
                       />
                       <circle
-                        cx={px}
-                        cy={py}
+                        cx={it.x}
+                        cy={it.y}
                         r={4.2}
-                        fill={n.isOriginStation ? '#F59E0B' : '#38BDF8'}
+                        fill={it.node.isOccupiedStation ? '#F59E0B' : '#38BDF8'}
                         stroke="#0F172A"
                         strokeWidth={1.1}
                       />
                       <text
-                        x={px}
-                        y={Math.max(14, py - (n.isOriginStation ? 26 : 9) - stagger * 0.4)}
-                        textAnchor={anchorAlign}
+                        x={it.topLabelX}
+                        y={it.topLabelY}
+                        textAnchor={topAnchor}
                         fontSize={8}
                         fontWeight="bold"
                         fill="#F8FAFC"
                       >
-                        {`${n.index}. ${n.label}`}
+                        {`${it.node.index}. ${it.node.label}`}
                       </text>
                       <text
-                        x={px}
-                        y={plotBottom + 14 + stagger}
-                        textAnchor={anchorAlign}
+                        x={it.bottomLabelX}
+                        y={plotBottom + 14 + it.bottomStaggerY}
+                        textAnchor={bottomAnchor}
                         fontSize={7.6}
                         fontWeight="bold"
                         fill="#E2E8F0"
                       >
-                        {`${n.cumDistM.toFixed(2)}m`}
+                        {`${it.node.cumDistM.toFixed(2)}m`}
                       </text>
                       <text
-                        x={px}
-                        y={plotBottom + 24 + stagger}
-                        textAnchor={anchorAlign}
+                        x={it.bottomLabelX}
+                        y={plotBottom + 24 + it.bottomStaggerY}
+                        textAnchor={bottomAnchor}
                         fontSize={6.8}
                         fill="#94A3B8"
                       >
-                        {`${n.elevationM.toFixed(2)}m | Z:${n.zenithDms}`}
+                        {`${it.node.elevationM.toFixed(2)}m | Z:${it.node.zenithDms}`}
                       </text>
                     </g>
                   );
