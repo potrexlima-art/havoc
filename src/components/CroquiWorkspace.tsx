@@ -134,6 +134,8 @@ import { latLngToUtm, utmDistanceM, utmToLatLng } from '../lib/coords';
 import {
   clientDeltaToSvgDelta,
   clientPointToSvgCoords,
+  mapRectPointWithMeet,
+  type RectLike,
 } from '../lib/svgCoords';
 import {
   CemigBlockSymbol,
@@ -1611,6 +1613,105 @@ const CroquiBottomSpansBar = memo<CroquiBottomSpansBarProps>(({
   );
 });
 
+interface FastRotationSliderProps {
+  value: number;
+  min: number;
+  max: number;
+  onLiveInput: (deg: number) => void;
+  onCommit: (deg: number) => void;
+  accentClass?: string;
+  title?: string;
+}
+
+const FastRotationSlider = memo<FastRotationSliderProps>(
+  ({
+    value,
+    min,
+    max,
+    onLiveInput,
+    onCommit,
+    accentClass = 'accent-sky-400',
+    title,
+  }) => {
+    const [draft, setDraft] = useState<number>(value);
+    const draggingRef = useRef(false);
+    const rafRef = useRef<number | null>(null);
+    const latestRef = useRef<number>(value);
+
+    useEffect(() => {
+      if (!draggingRef.current) {
+        setDraft(value);
+        latestRef.current = value;
+      }
+    }, [value]);
+
+    useEffect(
+      () => () => {
+        if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      },
+      [],
+    );
+
+    const scheduleLive = (deg: number) => {
+      latestRef.current = deg;
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null;
+        onLiveInput(latestRef.current);
+      });
+    };
+
+    const flushCommit = (deg?: number) => {
+      draggingRef.current = false;
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      const finalDeg = deg ?? latestRef.current;
+      setDraft(finalDeg);
+      onCommit(finalDeg);
+    };
+
+    return (
+      <input
+        type="range"
+        min={min}
+        max={max}
+        value={draft}
+        onPointerDown={() => {
+          draggingRef.current = true;
+        }}
+        onTouchStart={() => {
+          draggingRef.current = true;
+        }}
+        onInput={(e) => {
+          const next = Number((e.target as HTMLInputElement).value);
+          setDraft(next);
+          scheduleLive(next);
+        }}
+        onChange={(e) => {
+          const next = Number(e.target.value);
+          setDraft(next);
+          if (draggingRef.current) {
+            scheduleLive(next);
+          } else {
+            flushCommit(next);
+          }
+        }}
+        onPointerUp={() => flushCommit()}
+        onMouseUp={() => flushCommit()}
+        onTouchEnd={() => flushCommit()}
+        onTouchCancel={() => flushCommit()}
+        onBlur={() => {
+          if (draggingRef.current) flushCommit();
+        }}
+        className={`w-24 ${accentClass}`}
+        title={title}
+      />
+    );
+  },
+);
+
 export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
   project,
   points,
@@ -1664,7 +1765,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
   onToggleRepeatLastSpanContinuous,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const mirrorSvgRef = useRef<SVGSVGElement | null>(null);
   const svgFrameRef = useRef<HTMLDivElement | null>(null);
+  const viewportContainerRef = useRef<HTMLDivElement | null>(null);
+  const cameraStageRef = useRef<HTMLDivElement | null>(null);
+  const mirrorCameraStageRef = useRef<HTMLDivElement | null>(null);
   const [canvasBox, setCanvasBox] = useState<{ width: number; height: number }>({
     width: 0,
     height: 0,
@@ -1739,6 +1844,16 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
   const setInteractingState = useCallback((active: boolean) => {
     if (isInteractingRef.current === active) return;
     isInteractingRef.current = active;
+    if (viewportContainerRef.current) {
+      viewportContainerRef.current.classList.toggle(
+        'croqui-viewport-interacting',
+        active,
+      );
+      viewportContainerRef.current.setAttribute(
+        'data-croqui-interacting',
+        active ? 'true' : 'false',
+      );
+    }
     setIsInteracting(active);
     if (active) beginAppInteraction();
     else endAppInteraction();
@@ -1810,6 +1925,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     startPanN: number;
     startMidSvgX: number;
     startMidSvgY: number;
+    startMidClientX: number;
+    startMidClientY: number;
+    startRect: RectLike;
+    svgPerPxX: number;
+    svgPerPxY: number;
     lastScale: number;
     lastDxSvg: number;
     lastDySvg: number;
@@ -1822,10 +1942,14 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     startY: number;
     startPanE: number;
     startPanN: number;
+    svgPerPxX: number;
+    svgPerPxY: number;
     lastDxSvg: number;
     lastDySvg: number;
     moved: boolean;
   } | null>(null);
+  const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
+  const justPannedOrZoomedRef = useRef(false);
   const poleDragRef = useRef<{
     active: boolean;
     pointId: string;
@@ -1869,7 +1993,26 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     latestDeg?: number;
     moved: boolean;
   } | null>(null);
-  const TOUCH_DRAG_THRESHOLD_PX = 7;
+  const TOUCH_DRAG_THRESHOLD_PX = 9;
+  const wasDragGesture = (ev?: React.MouseEvent): boolean => {
+    if (
+      dragRef.current?.moved ||
+      justPannedOrZoomedRef.current ||
+      justDraggedPoleRef.current ||
+      justDraggedLabelRef.current ||
+      justManipulatedBlockRef.current
+    ) {
+      return true;
+    }
+    if (ev && pointerDownPosRef.current) {
+      const dist = Math.hypot(
+        ev.clientX - pointerDownPosRef.current.x,
+        ev.clientY - pointerDownPosRef.current.y,
+      );
+      if (dist >= TOUCH_DRAG_THRESHOLD_PX) return true;
+    }
+    return false;
+  };
   const freehandRef = useRef<{
     active: boolean;
     points: VectorDrawingPoint[];
@@ -4349,7 +4492,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
   };
 
   const handleSvgBackgroundClick = async (e: React.MouseEvent<SVGSVGElement>) => {
-    if (dragRef.current?.moved || justDraggedLabelRef.current || justManipulatedBlockRef.current) return;
+    if (wasDragGesture(e)) return;
     if (!svgRef.current) return;
     const { x: svgX, y: svgY } = clientPointToSvgCoords(
       svgRef.current,
@@ -4522,16 +4665,35 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = requestAnimationFrame(() => {
         rafIdRef.current = null;
-        if (cameraLayerRef.current) {
-          cameraLayerRef.current.setAttribute('transform', transformStr);
+        if (cameraStageRef.current) {
+          cameraStageRef.current.style.transform = transformStr;
         }
-        if (mirrorCameraLayerRef.current) {
-          mirrorCameraLayerRef.current.setAttribute('transform', transformStr);
+        if (mirrorCameraStageRef.current) {
+          mirrorCameraStageRef.current.style.transform = transformStr;
         }
       });
     },
     [],
   );
+
+  const clearCameraStageTransform = useCallback(() => {
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    if (cameraStageRef.current) {
+      cameraStageRef.current.style.transform = '';
+    }
+    if (mirrorCameraStageRef.current) {
+      mirrorCameraStageRef.current.style.transform = '';
+    }
+    if (cameraLayerRef.current) {
+      cameraLayerRef.current.removeAttribute('transform');
+    }
+    if (mirrorCameraLayerRef.current) {
+      mirrorCameraLayerRef.current.removeAttribute('transform');
+    }
+  }, []);
 
   const scheduleElementTransform = useCallback(
     (
@@ -4605,13 +4767,20 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       return;
     }
     if (!isMiddleMouseOrSpacePan && tool !== 'SELECT' && tool !== 'MANUAL_CROSSHAIR') return;
+    pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
     if (e.button === 1) e.preventDefault();
+    const targetSvg = e.currentTarget || svgRef.current;
+    const unitDelta = targetSvg
+      ? clientDeltaToSvgDelta(targetSvg, 1, 1, W, H)
+      : { dx: 1, dy: 1 };
     dragRef.current = {
       active: true,
       startX: e.clientX,
       startY: e.clientY,
       startPanE: cameraRef.current.panDE,
       startPanN: cameraRef.current.panDN,
+      svgPerPxX: unitDelta.dx,
+      svgPerPxY: unitDelta.dy,
       lastDxSvg: 0,
       lastDySvg: 0,
       moved: false,
@@ -4903,22 +5072,20 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     if (!dragRef.current?.active) return;
     const dxPx = e.clientX - dragRef.current.startX;
     const dyPx = e.clientY - dragRef.current.startY;
-    if (Math.hypot(dxPx, dyPx) > 4) {
+    if (!dragRef.current.moved) {
+      if (Math.hypot(dxPx, dyPx) < TOUCH_DRAG_THRESHOLD_PX) {
+        return;
+      }
       dragRef.current.moved = true;
       setInteractingState(true);
     }
-    const { dx: dxSvg, dy: dySvg } = clientDeltaToSvgDelta(
-      svgEl,
-      dxPx,
-      dyPx,
-      W,
-      H,
-    );
+    const dxSvg = dxPx * dragRef.current.svgPerPxX;
+    const dySvg = dyPx * dragRef.current.svgPerPxY;
     dragRef.current.lastDxSvg = dxSvg;
     dragRef.current.lastDySvg = dySvg;
     cameraRef.current.panDE = dragRef.current.startPanE - dxSvg / proj.scalePxPerM;
     cameraRef.current.panDN = dragRef.current.startPanN + dySvg / proj.scalePxPerM;
-    scheduleCameraTransform(`translate(${dxSvg.toFixed(2)}, ${dySvg.toFixed(2)})`);
+    scheduleCameraTransform(`translate3d(${dxPx.toFixed(2)}px, ${dyPx.toFixed(2)}px, 0)`);
   };
 
   const handlePointerUp = () => {
@@ -5179,13 +5346,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     if (dragRef.current) {
       const wasMoved = dragRef.current.moved;
       dragRef.current.active = false;
-      if (cameraLayerRef.current) {
-        cameraLayerRef.current.removeAttribute('transform');
-      }
-      if (mirrorCameraLayerRef.current) {
-        mirrorCameraLayerRef.current.removeAttribute('transform');
-      }
+      clearCameraStageTransform();
       if (wasMoved) {
+        justPannedOrZoomedRef.current = true;
+        setTimeout(() => {
+          justPannedOrZoomedRef.current = false;
+        }, 180);
         setPanUtm({
           dE: cameraRef.current.panDE,
           dN: cameraRef.current.panDN,
@@ -5204,12 +5370,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     if (e.touches.length === 2 && svgEl) {
       // Cancel single-pointer pan so 2-finger pinch takes over cleanly
       if (dragRef.current) dragRef.current.active = false;
+      clearCameraStageTransform();
       const t0 = e.touches[0];
       const t1 = e.touches[1];
       const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
       const midClientX = (t0.clientX + t1.clientX) / 2;
       const midClientY = (t0.clientY + t1.clientY) / 2;
-      const midSvg = clientPointToSvgCoords(svgEl, midClientX, midClientY, W, H);
+      const frameRect = (svgFrameRef.current ?? svgEl).getBoundingClientRect();
+      const unitDelta = clientDeltaToSvgDelta(svgEl, 1, 1, W, H);
+      const midSvg = mapRectPointWithMeet(midClientX, midClientY, frameRect, W, H);
       pinchRef.current = {
         active: true,
         startDist: Math.max(10, dist),
@@ -5218,6 +5387,16 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
         startPanN: cameraRef.current.panDN,
         startMidSvgX: midSvg.x,
         startMidSvgY: midSvg.y,
+        startMidClientX: midClientX,
+        startMidClientY: midClientY,
+        startRect: {
+          left: frameRect.left,
+          top: frameRect.top,
+          width: frameRect.width,
+          height: frameRect.height,
+        },
+        svgPerPxX: unitDelta.dx,
+        svgPerPxY: unitDelta.dy,
         lastScale: 1,
         lastDxSvg: 0,
         lastDySvg: 0,
@@ -5227,51 +5406,55 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
   };
 
   const handleTouchMove = (e: React.TouchEvent<SVGSVGElement>) => {
-    const svgEl = e.currentTarget || svgRef.current;
-    if (!pinchRef.current?.active || e.touches.length < 2 || !svgEl) return;
+    if (!pinchRef.current?.active || e.touches.length < 2) return;
     const t0 = e.touches[0];
     const t1 = e.touches[1];
     const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
     const midClientX = (t0.clientX + t1.clientX) / 2;
     const midClientY = (t0.clientY + t1.clientY) / 2;
-    const midSvg = clientPointToSvgCoords(svgEl, midClientX, midClientY, W, H);
     const rawScale = dist / pinchRef.current.startDist;
     const clampedZoom = Math.max(
       0.2,
       Math.min(15, Number((pinchRef.current.startZoom * rawScale).toFixed(2))),
     );
     const effectiveScale = clampedZoom / pinchRef.current.startZoom;
-    const dxSvg = midSvg.x - pinchRef.current.startMidSvgX;
-    const dySvg = midSvg.y - pinchRef.current.startMidSvgY;
+    const dxClient = midClientX - pinchRef.current.startMidClientX;
+    const dyClient = midClientY - pinchRef.current.startMidClientY;
+    const dxSvg = dxClient * pinchRef.current.svgPerPxX;
+    const dySvg = dyClient * pinchRef.current.svgPerPxY;
     pinchRef.current.lastScale = effectiveScale;
     pinchRef.current.lastDxSvg = dxSvg;
     pinchRef.current.lastDySvg = dySvg;
+    const px = pinchRef.current.startMidSvgX;
+    const py = pinchRef.current.startMidSvgY;
+    const baseScale = Math.max(1e-4, proj.scalePxPerM);
     cameraRef.current.zoom = clampedZoom;
     cameraRef.current.panDE =
-      pinchRef.current.startPanE - dxSvg / (proj.scalePxPerM * effectiveScale);
+      pinchRef.current.startPanE +
+      ((px - DRAW_W / 2) * (1 - 1 / effectiveScale)) / baseScale -
+      dxSvg / (baseScale * effectiveScale);
     cameraRef.current.panDN =
-      pinchRef.current.startPanN + dySvg / (proj.scalePxPerM * effectiveScale);
+      pinchRef.current.startPanN -
+      ((py - H / 2) * (1 - 1 / effectiveScale)) / baseScale +
+      dySvg / (baseScale * effectiveScale);
 
-    const px = pinchRef.current.startMidSvgX.toFixed(2);
-    const py = pinchRef.current.startMidSvgY.toFixed(2);
+    const originX = pinchRef.current.startMidClientX - pinchRef.current.startRect.left;
+    const originY = pinchRef.current.startMidClientY - pinchRef.current.startRect.top;
+    const tx = dxClient + originX * (1 - effectiveScale);
+    const ty = dyClient + originY * (1 - effectiveScale);
     scheduleCameraTransform(
-      `translate(${dxSvg.toFixed(2)}, ${dySvg.toFixed(2)}) translate(${px}, ${py}) scale(${effectiveScale.toFixed(4)}) translate(-${px}, -${py})`,
+      `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${effectiveScale.toFixed(4)})`,
     );
   };
 
   const handleTouchEnd = (e: React.TouchEvent<SVGSVGElement>) => {
     if (pinchRef.current?.active && e.touches.length < 2) {
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
-      if (cameraLayerRef.current) {
-        cameraLayerRef.current.removeAttribute('transform');
-      }
-      if (mirrorCameraLayerRef.current) {
-        mirrorCameraLayerRef.current.removeAttribute('transform');
-      }
+      clearCameraStageTransform();
       pinchRef.current = null;
+      justPannedOrZoomedRef.current = true;
+      setTimeout(() => {
+        justPannedOrZoomedRef.current = false;
+      }, 180);
       setZoom(cameraRef.current.zoom);
       setPanUtm({
         dE: cameraRef.current.panDE,
@@ -5296,11 +5479,17 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     let pivotX = DRAW_W / 2;
     let pivotY = H / 2;
     const svgEl = e.currentTarget || svgRef.current;
-    if (svgEl) {
-      const pt = clientPointToSvgCoords(svgEl, e.clientX, e.clientY, W, H);
+    const frameEl = svgFrameRef.current ?? svgEl;
+    let originX = frameEl ? frameEl.clientWidth / 2 : DRAW_W / 2;
+    let originY = frameEl ? frameEl.clientHeight / 2 : H / 2;
+    if (frameEl) {
+      const frameRect = frameEl.getBoundingClientRect();
+      const pt = mapRectPointWithMeet(e.clientX, e.clientY, frameRect, W, H);
       if (pt.x >= 0 && pt.x <= DRAW_W && pt.y >= 0 && pt.y <= H) {
         pivotX = pt.x;
         pivotY = pt.y;
+        originX = e.clientX - frameRect.left;
+        originY = e.clientY - frameRect.top;
       }
     }
     const stepScale = nextZoom / Math.max(0.1, prevZoom);
@@ -5313,20 +5502,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
 
     wheelScaleRef.current = Number((nextZoom / zoom).toFixed(4));
     setInteractingState(true);
-    const px = pivotX.toFixed(2);
-    const py = pivotY.toFixed(2);
+    const tx = originX * (1 - wheelScaleRef.current);
+    const ty = originY * (1 - wheelScaleRef.current);
     scheduleCameraTransform(
-      `translate(${px}, ${py}) scale(${wheelScaleRef.current}) translate(-${px}, -${py})`,
+      `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${wheelScaleRef.current})`,
     );
     if (wheelTimerRef.current) clearTimeout(wheelTimerRef.current);
     wheelTimerRef.current = setTimeout(() => {
       wheelTimerRef.current = null;
-      if (cameraLayerRef.current) {
-        cameraLayerRef.current.removeAttribute('transform');
-      }
-      if (mirrorCameraLayerRef.current) {
-        mirrorCameraLayerRef.current.removeAttribute('transform');
-      }
+      clearCameraStageTransform();
       wheelScaleRef.current = 1;
       setZoom(cameraRef.current.zoom);
       setPanUtm({
@@ -6638,13 +6822,21 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                 <span className="font-mono text-[11px] bg-slate-800 px-1.5 py-0.5 rounded">
                   {curDeg}° • {Math.round(curScale * 100)}%
                 </span>
-                <input
-                  type="range"
+                <FastRotationSlider
                   min={0}
                   max={359}
                   value={curDeg}
-                  onChange={(e) => applyDeg(Number(e.target.value))}
-                  className="w-24 accent-amber-500"
+                  onLiveInput={(deg) => {
+                    schedulePointerState({
+                      rotating: {
+                        type: selectedBlock.type,
+                        id: selectedBlock.id,
+                        deg,
+                      },
+                    });
+                  }}
+                  onCommit={(deg) => applyDeg(deg)}
+                  accentClass="accent-amber-500"
                   title="Ângulo de rotação em graus"
                 />
                 <input
@@ -7195,17 +7387,40 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               </div>
               <div className="flex items-center gap-1.5 border-l border-slate-700 pl-2">
                 <span className="text-[10px] text-slate-400 font-bold">Rotação:</span>
-                <input
-                  type="range"
+                <FastRotationSlider
                   min={-180}
                   max={180}
                   value={curRot}
-                  onChange={(e) =>
+                  onLiveInput={(deg) => {
+                    const applyDomRot = (root: SVGSVGElement | null) => {
+                      if (!root) return;
+                      root
+                        .querySelectorAll<SVGGElement>(
+                          `[data-label-rot-key="${selectedLabelKey}"]`,
+                        )
+                        .forEach((el) => {
+                          const prefix = el.getAttribute('data-rot-prefix') ?? '';
+                          const pivot = el.getAttribute('data-rot-pivot') ?? '';
+                          const suffix = el.getAttribute('data-rot-suffix') ?? '';
+                          const rotStr = pivot
+                            ? `rotate(${deg}, ${pivot})`
+                            : `rotate(${deg})`;
+                          el.setAttribute(
+                            'transform',
+                            [prefix, rotStr, suffix].filter(Boolean).join(' '),
+                          );
+                        });
+                    };
+                    applyDomRot(svgRef.current);
+                    applyDomRot(mirrorSvgRef.current);
+                  }}
+                  onCommit={(deg) =>
                     updateLabelStyle(selectedLabelKey, {
-                      rotation: Number(e.target.value),
+                      rotation: deg,
                     })
                   }
-                  className="w-24 accent-sky-400"
+                  accentClass="accent-sky-400"
+                  title="Rotação manual do rótulo"
                 />
                 <input
                   type="number"
@@ -7280,6 +7495,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
 
       {/* Interactive Georeferenced SVG Croqui Sheet */}
       <div
+        ref={viewportContainerRef}
         data-croqui-interacting={isInteracting ? 'true' : 'false'}
         className={`relative flex-1 min-h-0 w-full h-full bg-slate-950 ${
           basemapMode === 'DUAL_SPLIT'
@@ -7305,7 +7521,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               <span className="opacity-75">Desenhe ruas/lotes aqui →</span>
             </div>
           )}
-          <div ref={svgFrameRef} className="relative flex-1 min-h-0 w-full h-full">
+          <div ref={svgFrameRef} className="relative flex-1 min-h-0 w-full h-full overflow-hidden">
             <button
               type="button"
               onPointerDown={(e) => e.stopPropagation()}
@@ -7477,6 +7693,16 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                 </div>
               </aside>
             )}
+            <div
+              ref={cameraStageRef}
+              className="w-full h-full"
+              style={{
+                transformOrigin: '0 0',
+                willChange: 'transform',
+                backfaceVisibility: 'hidden',
+                WebkitBackfaceVisibility: 'hidden',
+              }}
+            >
             <svg
               ref={svgRef}
               viewBox={`0 0 ${W} ${H}`}
@@ -7486,6 +7712,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               onDoubleClick={handleSvgDoubleClick}
               onMouseDown={(e) => {
                 if (e.button === 1) e.preventDefault();
+              }}
+              onPointerDownCapture={(e) => {
+                pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
               }}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
@@ -7499,6 +7728,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               onTouchStart={handleTouchStart}
               onTouchMove={handleTouchMove}
               onTouchEnd={handleTouchEnd}
+              onTouchCancel={handleTouchEnd}
               onWheel={handleWheel}
               className={`havoc-gpu-layer havoc-croqui-canvas block w-full h-full select-none touch-none ${
                 basemapMode === 'DUAL_SPLIT'
@@ -8213,7 +8443,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                 <g
                   key={sp.id}
                   onClick={(ev) => {
-                    if (isDrawingOrPlacingTool) return;
+                    if (isDrawingOrPlacingTool || wasDragGesture(ev)) {
+                      ev.stopPropagation();
+                      return;
+                    }
                     ev.stopPropagation();
                     openSpanEditor(sp);
                   }}
@@ -8474,6 +8707,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                     return (
                   <g data-drag-target={`label-span:${sp.id}`}>
                     <g
+                      data-label-rot-key={`span:${sp.id}`}
+                      data-rot-prefix={`translate(${lx},${ly})`}
+                      data-rot-suffix={`scale(${infoBlockScale})`}
                       transform={`translate(${lx},${ly}) rotate(${effSpanRot}) scale(${infoBlockScale})`}
                       onPointerDown={(ev) =>
                         startLabelDrag(
@@ -8486,7 +8722,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         )
                       }
                       onClick={(ev) => {
-                        if (justDraggedLabelRef.current) {
+                        if (wasDragGesture(ev)) {
                           ev.stopPropagation();
                           return;
                         }
@@ -8793,7 +9029,10 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                             labelBoxBg={labelBoxBg}
                             showLabel={false}
                             onClick={(ev) => {
-                              if (isDrawingOrPlacingTool) return;
+                              if (isDrawingOrPlacingTool || wasDragGesture(ev)) {
+                                ev.stopPropagation();
+                                return;
+                              }
                               ev.stopPropagation();
                               setEditingFence(fn);
                             }}
@@ -8835,6 +9074,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         return (
                       <g data-drag-target={`label-${fenceLblKey}`}>
                         <g
+                          data-label-rot-key={fenceLblKey}
+                          data-rot-prefix={`translate(${fenceLblPos.x},${fenceLblPos.y})`}
+                          data-rot-suffix={`scale(${infoBlockScale})`}
                           transform={`translate(${fenceLblPos.x},${fenceLblPos.y}) rotate(${effFenceRot}) scale(${infoBlockScale})`}
                           onPointerDown={(ev) =>
                             startLabelDrag(
@@ -8847,7 +9089,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                             )
                           }
                           onClick={(ev) => {
-                            if (justDraggedLabelRef.current) {
+                            if (wasDragGesture(ev)) {
                               ev.stopPropagation();
                               return;
                             }
@@ -8996,12 +9238,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   )}
                   <g data-drag-target={`label-${cpKey}`}>
                     <g
+                      data-label-rot-key={cpKey}
+                      data-rot-prefix={`translate(${cpLbl.x},${cpLbl.y})`}
+                      data-rot-suffix={`scale(${infoBlockScale})`}
                       transform={`translate(${cpLbl.x},${cpLbl.y}) rotate(${cpRot}) scale(${infoBlockScale})`}
                       onPointerDown={(ev) =>
                         startLabelDrag(ev, cpKey, 0, -7, cpMidE, cpMidN)
                       }
                       onClick={(ev) => {
-                        if (justDraggedLabelRef.current) {
+                        if (wasDragGesture(ev)) {
                           ev.stopPropagation();
                           return;
                         }
@@ -9146,12 +9391,16 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                     />
                   )}
                   <g
+                    data-label-rot-key={`ann:${ann.id}`}
+                    data-rot-prefix={`translate(${annLbl.x},${annLbl.y})`}
+                    data-rot-pivot={`${-4 + annBoxW / 2}, ${-annFont - 2 + annBoxH / 2}`}
+                    data-rot-suffix={`scale(${infoBlockScale})`}
                     transform={`translate(${annLbl.x},${annLbl.y}) rotate(${annRot}, ${-4 + annBoxW / 2}, ${-annFont - 2 + annBoxH / 2}) scale(${infoBlockScale})`}
                     onPointerDown={(ev) =>
                       startLabelDrag(ev, `ann:${ann.id}`, 0, 0, ann.lat, ann.lng)
                     }
                     onClick={(ev) => {
-                      if (isDrawingOrPlacingTool || justDraggedLabelRef.current) {
+                      if (isDrawingOrPlacingTool || wasDragGesture(ev)) {
                         ev.stopPropagation();
                         return;
                       }
@@ -9247,7 +9496,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   onClick={(ev) => {
                     if (isFreeDrawingTool) return;
                     ev.stopPropagation();
-                    if (justDraggedPoleRef.current || justManipulatedBlockRef.current) return;
+                    if (wasDragGesture(ev)) return;
                     handlePoleClick(pt);
                   }}
                   onDoubleClick={(ev) => {
@@ -9406,6 +9655,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         const topoRot = getLabelStyle(`pole:${pt.id}`).rotation ?? 0;
                         return (
                       <g
+                        data-label-rot-key={`pole:${pt.id}`}
+                        data-rot-prefix={`translate(${lx},${ly}) scale(${infoBlockScale})`}
                         transform={`translate(${lx},${ly}) scale(${infoBlockScale})${topoRot ? ` rotate(${topoRot})` : ''}`}
                         pointerEvents={tool === 'SELECT' && onUpdateProjectCroquiSettings ? 'auto' : 'none'}
                         onPointerDown={(ev) =>
@@ -9419,7 +9670,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           )
                         }
                         onClick={(ev) => {
-                          if (justDraggedLabelRef.current) ev.stopPropagation();
+                          if (wasDragGesture(ev)) ev.stopPropagation();
                         }}
                         className={
                           tool === 'SELECT' && onUpdateProjectCroquiSettings
@@ -9484,6 +9735,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                             : 'start';
                       return (
                     <g
+                      data-label-rot-key={`pole:${pt.id}`}
+                      data-rot-prefix={`translate(${lx},${ly}) scale(${infoBlockScale})`}
+                      data-rot-pivot={`${boxW / 2}, ${boxH / 2}`}
                       transform={`translate(${lx},${ly}) scale(${infoBlockScale}) rotate(${poleRot}, ${boxW / 2}, ${boxH / 2})`}
                       pointerEvents={tool === 'SELECT' && onUpdateProjectCroquiSettings ? 'auto' : 'none'}
                       onPointerDown={(ev) =>
@@ -9497,7 +9751,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         )
                       }
                       onClick={(ev) => {
-                        if (justDraggedLabelRef.current) {
+                        if (wasDragGesture(ev)) {
                           ev.stopPropagation();
                           return;
                         }
@@ -9597,7 +9851,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                             startLabelDrag(ev, `curb:${pt.id}`, 14, 22, effE, effN)
                           }
                           onClick={(ev) => {
-                            if (justDraggedLabelRef.current) ev.stopPropagation();
+                            if (wasDragGesture(ev)) ev.stopPropagation();
                           }}
                           className={
                             tool === 'SELECT' && onUpdateProjectCroquiSettings
@@ -9682,13 +9936,16 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           />
                         )}
                         <g
+                          data-label-rot-key={`ip:${pt.id}`}
+                          data-rot-prefix={`translate(${ix},${iy}) scale(${infoBlockScale})`}
+                          data-rot-pivot={`${pillW / 2}, 7.5`}
                           transform={`translate(${ix},${iy}) scale(${infoBlockScale}) rotate(${ipRot}, ${pillW / 2}, 7.5)`}
                           pointerEvents={tool === 'SELECT' && onUpdateProjectCroquiSettings ? 'auto' : 'none'}
                           onPointerDown={(ev) =>
                             startLabelDrag(ev, `ip:${pt.id}`, -32, -24, effE, effN)
                           }
                           onClick={(ev) => {
-                            if (justDraggedLabelRef.current) {
+                            if (wasDragGesture(ev)) {
                               ev.stopPropagation();
                               return;
                             }
@@ -10121,7 +10378,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   onClick={(ev) => {
                     if (isDrawingOrPlacingTool) return;
                     ev.stopPropagation();
-                    if (justManipulatedBlockRef.current) return;
+                    if (wasDragGesture(ev)) return;
                     if (tool === 'ERASE_DRAWING' && onDeleteCemigBlock) {
                       void onDeleteCemigBlock(blk.id);
                       return;
@@ -10259,7 +10516,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       onClick={(ev) => {
                         if (isDrawingOrPlacingTool) return;
                         ev.stopPropagation();
-                        if (justDraggedLabelRef.current) return;
+                        if (wasDragGesture(ev)) return;
                         setTool('SELECT');
                         setSelectedBlock({ type: 'MANUAL', id: blk.id });
                       }}
@@ -10876,6 +11133,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
             />
           )}
         </svg>
+            </div>
           </div>
         </div>
 
@@ -10895,10 +11153,25 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                 Exportar em Modo CAD Limpo
               </button>
             </div>
+            <div className="relative flex-1 min-h-0 w-full h-full overflow-hidden rounded-lg border border-slate-500">
+            <div
+              ref={mirrorCameraStageRef}
+              className="w-full h-full"
+              style={{
+                transformOrigin: '0 0',
+                willChange: 'transform',
+                backfaceVisibility: 'hidden',
+                WebkitBackfaceVisibility: 'hidden',
+              }}
+            >
             <svg
+              ref={mirrorSvgRef}
               viewBox={`0 0 ${W} ${H}`}
               data-interacting={isInteracting ? 'true' : 'false'}
               shapeRendering={isInteracting ? 'optimizeSpeed' : 'geometricPrecision'}
+              onPointerDownCapture={(e) => {
+                pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
+              }}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
@@ -10911,8 +11184,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               onTouchStart={handleTouchStart}
               onTouchMove={handleTouchMove}
               onTouchEnd={handleTouchEnd}
+              onTouchCancel={handleTouchEnd}
               onWheel={handleWheel}
-              className="havoc-gpu-layer havoc-croqui-canvas block w-full h-full rounded-lg border border-slate-500 select-none touch-none"
+              className="havoc-gpu-layer havoc-croqui-canvas block w-full h-full select-none touch-none"
               style={{
                 background: '#FFFFFF',
                 touchAction: 'none',
@@ -11378,6 +11652,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                                 : 'start';
                           return (
                         <g
+                          data-label-rot-key={`pole:${pt.id}`}
+                          data-rot-prefix={`translate(${lx},${ly}) scale(${infoBlockScale})`}
+                          data-rot-pivot={`${mBoxW / 2}, ${mBoxH / 2}`}
                           transform={`translate(${lx},${ly}) scale(${infoBlockScale}) rotate(${mPoleRot}, ${mBoxW / 2}, ${mBoxH / 2})`}
                           onPointerDown={(ev) =>
                             startLabelDrag(
@@ -11463,6 +11740,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                               />
                             )}
                             <g
+                              data-label-rot-key={`ip:${pt.id}`}
+                              data-rot-prefix={`translate(${lumLbl.dx},${lumLbl.dy}) scale(${infoBlockScale})`}
+                              data-rot-pivot={`${mPillW / 2}, 7.5`}
                               transform={`translate(${lumLbl.dx},${lumLbl.dy}) scale(${infoBlockScale}) rotate(${mIpRot}, ${mPillW / 2}, 7.5)`}
                               onPointerDown={(ev) =>
                                 startLabelDrag(ev, `ip:${pt.id}`, -32, -24, pt.easting, pt.northing)
@@ -11789,6 +12069,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                 />
               )}
             </svg>
+            </div>
+            </div>
           </div>
         )}
       </div>

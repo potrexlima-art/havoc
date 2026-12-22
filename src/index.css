@@ -68,6 +68,16 @@
   -webkit-backdrop-filter: none !important;
 }
 
+.croqui-viewport-interacting .havoc-croqui-canvas > g,
+.croqui-viewport-interacting .havoc-croqui-canvas > g * {
+  pointer-events: none !important;
+}
+
+.croqui-viewport-interacting .havoc-croqui-canvas {
+  shape-rendering: optimizeSpeed;
+  text-rendering: optimizeSpeed;
+}
+
 .havoc-list-item {
   content-visibility: auto;
   contain-intrinsic-size: auto 160px;
