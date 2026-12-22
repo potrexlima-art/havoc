@@ -162,6 +162,7 @@ import {
 } from '../lib/cemigBlocksCatalog';
 import { resolveNetworkCrossingFlyTapMarker } from '../lib/networkCrossingProfile';
 import {
+  CALIBRATED_POLE_OUTER_RADIUS_PX,
   buildPolylineSvgD,
   buildSmoothSvgPath,
   computeParallelOffsetPolyline,
@@ -1864,6 +1865,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     centerY: number;
     startX: number;
     startY: number;
+    pointerId?: number;
+    latestDeg?: number;
     moved: boolean;
   } | null>(null);
   const TOUCH_DRAG_THRESHOLD_PX = 7;
@@ -3647,13 +3650,23 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
 
   const handleSnapPolesToStreet = async (onlySelectedPoleId?: string) => {
     if (!onMovePoint) return;
+    const safeScalePxPerM = Math.max(0.05, proj.scalePxPerM);
+    const resolvePoleRadiusM = (pt: SurveyPoint): number => {
+      const baseRadiusPx =
+        pt.poleType === 'MADEIRA' ? 8.5 : CALIBRATED_POLE_OUTER_RADIUS_PX;
+      const drawnRadiusPx = baseRadiusPx * effectiveSymbolScale;
+      return Number((drawnRadiusPx / safeScalePxPerM).toFixed(3));
+    };
     const updates = computeSnapPolesToStreetUpdates(
       points,
       vectorDrawings,
       cadData?.roads ?? [],
       project.utmZone,
       project.utmHemisphere,
-      onlySelectedPoleId ? { onlyPointIds: [onlySelectedPoleId] } : undefined,
+      {
+        ...(onlySelectedPoleId ? { onlyPointIds: [onlySelectedPoleId] } : {}),
+        resolvePoleRadiusM,
+      },
     );
     if (updates.length === 0) {
       setSnapshotStatus(
@@ -4660,10 +4673,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     }
 
     if (blockRotateRef.current?.active) {
+      const ROTATE_DRAG_THRESHOLD_PX = 2;
       if (!blockRotateRef.current.moved) {
         const dxRot = e.clientX - blockRotateRef.current.startX;
         const dyRot = e.clientY - blockRotateRef.current.startY;
-        if (Math.hypot(dxRot, dyRot) < TOUCH_DRAG_THRESHOLD_PX) {
+        if (Math.hypot(dxRot, dyRot) < ROTATE_DRAG_THRESHOLD_PX) {
           return;
         }
         blockRotateRef.current.moved = true;
@@ -4689,6 +4703,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       const normDeg = rotationSnap15
         ? (Math.round(rawNorm / 15) * 15) % 360
         : Math.round(rawNorm);
+      blockRotateRef.current.latestDeg = normDeg;
       schedulePointerState({
         rotating: {
           type: blockRotateRef.current.targetType,
@@ -4924,13 +4939,27 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     if (blockRotateRef.current?.active) {
       const activeRot = blockRotateRef.current;
       blockRotateRef.current = null;
+      if (pointerStateRafRef.current !== null) {
+        cancelAnimationFrame(pointerStateRafRef.current);
+        pointerStateRafRef.current = null;
+      }
+      pendingPointerStateRef.current.rotating = undefined;
+      if (activeRot.pointerId !== undefined) {
+        try {
+          svgRef.current?.releasePointerCapture?.(activeRot.pointerId);
+        } catch {
+          // Ignore synthetic events where pointerId is not captured
+        }
+      }
       setInteractingState(false);
-      if (
-        activeRot.moved &&
-        rotatingPreviewDeg &&
+      const finalDeg =
+        activeRot.latestDeg ??
+        (rotatingPreviewDeg &&
         rotatingPreviewDeg.type === activeRot.targetType &&
         rotatingPreviewDeg.id === activeRot.targetId
-      ) {
+          ? rotatingPreviewDeg.deg
+          : undefined);
+      if (activeRot.moved && finalDeg !== undefined) {
         justManipulatedBlockRef.current = true;
         setTimeout(() => {
           justManipulatedBlockRef.current = false;
@@ -4940,7 +4969,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
           if (blk && onUpdateCemigBlock) {
             void onUpdateCemigBlock({
               ...blk,
-              rotationDeg: rotatingPreviewDeg.deg,
+              rotationDeg: finalDeg,
               updatedAt: new Date().toISOString(),
             });
           }
@@ -4950,7 +4979,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
             const existingAnchors = resolvePointGuyingAnchors(targetPt);
             const nextAnchors = existingAnchors.map((anc) =>
               anc.id === activeRot.anchorId
-                ? { ...anc, angleDeg: rotatingPreviewDeg.deg }
+                ? { ...anc, angleDeg: finalDeg }
                 : anc,
             );
             void onUpdatePointBlockTransform(activeRot.targetId, {
@@ -4960,8 +4989,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
           }
         } else if (onUpdatePointBlockTransform) {
           void onUpdatePointBlockTransform(activeRot.targetId, {
-            blockRotationDeg: rotatingPreviewDeg.deg,
-            rotationDeg: rotatingPreviewDeg.deg,
+            blockRotationDeg: finalDeg,
+            rotationDeg: finalDeg,
           });
         }
       }
@@ -5251,7 +5280,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       setInteractingState(false);
       persistCameraDebounced();
     }
-    if (e.touches.length === 0 && labelDragRef.current?.active) {
+    if (e.touches.length === 0 && (labelDragRef.current?.active || blockRotateRef.current?.active)) {
       handlePointerUp();
     }
   };
@@ -6565,6 +6594,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
             : polePt!.blockScale ?? 1;
 
           const applyDeg = (nextDeg: number) => {
+            pendingPointerStateRef.current.rotating = undefined;
+            setRotatingPreviewDeg(null);
             const norm = ((Math.round(nextDeg) % 360) + 360) % 360;
             if (isManual && manualBlk && onUpdateCemigBlock) {
               void onUpdateCemigBlock({
@@ -7463,7 +7494,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               onPointerCancel={handlePointerUp}
               onPointerLeave={() => {
                 setHoverSvgPos(null);
-                if (!labelDragRef.current?.active) handlePointerUp();
+                if (!labelDragRef.current?.active && !blockRotateRef.current?.active) handlePointerUp();
               }}
               onTouchStart={handleTouchStart}
               onTouchMove={handleTouchMove}
@@ -9246,138 +9277,6 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                     />
                   )}
 
-                  {/* Interactive Rotation Knob Handle when this Pole block is selected */}
-                  {selectedBlock?.type === 'POLE' &&
-                    selectedBlock.id === pt.id &&
-                    (() => {
-                      const deg =
-                        rotatingPreviewDeg?.type === 'POLE' &&
-                        rotatingPreviewDeg.id === pt.id
-                          ? rotatingPreviewDeg.deg
-                          : pt.blockRotationDeg ?? 0;
-                      const rad = ((deg - 90) * Math.PI) / 180;
-                      const hx = Math.cos(rad) * 28;
-                      const hy = Math.sin(rad) * 28;
-                      return (
-                        <g data-havoc-ui-only="true">
-                          <line
-                            x1={0}
-                            y1={0}
-                            x2={hx}
-                            y2={hy}
-                            stroke="#FACC15"
-                            strokeWidth={1.3}
-                            strokeDasharray="2 2"
-                          />
-                          <g
-                            className="cursor-grab active:cursor-grabbing"
-                            onPointerDown={(ev) => {
-                              ev.stopPropagation();
-                              blockRotateRef.current = {
-                                active: true,
-                                targetType: 'POLE',
-                                targetId: pt.id,
-                                centerX: x,
-                                centerY: y,
-                                startX: ev.clientX,
-                                startY: ev.clientY,
-                                moved: false,
-                              };
-                            }}
-                          >
-                            <circle
-                              cx={hx}
-                              cy={hy}
-                              r={13}
-                              fill="transparent"
-                              pointerEvents="all"
-                            />
-                            <circle
-                              cx={hx}
-                              cy={hy}
-                              r={6}
-                              fill="#F59E0B"
-                              stroke="#0F172A"
-                              strokeWidth={1.5}
-                            />
-                          </g>
-                          <g transform={`translate(${hx}, ${hy - 12})`} pointerEvents="none">
-                            <rect x={-16} y={-9} width={32} height={13} rx={3} fill="#0F172A" stroke="#F59E0B" strokeWidth={0.8} />
-                            <text x={0} y={1} textAnchor="middle" fontSize={8} fontWeight="bold" fill="#FACC15">
-                              {Math.round(deg)}°
-                            </text>
-                          </g>
-
-                          {/* Alças individuais de rotação 360° para cada Estai (1, 2, 3...) */}
-                          {resolvePointGuyingAnchors(pt).map((anc, ancIdx) => {
-                            const effAng =
-                              rotatingPreviewDeg?.type === 'GUY' &&
-                              rotatingPreviewDeg.id === pt.id &&
-                              rotatingPreviewDeg.anchorId === anc.id
-                                ? rotatingPreviewDeg.deg
-                                : anc.id === 'legacy-guy-1' && !pt.guyingAnchors?.length
-                                  ? anc.angleDeg + (pt.blockRotationDeg ?? 0)
-                                  : anc.angleDeg;
-                            const aRad = (effAng * Math.PI) / 180;
-                            const aDist = 26 + Math.min(18, (anc.lengthM ?? 6) * 1.5);
-                            const ax = Math.cos(aRad) * aDist;
-                            const ay = Math.sin(aRad) * aDist;
-                            return (
-                              <g key={`guy-hdl-${anc.id}`}>
-                                <g
-                                  className="cursor-grab active:cursor-grabbing"
-                                  onPointerDown={(ev) => {
-                                    ev.stopPropagation();
-                                    blockRotateRef.current = {
-                                      active: true,
-                                      targetType: 'GUY',
-                                      targetId: pt.id,
-                                      anchorId: anc.id,
-                                      centerX: x,
-                                      centerY: y,
-                                      startX: ev.clientX,
-                                      startY: ev.clientY,
-                                      moved: false,
-                                    };
-                                  }}
-                                >
-                                  <circle
-                                    cx={ax}
-                                    cy={ay}
-                                    r={13}
-                                    fill="transparent"
-                                    pointerEvents="all"
-                                  />
-                                  <circle
-                                    cx={ax}
-                                    cy={ay}
-                                    r={5.5}
-                                    fill="#38BDF8"
-                                    stroke="#0F172A"
-                                    strokeWidth={1.4}
-                                  />
-                                </g>
-                                <text
-                                  x={ax}
-                                  y={ay - 8}
-                                  textAnchor="middle"
-                                  fontSize={6.8}
-                                  fontWeight="900"
-                                  fill="#38BDF8"
-                                  stroke="#0F172A"
-                                  strokeWidth={2}
-                                  paintOrder="stroke"
-                                  pointerEvents="none"
-                                >
-                                  E{ancIdx + 1} {Math.round(effAng)}°
-                                </text>
-                              </g>
-                            );
-                          })}
-                        </g>
-                      );
-                    })()}
-
                   {/* Leader line if label was offset away to avoid collision or dragged */}
                   {pt.poleType !== 'PONTO_TOPOGRAFICO' &&
                     (layout?.needsLeader || hasCustomOffset) && (
@@ -9839,6 +9738,158 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   })()}
                   </>
                   )}
+
+                  {/* Interactive Rotation Knob Handle rendered on TOP so symbols/labels never block it */}
+                  {selectedBlock?.type === 'POLE' &&
+                    selectedBlock.id === pt.id &&
+                    (() => {
+                      const deg =
+                        rotatingPreviewDeg?.type === 'POLE' &&
+                        rotatingPreviewDeg.id === pt.id
+                          ? rotatingPreviewDeg.deg
+                          : pt.rotationDeg ?? pt.blockRotationDeg ?? 0;
+                      const rad = ((deg - 90) * Math.PI) / 180;
+                      const handleR = Math.max(28, Math.round(28 * effectiveSymbolScale));
+                      const hx = Math.cos(rad) * handleR;
+                      const hy = Math.sin(rad) * handleR;
+                      return (
+                        <g data-havoc-ui-only="true">
+                          <line
+                            x1={0}
+                            y1={0}
+                            x2={hx}
+                            y2={hy}
+                            stroke="#FACC15"
+                            strokeWidth={1.3}
+                            strokeDasharray="2 2"
+                            pointerEvents="none"
+                          />
+                          <g
+                            className="cursor-grab active:cursor-grabbing"
+                            onClick={(ev) => ev.stopPropagation()}
+                            onPointerDown={(ev) => {
+                              ev.stopPropagation();
+                              ev.preventDefault();
+                              try {
+                                svgRef.current?.setPointerCapture?.(ev.pointerId);
+                              } catch {
+                                // Ignore synthetic events
+                              }
+                              blockRotateRef.current = {
+                                active: true,
+                                targetType: 'POLE',
+                                targetId: pt.id,
+                                centerX: x,
+                                centerY: y,
+                                startX: ev.clientX,
+                                startY: ev.clientY,
+                                pointerId: ev.pointerId,
+                                latestDeg: undefined,
+                                moved: false,
+                              };
+                            }}
+                          >
+                            <circle
+                              cx={hx}
+                              cy={hy}
+                              r={13}
+                              fill="transparent"
+                              pointerEvents="all"
+                            />
+                            <circle
+                              cx={hx}
+                              cy={hy}
+                              r={6}
+                              fill="#F59E0B"
+                              stroke="#0F172A"
+                              strokeWidth={1.5}
+                            />
+                          </g>
+                          <g transform={`translate(${hx}, ${hy - 12})`} pointerEvents="none">
+                            <rect x={-16} y={-9} width={32} height={13} rx={3} fill="#0F172A" stroke="#F59E0B" strokeWidth={0.8} />
+                            <text x={0} y={1} textAnchor="middle" fontSize={8} fontWeight="bold" fill="#FACC15">
+                              {Math.round(deg)}°
+                            </text>
+                          </g>
+
+                          {/* Alças individuais de rotação 360° para cada Estai (1, 2, 3...) */}
+                          {resolvePointGuyingAnchors(pt).map((anc, ancIdx) => {
+                            const effAng =
+                              rotatingPreviewDeg?.type === 'GUY' &&
+                              rotatingPreviewDeg.id === pt.id &&
+                              rotatingPreviewDeg.anchorId === anc.id
+                                ? rotatingPreviewDeg.deg
+                                : anc.id === 'legacy-guy-1' && !pt.guyingAnchors?.length
+                                  ? anc.angleDeg + (pt.rotationDeg ?? pt.blockRotationDeg ?? 0)
+                                  : anc.angleDeg;
+                            const aRad = (effAng * Math.PI) / 180;
+                            const aDist = 26 + Math.min(18, (anc.lengthM ?? 6) * 1.5);
+                            const ax = Math.cos(aRad) * aDist;
+                            const ay = Math.sin(aRad) * aDist;
+                            return (
+                              <g key={`guy-hdl-${anc.id}`}>
+                                <g
+                                  className="cursor-grab active:cursor-grabbing"
+                                  onClick={(ev) => ev.stopPropagation()}
+                                  onPointerDown={(ev) => {
+                                    ev.stopPropagation();
+                                    ev.preventDefault();
+                                    try {
+                                      svgRef.current?.setPointerCapture?.(ev.pointerId);
+                                    } catch {
+                                      // Ignore synthetic events
+                                    }
+                                    blockRotateRef.current = {
+                                      active: true,
+                                      targetType: 'GUY',
+                                      targetId: pt.id,
+                                      anchorId: anc.id,
+                                      centerX: x,
+                                      centerY: y,
+                                      startX: ev.clientX,
+                                      startY: ev.clientY,
+                                      pointerId: ev.pointerId,
+                                      latestDeg: undefined,
+                                      moved: false,
+                                    };
+                                  }}
+                                >
+                                  <circle
+                                    cx={ax}
+                                    cy={ay}
+                                    r={13}
+                                    fill="transparent"
+                                    pointerEvents="all"
+                                  />
+                                  <circle
+                                    cx={ax}
+                                    cy={ay}
+                                    r={5.5}
+                                    fill="#38BDF8"
+                                    stroke="#0F172A"
+                                    strokeWidth={1.4}
+                                  />
+                                </g>
+                                <text
+                                  x={ax}
+                                  y={ay - 8}
+                                  textAnchor="middle"
+                                  fontSize={6.8}
+                                  fontWeight="900"
+                                  fill="#38BDF8"
+                                  stroke="#0F172A"
+                                  strokeWidth={2}
+                                  paintOrder="stroke"
+                                  pointerEvents="none"
+                                >
+                                  E{ancIdx + 1} {Math.round(effAng)}°
+                                </text>
+                              </g>
+                            );
+                          })}
+                        </g>
+                      );
+                    })()}
                 </g>
                 </g>
               );
@@ -10015,7 +10066,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               const isBlkSel =
                 selectedBlock?.type === 'MANUAL' && selectedBlock.id === blk.id;
               const rad = ((effRot - 90) * Math.PI) / 180;
-              const handleR = Math.max(24, 24 * blk.scale);
+              const handleR = Math.max(24, 24 * blk.scale * visualZoomScale);
               const hx = Math.cos(rad) * handleR;
               const hy = Math.sin(rad) * handleR;
 
@@ -10115,8 +10166,15 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       />
                       <g
                         className="cursor-grab active:cursor-grabbing"
+                        onClick={(ev) => ev.stopPropagation()}
                         onPointerDown={(ev) => {
                           ev.stopPropagation();
+                          ev.preventDefault();
+                          try {
+                            svgRef.current?.setPointerCapture?.(ev.pointerId);
+                          } catch {
+                            // Ignore synthetic events
+                          }
                           blockRotateRef.current = {
                             active: true,
                             targetType: 'MANUAL',
@@ -10125,6 +10183,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                             centerY: y,
                             startX: ev.clientX,
                             startY: ev.clientY,
+                            pointerId: ev.pointerId,
+                            latestDeg: undefined,
                             moved: false,
                           };
                         }}
@@ -10839,7 +10899,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               onPointerCancel={handlePointerUp}
               onPointerLeave={() => {
                 setHoverSvgPos(null);
-                if (!labelDragRef.current?.active) handlePointerUp();
+                if (!labelDragRef.current?.active && !blockRotateRef.current?.active) handlePointerUp();
               }}
               onTouchStart={handleTouchStart}
               onTouchMove={handleTouchMove}

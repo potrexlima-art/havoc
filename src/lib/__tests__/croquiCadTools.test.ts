@@ -555,6 +555,57 @@ describe('croquiCadTools: Parallel Curb, Snap, Street Alignment, Auto-Labels & H
     expect(onlyOne[0].pointId).toBe('p1');
     expect(onlyOne[0].northing).toBeCloseTo(7790000, 2);
 
+    const singleEdgeNorth = projectPointToNearestStreetUtm(
+      p1.easting,
+      p1.northing,
+      street,
+      [],
+      { poleRadiusM: 1.5 },
+    );
+    expect(singleEdgeNorth).not.toBeNull();
+    expect(singleEdgeNorth!.easting).toBeCloseTo(600010, 2);
+    expect(singleEdgeNorth!.northing).toBeCloseTo(7790001.5, 2);
+
+    const pSouth = makePole('p-s', 'PT-S', 600010, 7789995.5);
+    const singleEdgeSouth = projectPointToNearestStreetUtm(
+      pSouth.easting,
+      pSouth.northing,
+      street,
+      [],
+      { poleRadiusM: 1.5 },
+    );
+    expect(singleEdgeSouth!.northing).toBeCloseTo(7789998.5, 2);
+
+    // Distance ~ 0: uses consistent default side (+1) without NaN / division by zero
+    const onLine = projectPointToNearestStreetUtm(600015, 7790000, street, [], {
+      poleRadiusM: 1.5,
+    });
+    expect(Number.isFinite(onLine!.easting)).toBe(true);
+    expect(Number.isFinite(onLine!.northing)).toBe(true);
+    expect(onLine!.northing).toBeCloseTo(7790001.5, 2);
+
+    // Idempotent second snap on an already tangent pole
+    const resnap = projectPointToNearestStreetUtm(
+      singleEdgeNorth!.easting,
+      singleEdgeNorth!.northing,
+      street,
+      [],
+      { poleRadiusM: 1.5 },
+    );
+    expect(resnap!.northing).toBeCloseTo(singleEdgeNorth!.northing, 2);
+
+    const byResolver = computeSnapPolesToStreetUpdates(
+      [p1, pSouth],
+      street,
+      [],
+      23,
+      'S',
+      { resolvePoleRadiusM: (pt) => (pt.id === 'p1' ? 2.0 : 1.0) },
+    );
+    expect(byResolver).toHaveLength(2);
+    expect(byResolver[0].northing).toBeCloseTo(7790002.0, 2);
+    expect(byResolver[1].northing).toBeCloseTo(7789999.0, 2);
+
     const all = computeSnapPolesToStreetUpdates([p1, p2], street, [], 23, 'S');
     expect(all).toHaveLength(2);
     expect(all[1].easting).toBeCloseTo(600030, 2);

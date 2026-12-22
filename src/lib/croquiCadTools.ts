@@ -335,6 +335,7 @@ export function projectPointToNearestStreetUtm(
   northing: number,
   vectorDrawings: VectorDrawingStroke[],
   cadRoads: Array<{ points: Array<{ easting: number; northing: number }> }> = [],
+  options?: { poleRadiusM?: number },
 ): StreetSnapProjection | null {
   const curbStrokes = vectorDrawings.filter(
     (s) => s.layer === 'MEIO_FIO_RUA' && s.points.length >= 2,
@@ -379,10 +380,23 @@ export function projectPointToNearestStreetUtm(
     return null;
   }
 
+  const segLen = Math.hypot(bestDx, bestDy);
+  const baseNx = -bestDy / segLen;
+  const baseNy = bestDx / segLen;
+  const sideDot = (easting - bestE) * baseNx + (northing - bestN) * baseNy;
+  // Lado padrão consistente (+1) quando o poste já está exatamente em cima da linha (distância ~ 0)
+  const sideSign = sideDot < -1e-4 ? -1 : 1;
+  const offsetM =
+    Number.isFinite(options?.poleRadiusM) && (options?.poleRadiusM ?? 0) > 0
+      ? (options!.poleRadiusM as number)
+      : 0;
+  const targetE = bestE + baseNx * sideSign * offsetM;
+  const targetN = bestN + baseNy * sideSign * offsetM;
+
   const rawDeg = (Math.atan2(-bestDy, bestDx) * 180) / Math.PI;
   return {
-    easting: Number(bestE.toFixed(3)),
-    northing: Number(bestN.toFixed(3)),
+    easting: Number(targetE.toFixed(3)),
+    northing: Number(targetN.toFixed(3)),
     distanceM: Number(Math.sqrt(bestDistSq).toFixed(3)),
     streetAngleDeg: Math.round(((rawDeg % 360) + 360) % 360),
   };
@@ -409,7 +423,11 @@ export function computeSnapPolesToStreetUpdates(
   cadRoads: Array<{ points: Array<{ easting: number; northing: number }> }> = [],
   utmZone: number,
   utmHemisphere: 'S' | 'N',
-  options?: { onlyPointIds?: string[] },
+  options?: {
+    onlyPointIds?: string[];
+    poleRadiusM?: number;
+    resolvePoleRadiusM?: (pt: SurveyPoint) => number;
+  },
 ): SnapPoleToStreetUpdate[] {
   const filterSet =
     options?.onlyPointIds && options.onlyPointIds.length > 0
@@ -423,11 +441,15 @@ export function computeSnapPolesToStreetUpdates(
     } else if (pt.poleType === 'PONTO_TOPOGRAFICO') {
       continue;
     }
+    const radiusM = options?.resolvePoleRadiusM
+      ? options.resolvePoleRadiusM(pt)
+      : options?.poleRadiusM ?? 0;
     const proj = projectPointToNearestStreetUtm(
       pt.easting,
       pt.northing,
       vectorDrawings,
       cadRoads,
+      { poleRadiusM: radiusM },
     );
     if (!proj) continue;
     const ll = utmToLatLng(proj.easting, proj.northing, utmZone, utmHemisphere);

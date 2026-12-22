@@ -2777,17 +2777,19 @@ function renderCroquiPdfPages(
       const showSeparateBtGround = Boolean(pt.grounding) && (isSeparateGrounding || Boolean(pt.groundingBtSide));
       const hasGroundingMtHere = Boolean(pt.groundingMt) && !showSeparateMtGround;
       const hasGroundingBtHere = Boolean(pt.grounding) && !showSeparateBtGround;
-      const btSectionDeg = spanAngleInfo?.btAngle ?? primarySpanDeg;
+      const lockedRotOffset = isAssemblyLocked ? rotDeg : 0;
+      const btSectionDeg = (spanAngleInfo?.btAngle ?? primarySpanDeg) + lockedRotOffset;
       const fuseDeg = resolveEquipmentSideAngleDeg(
         pt.ladoChaveFusivel,
         isAssemblyLocked ? rotDeg : primarySpanDeg,
-        primarySpanDeg,
+        primarySpanDeg + lockedRotOffset,
       );
       const knifeDeg = resolveEquipmentSideAngleDeg(
         pt.ladoChaveFaca,
         isAssemblyLocked ? rotDeg : primarySpanDeg,
-        primarySpanDeg,
+        primarySpanDeg + lockedRotOffset,
       );
+      const recloserAngleDeg = primarySpanDeg + lockedRotOffset;
       const pdfLayerOffsets = computePoleSymbolLayerOffsets({
         deadEndAnglesDeg: spanAngleInfo?.deadEndAngles ?? [],
         hasBtSectioning: Boolean(pt.hasBtSectioning),
@@ -2797,7 +2799,7 @@ function renderCroquiPdfPages(
         hasKnifeSwitch,
         knifeAngleDeg: knifeDeg,
         hasRecloser,
-        recloserAngleDeg: primarySpanDeg,
+        recloserAngleDeg,
         hasTrafoOrAxial: hasTrafo || hasArresterMt || hasGroundingMtHere || hasGroundingBtHere,
         trafoAxisDeg: rotDeg - 90,
         stepDeadEnd: 2.8 * symbolScale,
@@ -2923,7 +2925,7 @@ function renderCroquiPdfPages(
 
       // 2.8. Equipamentos especiais (Religador RA ao longo do vão com offset / Medição BIT)
       if (hasRecloser) {
-        const raRad = (primarySpanDeg * Math.PI) / 180;
+        const raRad = (recloserAngleDeg * Math.PI) / 180;
         const raDist = 4.2 * symbolScale + pdfLayerOffsets.recloserOffset;
         const raStart = rotPt(c.x, c.y, poleClearanceMm, 0, raRad);
         const raPos = rotPt(c.x, c.y, raDist, 0, raRad);

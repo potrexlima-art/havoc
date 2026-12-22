@@ -472,7 +472,11 @@ export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({
       <g transform={transform}>
         <circle r={8.5} fill="none" stroke={effColor} strokeWidth={1.9} />
         {effStatus === 'IMPLANTAR' && (
-          <path d="M 0 -8.5 A 8.5 8.5 0 0 1 0 8.5 Z" fill={effColor} />
+          <path
+            d="M 0 -8.5 A 8.5 8.5 0 0 1 0 8.5 Z"
+            fill={effColor}
+            transform={rotationDeg !== 0 ? `rotate(${rotationDeg})` : undefined}
+          />
         )}
         {effStatus === 'RETIRAR' && renderRetirarX(9.2)}
         {renderConcretingRing()}
@@ -493,7 +497,11 @@ export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({
             strokeWidth={2}
           />
           {effStatus === 'IMPLANTAR' && (
-            <path d="M 0 -8.5 A 8.5 8.5 0 0 1 0 8.5 Z" fill={effColor} />
+            <path
+              d="M 0 -8.5 A 8.5 8.5 0 0 1 0 8.5 Z"
+              fill={effColor}
+              transform={rotationDeg !== 0 ? `rotate(${rotationDeg})` : undefined}
+            />
           )}
           {effStatus === 'RETIRAR' && renderRetirarX(9.2)}
           {renderConcretingRing()}
@@ -578,6 +586,7 @@ export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({
           <path
             d="M 0 -9 A 9 9 0 0 1 0 9 L 0 4.5 A 4.5 4.5 0 0 0 0 -4.5 Z"
             fill={CAD_COLORS.RED}
+            transform={rotationDeg !== 0 ? `rotate(${rotationDeg})` : undefined}
           />
           <circle
             r={4.5}
@@ -906,7 +915,7 @@ export const TransformerSymbol: React.FC<{
         </g>
       )}
       {displayLabel && (
-        <g transform="translate(0, -12.5)">
+        <g transform="translate(0, -12.5)" pointerEvents="none">
           <g transform={parentRotationDeg ? `rotate(${-parentRotationDeg})` : undefined}>
             <text
               x={0}
@@ -982,7 +991,7 @@ export const SwitchSymbol: React.FC<{
         <line x1={10} y1={7} x2={15} y2={7} />
       </g>
       {ratingLabel && (
-        <g transform="translate(24, -8)">
+        <g transform="translate(24, -8)" pointerEvents="none">
           <text
             x={0}
             y={0}
@@ -1241,7 +1250,7 @@ export const SurgeArresterSymbol: React.FC<{
       strokeLinejoin="round"
     />
     <line x1={-4} y1={-15.5} x2={4} y2={-15.5} stroke={color} strokeWidth={1.4} />
-    <g transform="translate(5.5, -8.5)">
+    <g transform="translate(5.5, -8.5)" pointerEvents="none">
       <text
         x={0}
         y={0}
@@ -1268,7 +1277,7 @@ export const GroundingSymbol: React.FC<{
     <line x1={-4} y1={11} x2={4} y2={11} />
     <line x1={-2} y1={14} x2={2} y2={14} />
     {label && (
-      <g transform="translate(0, 21)">
+      <g transform="translate(0, 21)" pointerEvents="none">
         <text
           x={0}
           y={0}
@@ -1293,7 +1302,7 @@ export const RecloserSymbol: React.FC<{
 }> = ({ color, scale = 1, parentRotationDeg = 0 }) => (
   <g transform={scale !== 1 ? `scale(${scale})` : undefined}>
     <rect x={-7} y={-7} width={14} height={14} rx={2} fill={`${color}22`} stroke={color} strokeWidth={1.6} />
-    <g transform={parentRotationDeg ? `rotate(${-parentRotationDeg})` : undefined}>
+    <g transform={parentRotationDeg ? `rotate(${-parentRotationDeg})` : undefined} pointerEvents="none">
       <text x={0} y={2.5} textAnchor="middle" fontSize={7.8} fontWeight="900" fill={color}>
         RA
       </text>
@@ -1308,7 +1317,7 @@ export const BitMeteringSymbol: React.FC<{
 }> = ({ color, scale = 1, parentRotationDeg = 0 }) => (
   <g transform={scale !== 1 ? `scale(${scale})` : undefined}>
     <circle r={7} fill={`${color}22`} stroke={color} strokeWidth={1.5} />
-    <g transform={parentRotationDeg ? `rotate(${-parentRotationDeg})` : undefined}>
+    <g transform={parentRotationDeg ? `rotate(${-parentRotationDeg})` : undefined} pointerEvents="none">
       <text x={0} y={2.5} textAnchor="middle" fontSize={6.5} fontWeight="900" fill={color}>
         BIT
       </text>
@@ -1337,7 +1346,7 @@ export const BtSectioningSymbol: React.FC<{
       <line x1={bar2X} y1={-5.2} x2={bar2X} y2={5.2} />
       <line x1={bar2X} y1={0} x2={bar2X + 3.5} y2={0} />
       {labelText && labelText !== 'NONE' && (
-        <g transform={`translate(${22 + radialOffset}, -7)`}>
+        <g transform={`translate(${22 + radialOffset}, -7)`} pointerEvents="none">
           <text
             x={0}
             y={0}
@@ -1399,7 +1408,7 @@ export const FuseCutoutOnSpanSymbol: React.FC<{
         </g>
       )}
       {ratingLabel && (
-        <g transform="translate(2, -12)">
+        <g transform="translate(2, -12)" pointerEvents="none">
           <text
             x={0}
             y={0}
@@ -1456,7 +1465,7 @@ const GroundingBranchSvg: React.FC<{
         </g>
       )}
       {label && (
-        <g transform="translate(30.5, 0)">
+        <g transform="translate(30.5, 0)" pointerEvents="none">
           <text
             x={0}
             y={0}
@@ -1578,7 +1587,7 @@ export const GroupedRemoTrafoAssembly: React.FC<{
             </g>
           )}
           {trafoTag && (
-            <g transform={`translate(${stemEndX + 24}, 0)`}>
+            <g transform={`translate(${stemEndX + 24}, 0)`} pointerEvents="none">
               <g transform={counterRot}>
                 {isImplantar && (
                   <rect
@@ -1643,7 +1652,7 @@ export const GroupedRemoTrafoAssembly: React.FC<{
               <line x1={9} y1={5} x2={17} y2={-5} />
             </g>
           )}
-          <g transform="translate(23.5, 0)">
+          <g transform="translate(23.5, 0)" pointerEvents="none">
             <text
               x={0}
               y={0}
@@ -1741,18 +1750,20 @@ export const CompositePoleAttachments: React.FC<{
     ? CALIBRATED_POLE_OUTER_RADIUS_PX + CALIBRATED_ATTACHMENT_CLEARANCE_PX + 1.3
     : CALIBRATED_POLE_OUTER_RADIUS_PX + 1.2;
   const primarySpanAngle = spanAnglesDeg[0] ?? 0;
+  const lockedRotOffset = isAssemblyLocked ? rot : 0;
   const switchKind: SwitchType = pt.switchType ?? 'CHAVE_FUSIVEL';
   const fuseAngleDeg = resolveEquipmentSideAngleDeg(
     pt.ladoChaveFusivel,
     isAssemblyLocked ? rot : primarySpanAngle,
-    primarySpanAngle,
+    primarySpanAngle + lockedRotOffset,
   );
   const knifeAngleDeg = resolveEquipmentSideAngleDeg(
     pt.ladoChaveFaca,
     isAssemblyLocked ? rot : primarySpanAngle,
-    primarySpanAngle,
+    primarySpanAngle + lockedRotOffset,
   );
-  const btSectionAngleDeg = btSectionSpanAngleDeg ?? primarySpanAngle;
+  const btSectionAngleDeg = (btSectionSpanAngleDeg ?? primarySpanAngle) + lockedRotOffset;
+  const recloserAngleDeg = primarySpanAngle + lockedRotOffset;
   const prBtAngleDeg = isAssemblyLocked
     ? resolvePrBtAngleDeg(pt)
     : resolvePrBtAngleDeg({ ...pt, rotationDeg: 0, blockRotationDeg: 0 });
@@ -1766,7 +1777,7 @@ export const CompositePoleAttachments: React.FC<{
     hasKnifeSwitch,
     knifeAngleDeg,
     hasRecloser,
-    recloserAngleDeg: primarySpanAngle,
+    recloserAngleDeg,
     hasTrafoOrAxial: hasGroupedTrafo,
     trafoAxisDeg,
     stepDeadEnd: 11,
@@ -1775,7 +1786,7 @@ export const CompositePoleAttachments: React.FC<{
     stepRecloser: 11,
   });
 
-  const recloserRad = (primarySpanAngle * Math.PI) / 180;
+  const recloserRad = (recloserAngleDeg * Math.PI) / 180;
   const recloserR = 18 + layerOffsets.recloserOffset;
   const recloserX = Math.cos(recloserRad) * recloserR;
   const recloserY = Math.sin(recloserRad) * recloserR;
@@ -1905,7 +1916,7 @@ export const CompositePoleAttachments: React.FC<{
           <line x1={calibratedEdgeR + 19} y1={-5} x2={calibratedEdgeR + 19} y2={5} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
           <line x1={calibratedEdgeR + 21.5} y1={-3.3} x2={calibratedEdgeR + 21.5} y2={3.3} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
           <line x1={calibratedEdgeR + 24} y1={-1.6} x2={calibratedEdgeR + 24} y2={1.6} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
-          <g transform={`translate(${calibratedEdgeR + 28.5}, 0)`}>
+          <g transform={`translate(${calibratedEdgeR + 28.5}, 0)`} pointerEvents="none">
             <text
               x={0}
               y={0}
@@ -2059,6 +2070,7 @@ export const CemigBlockSymbol: React.FC<{
             fontSize={7.2}
             fontWeight="900"
             fill={color}
+            pointerEvents="none"
           >
             {powerW ? `${powerW}W C` : label || '150W C'}
           </text>
@@ -2068,7 +2080,7 @@ export const CemigBlockSymbol: React.FC<{
         <g>
           <circle r={11} fill="none" stroke={color} strokeWidth={1.3} />
           <polygon points="0,-9 4,5 0,1.5 -4,5" fill="#EF4444" stroke={color} strokeWidth={0.6} />
-          <g transform="translate(0, -13)">
+          <g transform="translate(0, -13)" pointerEvents="none">
             <text x={0} y={0} transform={counterTextRot} textAnchor="middle" fontSize={7.5} fontWeight="900" fill={color}>
               N
             </text>
@@ -2079,7 +2091,7 @@ export const CemigBlockSymbol: React.FC<{
         <g stroke={color} strokeWidth={1.8} fill="none">
           <line x1={-14} y1={0} x2={12} y2={0} />
           <polyline points="6,-5 13,0 6,5" />
-          <g transform="translate(0, -7)">
+          <g transform="translate(0, -7)" pointerEvents="none">
             <text x={0} y={0} transform={counterTextRot} textAnchor="middle" fontSize={6.8} fontWeight="bold" fill={color} stroke="none">
               {label || 'FLUXO'}
             </text>
@@ -2180,7 +2192,7 @@ export const CemigBlockSymbol: React.FC<{
           ) : (
             <rect x={-5} y={-6} width={13} height={12} fill="none" stroke={color} strokeWidth={1.6} />
           )}
-          <g transform="translate(1.5, 2.5)">
+          <g transform="translate(1.5, 2.5)" pointerEvents="none">
             <text x={0} y={0} transform={counterTextRot} textAnchor="middle" fontSize={7.2} fontWeight="900" fill={color}>
               {kind === 'FIM_REDE_R'
                 ? 'R'
@@ -2219,7 +2231,7 @@ export const CemigBlockSymbol: React.FC<{
         kind !== 'FLY_TAP_MT' &&
         kind !== 'FLY_TAP_BT' &&
         kind !== 'FLY_TAP_MT_BT' && (
-          <g transform="translate(0, 20)">
+          <g transform="translate(0, 20)" pointerEvents="none">
             <text
               x={0}
               y={0}

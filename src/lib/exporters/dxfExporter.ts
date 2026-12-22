@@ -1406,15 +1406,17 @@ export function generateDxfString(bundle: ExportBundle): string {
     const hasAnySwitchDxf = Boolean(pt.switchType || pt.specialEquipment?.includes('CHAVE_FUSIVEL'));
     const resolvedSwDxf: SwitchType = pt.switchType ?? 'CHAVE_FUSIVEL';
     const isKnifeDxf = resolvedSwDxf === 'CHAVE_FACA';
+    const dxfLockedRotOffset = pt.assemblyLocked !== false ? -rot : 0;
     const swDegDxf = resolveEquipmentSideAngleDeg(
       isKnifeDxf ? pt.ladoChaveFaca : pt.ladoChaveFusivel,
       poleRotDeg,
-      primarySpanDeg,
+      primarySpanDeg + dxfLockedRotOffset,
     );
     const chosenBtSpanDeg =
-      (pt.btSectioningSpanId
+      ((pt.btSectioningSpanId
         ? spanAnglesDxf.find((s) => s.spanId === pt.btSectioningSpanId)?.deg
-        : undefined) ?? primarySpanDeg;
+        : undefined) ?? primarySpanDeg) + dxfLockedRotOffset;
+    const recloserAngleDegDxf = primarySpanDeg + dxfLockedRotOffset;
     const dxfLayerOffsets = computePoleSymbolLayerOffsets({
       deadEndAnglesDeg: deadEndAnglesDxf,
       hasBtSectioning: Boolean(pt.hasBtSectioning),
@@ -1424,7 +1426,7 @@ export function generateDxfString(bundle: ExportBundle): string {
       hasKnifeSwitch: hasAnySwitchDxf && isKnifeDxf,
       knifeAngleDeg: swDegDxf,
       hasRecloser: Boolean(pt.specialEquipment?.includes('RELIGADOR')),
-      recloserAngleDeg: primarySpanDeg,
+      recloserAngleDeg: recloserAngleDegDxf,
       hasTrafoOrAxial: hasAxialTrafoGroup,
       trafoAxisDeg: 90 - rot,
       stepDeadEnd: 1.1 * scl,
@@ -1694,7 +1696,7 @@ export function generateDxfString(bundle: ExportBundle): string {
     }
 
     if (pt.specialEquipment?.includes('RELIGADOR')) {
-      const [raX, raY] = rotateOffset(1.6 * scl + dxfLayerOffsets.recloserOffset, 0, primarySpanDeg);
+      const [raX, raY] = rotateOffset(1.6 * scl + dxfLayerOffsets.recloserOffset, 0, recloserAngleDegDxf);
       out.push(
         '0', 'INSERT', '8', 'CHAVES', '62', String(aci),
         '2', 'RELIGADOR',
