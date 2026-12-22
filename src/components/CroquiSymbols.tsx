@@ -16,6 +16,8 @@ import {
   CALIBRATED_ATTACHMENT_CLEARANCE_PX,
   CALIBRATED_POLE_OUTER_RADIUS_PX,
   computeIpPetalAngles,
+  computePoleSymbolLayerOffsets,
+  resolveTransformerVisualMode,
 } from '../lib/cemigCadGeometry';
 
 export function resolveEquipmentSideAngleDeg(
@@ -31,12 +33,12 @@ export function resolveEquipmentSideAngleDeg(
 }
 
 export function resolvePrBtSide(
-  pt: Pick<SurveyPoint, 'ladoPrBt' | 'grounding' | 'transformerKva' | 'hasSurgeArrester'>,
+  pt: Pick<SurveyPoint, 'ladoPrBt' | 'grounding' | 'groundingMt' | 'transformerKva' | 'hasSurgeArrester'>,
 ): 'ESQUERDA' | 'DIREITA' {
   if (pt.ladoPrBt) return pt.ladoPrBt;
   // Quando houver Aterramento/Trafo/PR-MT no lado direito da haste, coloca PR-BT automaticamente no lado oposto
   const hasGroundingCluster = Boolean(
-    pt.grounding || pt.transformerKva || pt.hasSurgeArrester,
+    pt.grounding || pt.groundingMt || pt.transformerKva || pt.hasSurgeArrester,
   );
   return hasGroundingCluster ? 'ESQUERDA' : 'DIREITA';
 }
@@ -44,7 +46,7 @@ export function resolvePrBtSide(
 export function resolvePrBtAngleDeg(
   pt: Pick<
     SurveyPoint,
-    'ladoPrBt' | 'grounding' | 'transformerKva' | 'hasSurgeArrester' | 'blockRotationDeg' | 'rotationDeg'
+    'ladoPrBt' | 'grounding' | 'groundingMt' | 'transformerKva' | 'hasSurgeArrester' | 'blockRotationDeg' | 'rotationDeg'
   >,
 ): number {
   const baseRot = pt.rotationDeg ?? pt.blockRotationDeg ?? 0;
@@ -831,25 +833,46 @@ export const TransformerSymbol: React.FC<{
   color: string;
   hasSurgeArrester?: boolean;
   category?: TransformerCategory;
+  ownership?: 'CEMIG' | 'PARTICULAR';
+  status?: PoleStatus;
   phase?: 'MONOFASICO' | 'TRIFASICO';
   scale?: number;
-}> = ({ kva, customLabel, color, hasSurgeArrester = true, category, phase, scale = 1 }) => {
+  parentRotationDeg?: number;
+}> = ({
+  kva,
+  customLabel,
+  color,
+  hasSurgeArrester = false,
+  category,
+  ownership,
+  status,
+  phase,
+  scale = 1,
+  parentRotationDeg = 0,
+}) => {
   const transform = scale !== 1 ? `scale(${scale})` : undefined;
+  const visual = resolveTransformerVisualMode({
+    transformerCategory: category,
+    transformerOwnership: ownership,
+  });
   const phaseTag = phase === 'MONOFASICO' ? '1Φ' : phase === 'TRIFASICO' ? '3Φ' : '';
-  const catTag =
-    category === 'EXCLUSIVO'
-      ? ' EXCL'
-      : category === 'CHAVE_DESLOCADA'
-        ? ' CD'
-        : '';
+  const catTag = visual.isExclusive && !visual.isParticular
+    ? ' EXCL'
+    : visual.isChaveDeslocada
+      ? ' CD'
+      : '';
+  const ownPrefix = visual.isParticular && !customLabel ? 'P-' : '';
   const displayLabel =
     customLabel ||
-    (kva !== undefined ? `${phaseTag ? `${phaseTag} ` : ''}${kva}kVA${catTag}` : undefined);
+    (kva !== undefined
+      ? `${phaseTag ? `${phaseTag} ` : ''}${ownPrefix}${kva}kVA${catTag}`
+      : undefined);
+  const isRetirar = status === 'RETIRAR';
   return (
     <g transform={transform}>
       {/* Stem connecting from pole center */}
       <line x1={0} y1={0} x2={0} y2={-6} stroke={color} strokeWidth={1.5} />
-      {/* Para-raios / Surge arrester marks on flanking derivations */}
+      {/* Para-raios somente quando marcado manualmente */}
       {hasSurgeArrester && (
         <g stroke={color} strokeWidth={1.2} fill="none" strokeLinecap="round" strokeLinejoin="round">
           <path d="M -5.5 -2 L -8.5 -5.5 L -6 -6 L -8.5 -9.5" />
@@ -858,36 +881,45 @@ export const TransformerSymbol: React.FC<{
           <line x1={6} y1={-9.5} x2={10.5} y2={-9.5} />
         </g>
       )}
-      {/* Hollow/solid ND-3.1 triangle pointing at pole stem tip */}
+      {/* Triângulo ND-3.1: Normal vazado | Exclusivo/Particular preenchido */}
       <polygon
         points="-7.5,-4.5 7.5,-4.5 0,8.5"
-        fill={category === 'EXCLUSIVO' ? color : '#FFFFFF'}
+        fill={visual.isExclusive ? color : 'none'}
+        fillOpacity={visual.isExclusive ? (isRetirar ? 0.35 : 0.88) : undefined}
         stroke={color}
-        strokeWidth={1.7}
+        strokeWidth={1.75}
         strokeLinejoin="round"
       />
-      {category === 'EXCLUSIVO' && (
+      {visual.isExclusive && (
         <polygon
-          points="-5,-3 5,-3 0,5.5"
+          points="-4.2,-2.6 4.2,-2.6 0,4.8"
           fill="none"
-          stroke={color}
-          strokeWidth={1}
+          stroke="#FFFFFF"
+          strokeWidth={0.95}
         />
       )}
-      {category === 'CHAVE_DESLOCADA' && (
-        <line x1={7.5} y1={-4.5} x2={12} y2={-9} stroke={color} strokeWidth={1.4} />
+      {/* Chave Deslocada: traçado tracejado abaixo/ao lado do símbolo */}
+      {visual.isChaveDeslocada && (
+        <g stroke={color} strokeLinecap="round">
+          <line x1={-9} y1={11.5} x2={9} y2={11.5} strokeWidth={1.4} strokeDasharray="2.5 1.8" />
+          <line x1={6.5} y1={11.5} x2={10.8} y2={7.8} strokeWidth={1.35} />
+        </g>
       )}
       {displayLabel && (
-        <text
-          x={0}
-          y={-11.5}
-          textAnchor="middle"
-          fontSize={7.2}
-          fontWeight="900"
-          fill={color}
-        >
-          {displayLabel}
-        </text>
+        <g transform="translate(0, -12.5)">
+          <g transform={parentRotationDeg ? `rotate(${-parentRotationDeg})` : undefined}>
+            <text
+              x={0}
+              y={0}
+              textAnchor="middle"
+              fontSize={7.2}
+              fontWeight="900"
+              fill={color}
+            >
+              {displayLabel}
+            </text>
+          </g>
+        </g>
       )}
     </g>
   );
@@ -898,7 +930,8 @@ export const SwitchSymbol: React.FC<{
   ratingLabel?: string;
   color: string;
   scale?: number;
-}> = ({ type, ratingLabel, color, scale = 1 }) => {
+  parentRotationDeg?: number;
+}> = ({ type, ratingLabel, color, scale = 1, parentRotationDeg = 0 }) => {
   const transform = scale !== 1 ? `scale(${scale})` : undefined;
   return (
     <g transform={transform}>
@@ -949,9 +982,18 @@ export const SwitchSymbol: React.FC<{
         <line x1={10} y1={7} x2={15} y2={7} />
       </g>
       {ratingLabel && (
-        <text x={24} y={-8} fontSize={6.5} fontWeight="bold" fill={color}>
-          {ratingLabel}
-        </text>
+        <g transform="translate(24, -8)">
+          <text
+            x={0}
+            y={0}
+            transform={parentRotationDeg ? `rotate(${-parentRotationDeg})` : undefined}
+            fontSize={6.5}
+            fontWeight="bold"
+            fill={color}
+          >
+            {ratingLabel}
+          </text>
+        </g>
       )}
     </g>
   );
@@ -1187,7 +1229,8 @@ export const SurgeArresterSymbol: React.FC<{
   voltage: 'MT' | 'BT';
   color: string;
   scale?: number;
-}> = ({ voltage, color, scale = 1 }) => (
+  parentRotationDeg?: number;
+}> = ({ voltage, color, scale = 1, parentRotationDeg = 0 }) => (
   <g transform={scale !== 1 ? `scale(${scale})` : undefined}>
     <line x1={0} y1={0} x2={0} y2={-6} stroke={color} strokeWidth={1.4} />
     <path
@@ -1198,45 +1241,78 @@ export const SurgeArresterSymbol: React.FC<{
       strokeLinejoin="round"
     />
     <line x1={-4} y1={-15.5} x2={4} y2={-15.5} stroke={color} strokeWidth={1.4} />
-    <text x={5.5} y={-8.5} fontSize={6.5} fontWeight="bold" fill={color}>
-      PR-{voltage}
-    </text>
+    <g transform="translate(5.5, -8.5)">
+      <text
+        x={0}
+        y={0}
+        transform={parentRotationDeg ? `rotate(${-parentRotationDeg})` : undefined}
+        fontSize={6.5}
+        fontWeight="bold"
+        fill={color}
+      >
+        PR-{voltage}
+      </text>
+    </g>
   </g>
 );
 
 export const GroundingSymbol: React.FC<{
   color: string;
   scale?: number;
-}> = ({ color, scale = 1 }) => (
+  label?: string;
+  parentRotationDeg?: number;
+}> = ({ color, scale = 1, label, parentRotationDeg = 0 }) => (
   <g transform={scale !== 1 ? `scale(${scale})` : undefined} stroke={color} strokeWidth={1.5} strokeLinecap="round">
     <line x1={0} y1={0} x2={0} y2={8} />
     <line x1={-6} y1={8} x2={6} y2={8} />
     <line x1={-4} y1={11} x2={4} y2={11} />
     <line x1={-2} y1={14} x2={2} y2={14} />
+    {label && (
+      <g transform="translate(0, 21)">
+        <text
+          x={0}
+          y={0}
+          transform={parentRotationDeg ? `rotate(${-parentRotationDeg})` : undefined}
+          textAnchor="middle"
+          fontSize={5.8}
+          fontWeight="900"
+          fill={color}
+          stroke="none"
+        >
+          {label}
+        </text>
+      </g>
+    )}
   </g>
 );
 
 export const RecloserSymbol: React.FC<{
   color: string;
   scale?: number;
-}> = ({ color, scale = 1 }) => (
+  parentRotationDeg?: number;
+}> = ({ color, scale = 1, parentRotationDeg = 0 }) => (
   <g transform={scale !== 1 ? `scale(${scale})` : undefined}>
     <rect x={-7} y={-7} width={14} height={14} rx={2} fill={`${color}22`} stroke={color} strokeWidth={1.6} />
-    <text x={0} y={2.5} textAnchor="middle" fontSize={7.8} fontWeight="900" fill={color}>
-      RA
-    </text>
+    <g transform={parentRotationDeg ? `rotate(${-parentRotationDeg})` : undefined}>
+      <text x={0} y={2.5} textAnchor="middle" fontSize={7.8} fontWeight="900" fill={color}>
+        RA
+      </text>
+    </g>
   </g>
 );
 
 export const BitMeteringSymbol: React.FC<{
   color: string;
   scale?: number;
-}> = ({ color, scale = 1 }) => (
+  parentRotationDeg?: number;
+}> = ({ color, scale = 1, parentRotationDeg = 0 }) => (
   <g transform={scale !== 1 ? `scale(${scale})` : undefined}>
     <circle r={7} fill={`${color}22`} stroke={color} strokeWidth={1.5} />
-    <text x={0} y={2.5} textAnchor="middle" fontSize={6.5} fontWeight="900" fill={color}>
-      BIT
-    </text>
+    <g transform={parentRotationDeg ? `rotate(${-parentRotationDeg})` : undefined}>
+      <text x={0} y={2.5} textAnchor="middle" fontSize={6.5} fontWeight="900" fill={color}>
+        BIT
+      </text>
+    </g>
   </g>
 );
 
@@ -1245,20 +1321,23 @@ export const BtSectioningSymbol: React.FC<{
   angleDeg?: number;
   labelText?: string;
   scale?: number;
-}> = ({ color, angleDeg = 0, labelText, scale = 1 }) => {
+  radialOffset?: number;
+}> = ({ color, angleDeg = 0, labelText, scale = 1, radialOffset = 0 }) => {
   const parts: string[] = [];
   if (angleDeg !== 0) parts.push(`rotate(${angleDeg})`);
   if (scale !== 1) parts.push(`scale(${scale})`);
   const transform = parts.length > 0 ? parts.join(' ') : undefined;
+  const bar1X = 11 + radialOffset;
+  const bar2X = 14 + radialOffset;
   return (
     <g transform={transform} stroke={color} strokeWidth={1.7} strokeLinecap="round">
-      {/* Dois traços paralelos perpendiculares (—||—) encostados na borda externa do poste (r=9..14) */}
-      <line x1={8.5} y1={0} x2={11} y2={0} />
-      <line x1={11} y1={-5.2} x2={11} y2={5.2} />
-      <line x1={14} y1={-5.2} x2={14} y2={5.2} />
-      <line x1={14} y1={0} x2={17.5} y2={0} />
+      {/* Dois traços paralelos perpendiculares (—||—) encostados na borda ou deslocados ao longo do vão */}
+      <line x1={8.5} y1={0} x2={bar1X} y2={0} />
+      <line x1={bar1X} y1={-5.2} x2={bar1X} y2={5.2} />
+      <line x1={bar2X} y1={-5.2} x2={bar2X} y2={5.2} />
+      <line x1={bar2X} y1={0} x2={bar2X + 3.5} y2={0} />
       {labelText && labelText !== 'NONE' && (
-        <g transform="translate(22, -7)">
+        <g transform={`translate(${22 + radialOffset}, -7)`}>
           <text
             x={0}
             y={0}
@@ -1284,9 +1363,13 @@ export const FuseCutoutOnSpanSymbol: React.FC<{
   color: string;
   angleDeg?: number;
   status?: PoleStatus;
-}> = ({ type, ratingLabel, color, angleDeg = 0, status }) => (
+  radialOffset?: number;
+}> = ({ type, ratingLabel, color, angleDeg = 0, status, radialOffset = 0 }) => (
   <g transform={`rotate(${angleDeg})`}>
-    <g transform="translate(17, 0)">
+    {radialOffset > 0 && (
+      <line x1={9} y1={0} x2={13.8 + radialOffset} y2={0} stroke={color} strokeWidth={1.35} />
+    )}
+    <g transform={`translate(${17 + radialOffset}, 0)`}>
       {/* Semicírculo/círculo base na linha do condutor + haste inclinada ND-3.1 */}
       <circle cx={-3.2} cy={0} r={2.2} fill="#FFFFFF" stroke={color} strokeWidth={1.5} />
       <path d="M 3.2 -2.2 A 2.2 2.2 0 1 1 3.2 2.2" fill="none" stroke={color} strokeWidth={1.5} />
@@ -1345,123 +1428,148 @@ export const DeadEndArrowSymbol: React.FC<{
   </g>
 );
 
+const GroundingBranchSvg: React.FC<{
+  rBase: number;
+  angleDeg: number;
+  color: string;
+  isImplantar: boolean;
+  isRetirar: boolean;
+  label?: string;
+  totalParentRotDeg: number;
+}> = ({ rBase, angleDeg, color, isImplantar, isRetirar, label, totalParentRotDeg }) => {
+  const effectiveAngle = totalParentRotDeg + angleDeg;
+  return (
+    <g transform={`translate(${rBase}, 0) rotate(${angleDeg})`}>
+      <line x1={0} y1={0} x2={18.5} y2={0} stroke={color} strokeWidth={1.4} />
+      <g stroke={color} strokeWidth={1.35} strokeLinecap="round">
+        <line x1={18.5} y1={-4.8} x2={18.5} y2={4.8} />
+        <line x1={21.0} y1={-3.3} x2={21.0} y2={3.3} />
+        <line x1={23.5} y1={-1.8} x2={23.5} y2={1.8} />
+      </g>
+      {isImplantar && (
+        <rect x={16.3} y={-6.2} width={9.5} height={12.4} rx={4.6} fill="none" stroke={color} strokeWidth={1.0} />
+      )}
+      {isRetirar && (
+        <g stroke={CAD_COLORS.GREEN} strokeWidth={1.25} strokeLinecap="round">
+          <line x1={17} y1={-5.5} x2={25} y2={5.5} />
+          <line x1={17} y1={5.5} x2={25} y2={-5.5} />
+        </g>
+      )}
+      {label && (
+        <g transform="translate(30.5, 0)">
+          <text
+            x={0}
+            y={0}
+            dominantBaseline="middle"
+            textAnchor="middle"
+            transform={effectiveAngle ? `rotate(${-effectiveAngle})` : undefined}
+            fontSize={5.8}
+            fontWeight="900"
+            fill={color}
+          >
+            {label}
+          </text>
+        </g>
+      )}
+    </g>
+  );
+};
+
 /**
  * Conjunto vetorial CEMIG ND-3.1 atrás do poste (no eixo `rot`, padrão perpendicular -90°):
- * - Única haste reta axial saindo da borda do poste (`r=9` até `43`, proporcional a 10m).
- * - Na ponta (`100%`): vértice do triângulo equilátero conectado à linha e base plana para fora
- *   (vazado se Existente, preenchido sólido se A Instalar), com identificação centralizada fora da base.
- * - A 40% do comprimento: ramo lateral perpendicular (90°) com Para-raios MT + Aterramento (sem chave fusível).
+ * - Transformador diferencia Normal (vazado), Exclusivo/Particular (preenchido) e Chave Deslocada (tracejado).
+ * - Para-raios MT, Aterramento MT e Aterramento BT são desenhados SOMENTE quando marcados manualmente.
  */
 export const GroupedRemoTrafoAssembly: React.FC<{
   pt: SurveyPoint;
   color: string;
   rot?: number;
-}> = ({ pt, color, rot = -90 }) => {
+  stemExtraOffset?: number;
+}> = ({ pt, color, rot = -90, stemExtraOffset = 0 }) => {
   const hasTrafo = Boolean(pt.transformerKva || pt.transformerCode || pt.transformerNumber);
-  const hasArrester = hasTrafo ? pt.hasSurgeArrester !== false : Boolean(pt.hasSurgeArrester);
-  const hasGrounding = Boolean(pt.grounding) || hasArrester || hasTrafo;
-  const hasSwitch = Boolean(pt.switchType || pt.switchRating);
+  const hasArresterMt = Boolean(pt.hasSurgeArrester);
+  const hasGroundingMt = Boolean(pt.groundingMt);
+  const hasGroundingBt = Boolean(pt.grounding);
+  const isSeparateGrounding = pt.groundingLayout === 'SEPARADO';
+  const renderMtGroundHere = hasGroundingMt && !isSeparateGrounding && !pt.groundingMtSide;
+  const renderBtGroundHere = hasGroundingBt && !isSeparateGrounding && !pt.groundingBtSide;
+
   const trafoTag = formatCemigTransformerLabel(pt);
-  const switchTag = formatRemoSwitchTag(pt);
   const counterRot = rot ? `rotate(${-rot})` : undefined;
 
-  if (!hasTrafo && !hasArrester && !hasGrounding) {
+  if (!hasTrafo && !hasArresterMt && !renderMtGroundHere && !renderBtGroundHere) {
     return null;
   }
 
+  const visual = resolveTransformerVisualMode(pt);
   const isImplantar = pt.status === 'IMPLANTAR';
   const isRetirar = pt.status === 'RETIRAR';
-  const isThreePhase = pt.transformerPhase !== 'MONOFASICO';
   const rBase = pt.isConcreted
     ? CALIBRATED_POLE_OUTER_RADIUS_PX + 5.0
-    : CALIBRATED_POLE_OUTER_RADIUS_PX + 1.8; // nunca sobrepõe a borda do poste
-  const stemEndX = hasTrafo ? rBase + 28 : rBase + 20;
+    : CALIBRATED_POLE_OUTER_RADIUS_PX + 1.8;
+  const stemEndX = rBase + 26 + stemExtraOffset;
+
+  const bothGroundingsHere = renderMtGroundHere && renderBtGroundHere;
+  const prMtAngle = hasTrafo ? 22 : 0;
+  const mtGroundAngle = hasTrafo
+    ? hasArresterMt
+      ? -24
+      : 22
+    : hasArresterMt
+      ? 24
+      : 0;
+  const btGroundAngle = bothGroundingsHere
+    ? hasTrafo
+      ? hasArresterMt
+        ? 44
+        : 40
+      : hasArresterMt
+        ? -24
+        : 22
+    : mtGroundAngle;
 
   return (
     <g>
-      {/* 1) HASTE CENTRAL: do offset calibrado do poste até o triângulo do Trafo */}
-      <line x1={rBase} y1={0} x2={stemEndX} y2={0} stroke={color} strokeWidth={1.65} strokeLinecap="round" />
-
-      {/* 2) HASTE ESQUERDA (-22°): Para-raios BT (retângulo + diagonal S) -> Garfo U (Chave Fusível) */}
-      {(hasSwitch || pt.hasSurgeArresterBt || hasTrafo) && (
-        <g transform={`translate(${rBase}, 0) rotate(-22)`}>
-          <line x1={0} y1={0} x2={27} y2={0} stroke={color} strokeWidth={1.4} />
-          {/* Bloco Para-raios BT */}
-          <rect x={8} y={-2.8} width={8.5} height={5.6} fill="none" stroke={color} strokeWidth={1.25} />
-          <path d="M 8 -2.8 L 16.5 2.8" stroke={color} strokeWidth={1.15} fill="none" />
-          {/* Garfo U (Chave / Porta-fusível) */}
-          <path d="M 27 -4.2 L 32.5 -4.2 M 27 4.2 L 32.5 4.2 M 27 -4.2 L 27 4.2" fill="none" stroke={color} strokeWidth={1.4} />
-          {isImplantar && (
-            <>
-              <rect x={6.5} y={-4.8} width={11.5} height={9.6} rx={4.5} fill="none" stroke={color} strokeWidth={1.05} />
-              <rect x={24.5} y={-6.2} width={10.5} height={12.4} rx={5.0} fill="none" stroke={color} strokeWidth={1.05} />
-            </>
-          )}
-          {isRetirar && (
-            <g stroke={CAD_COLORS.GREEN} strokeWidth={1.25} strokeLinecap="round">
-              <line x1={7} y1={-4.5} x2={17} y2={4.5} />
-              <line x1={7} y1={4.5} x2={17} y2={-4.5} />
-              <line x1={25} y1={-5.5} x2={34} y2={5.5} />
-              <line x1={25} y1={5.5} x2={34} y2={-5.5} />
-            </g>
-          )}
-        </g>
-      )}
-
-      {/* 3) HASTE DIREITA (+22°): Para-raios AT + Aterramento (3 traços paralelos) */}
-      {(hasArrester || hasGrounding) && (
-        <g transform={`translate(${rBase}, 0) rotate(22)`}>
-          <line x1={0} y1={0} x2={29} y2={0} stroke={color} strokeWidth={1.4} />
-          {/* Para-raios AT (3 barras paralelas) */}
-          {hasArrester && (
-            <g stroke={color} strokeWidth={1.3} strokeLinecap="round">
-              <line x1={10.5} y1={-4.2} x2={10.5} y2={4.2} />
-              <line x1={12.8} y1={-3.6} x2={12.8} y2={3.6} />
-              <line x1={15.1} y1={-3.0} x2={15.1} y2={3.0} />
-            </g>
-          )}
-          {/* Aterramento (3 traços paralelos horizontais) */}
-          {hasGrounding && (
-            <g stroke={color} strokeWidth={1.35} strokeLinecap="round">
-              <line x1={25.5} y1={-4.8} x2={25.5} y2={4.8} />
-              <line x1={28.0} y1={-3.3} x2={28.0} y2={3.3} />
-              <line x1={30.5} y1={-1.8} x2={30.5} y2={1.8} />
-            </g>
-          )}
-          {isImplantar && (
-            <>
-              {hasArrester && (
-                <rect x={8.2} y={-5.8} width={9.5} height={11.6} rx={4.5} fill="none" stroke={color} strokeWidth={1.05} />
-              )}
-              <rect x={23.2} y={-6.2} width={9.6} height={12.4} rx={4.6} fill="none" stroke={color} strokeWidth={1.05} />
-            </>
-          )}
-          {isRetirar && (
-            <g stroke={CAD_COLORS.GREEN} strokeWidth={1.25} strokeLinecap="round">
-              <line x1={9} y1={-5} x2={17} y2={5} />
-              <line x1={9} y1={5} x2={17} y2={-5} />
-              <line x1={24} y1={-5.5} x2={32} y2={5.5} />
-              <line x1={24} y1={5.5} x2={32} y2={-5.5} />
-            </g>
-          )}
-        </g>
-      )}
-
-      {/* Triângulo invertido do Trafo (vazado Mono / metade preenchida Trifásico) */}
+      {/* 1) HASTE CENTRAL DO TRANSFORMADOR (somente quando houver trafo) */}
       {hasTrafo && (
         <g>
+          <line x1={rBase} y1={0} x2={stemEndX} y2={0} stroke={color} strokeWidth={1.65} strokeLinecap="round" />
+          {/* Triângulo ND-3.1: Normal vazado | Exclusivo/Particular preenchido */}
           <polygon
             points={`${stemEndX},0 ${stemEndX + 11.5},-7.0 ${stemEndX + 11.5},7.0`}
-            fill="none"
+            fill={visual.isExclusive ? color : 'none'}
+            fillOpacity={visual.isExclusive ? (isRetirar ? 0.35 : 0.88) : undefined}
             stroke={color}
             strokeWidth={1.75}
             strokeLinejoin="miter"
           />
-          {isThreePhase && (
+          {visual.isExclusive && (
             <polygon
-              points={`${stemEndX},0 ${stemEndX + 11.5},0 ${stemEndX + 11.5},7.0`}
-              fill={color}
+              points={`${stemEndX + 3.2},0 ${stemEndX + 9.8},-4.2 ${stemEndX + 9.8},4.2`}
+              fill="none"
+              stroke="#FFFFFF"
+              strokeWidth={0.95}
             />
+          )}
+          {/* Chave Deslocada: tracejado abaixo/ao lado do símbolo */}
+          {visual.isChaveDeslocada && (
+            <g stroke={color} strokeLinecap="round">
+              <line
+                x1={stemEndX - 1.5}
+                y1={10.2}
+                x2={stemEndX + 12.5}
+                y2={10.2}
+                strokeWidth={1.45}
+                strokeDasharray="2.6 1.9"
+              />
+              <line
+                x1={stemEndX + 10.2}
+                y1={10.2}
+                x2={stemEndX + 14.5}
+                y2={7.0}
+                strokeWidth={1.35}
+              />
+            </g>
           )}
           {isRetirar && (
             <g stroke={CAD_COLORS.GREEN} strokeWidth={1.45} strokeLinecap="round">
@@ -1469,99 +1577,113 @@ export const GroupedRemoTrafoAssembly: React.FC<{
               <line x1={stemEndX - 1} y1={7.5} x2={stemEndX + 12.5} y2={-7.5} />
             </g>
           )}
-          {(trafoTag || switchTag) && (
-            <g transform={`translate(${stemEndX + 20}, 0)`}>
+          {trafoTag && (
+            <g transform={`translate(${stemEndX + 24}, 0)`}>
               <g transform={counterRot}>
-                {trafoTag && (
-                  <g>
-                    {isImplantar && (
-                      <rect
-                        x={-Math.max(16, trafoTag.length * 2.5 + 4)}
-                        y={-5.5}
-                        width={Math.max(32, trafoTag.length * 5.0 + 8)}
-                        height={10.5}
-                        rx={5.2}
-                        fill="none"
-                        stroke={color}
-                        strokeWidth={1.0}
-                      />
-                    )}
-                    <text
-                      x={0}
-                      y={0}
-                      dominantBaseline="middle"
-                      textAnchor="middle"
-                      fontSize={7.1}
-                      fontWeight="900"
-                      fill={color}
-                    >
-                      {trafoTag}
-                    </text>
-                    {isRetirar && (
-                      <g stroke={CAD_COLORS.GREEN} strokeWidth={1.2} strokeLinecap="round">
-                        <line
-                          x1={-Math.max(14, trafoTag.length * 2.4)}
-                          y1={-3.8}
-                          x2={Math.max(14, trafoTag.length * 2.4)}
-                          y2={3.8}
-                        />
-                        <line
-                          x1={Math.max(14, trafoTag.length * 2.4)}
-                          y1={-3.8}
-                          x2={-Math.max(14, trafoTag.length * 2.4)}
-                          y2={3.8}
-                        />
-                      </g>
-                    )}
-                  </g>
+                {isImplantar && (
+                  <rect
+                    x={-Math.max(16, trafoTag.length * 2.5 + 4)}
+                    y={-5.5}
+                    width={Math.max(32, trafoTag.length * 5.0 + 8)}
+                    height={10.5}
+                    rx={5.2}
+                    fill="none"
+                    stroke={color}
+                    strokeWidth={1.0}
+                  />
                 )}
-                {switchTag && (
-                  <g transform="translate(0, -11.5)">
-                    {isImplantar && (
-                      <rect
-                        x={-Math.max(18, switchTag.length * 2.4 + 4)}
-                        y={-5.0}
-                        width={Math.max(36, switchTag.length * 4.8 + 8)}
-                        height={9.8}
-                        rx={4.8}
-                        fill="none"
-                        stroke={color}
-                        strokeWidth={0.95}
-                      />
-                    )}
-                    <text
-                      x={0}
-                      y={0}
-                      dominantBaseline="middle"
-                      textAnchor="middle"
-                      fontSize={6.2}
-                      fontWeight="900"
-                      fill={color}
-                    >
-                      {switchTag}
-                    </text>
-                    {isRetirar && (
-                      <g stroke={CAD_COLORS.GREEN} strokeWidth={1.15} strokeLinecap="round">
-                        <line
-                          x1={-Math.max(16, switchTag.length * 2.3)}
-                          y1={-3.4}
-                          x2={Math.max(16, switchTag.length * 2.3)}
-                          y2={3.4}
-                        />
-                        <line
-                          x1={Math.max(16, switchTag.length * 2.3)}
-                          y1={-3.4}
-                          x2={-Math.max(16, switchTag.length * 2.3)}
-                          y2={3.4}
-                        />
-                      </g>
-                    )}
+                <text
+                  x={0}
+                  y={0}
+                  dominantBaseline="middle"
+                  textAnchor="middle"
+                  fontSize={7.1}
+                  fontWeight="900"
+                  fill={color}
+                >
+                  {trafoTag}
+                </text>
+                {isRetirar && (
+                  <g stroke={CAD_COLORS.GREEN} strokeWidth={1.2} strokeLinecap="round">
+                    <line
+                      x1={-Math.max(14, trafoTag.length * 2.4)}
+                      y1={-3.8}
+                      x2={Math.max(14, trafoTag.length * 2.4)}
+                      y2={3.8}
+                    />
+                    <line
+                      x1={Math.max(14, trafoTag.length * 2.4)}
+                      y1={-3.8}
+                      x2={-Math.max(14, trafoTag.length * 2.4)}
+                      y2={3.8}
+                    />
                   </g>
                 )}
               </g>
             </g>
           )}
         </g>
+      )}
+
+      {/* 2) PARA-RAIOS MT (somente quando marcado manualmente) */}
+      {hasArresterMt && (
+        <g transform={`translate(${rBase}, 0) rotate(${prMtAngle})`}>
+          <line x1={0} y1={0} x2={16.5} y2={0} stroke={color} strokeWidth={1.4} />
+          <g stroke={color} strokeWidth={1.3} strokeLinecap="round">
+            <line x1={10.5} y1={-4.2} x2={10.5} y2={4.2} />
+            <line x1={12.8} y1={-3.6} x2={12.8} y2={3.6} />
+            <line x1={15.1} y1={-3.0} x2={15.1} y2={3.0} />
+          </g>
+          {isImplantar && (
+            <rect x={8.2} y={-5.8} width={9.5} height={11.6} rx={4.5} fill="none" stroke={color} strokeWidth={1.05} />
+          )}
+          {isRetirar && (
+            <g stroke={CAD_COLORS.GREEN} strokeWidth={1.25} strokeLinecap="round">
+              <line x1={9} y1={-5} x2={17} y2={5} />
+              <line x1={9} y1={5} x2={17} y2={-5} />
+            </g>
+          )}
+          <g transform="translate(23.5, 0)">
+            <text
+              x={0}
+              y={0}
+              dominantBaseline="middle"
+              textAnchor="middle"
+              transform={rot + prMtAngle ? `rotate(${-(rot + prMtAngle)})` : undefined}
+              fontSize={5.8}
+              fontWeight="900"
+              fill={color}
+            >
+              PR-MT
+            </text>
+          </g>
+        </g>
+      )}
+
+      {/* 3) ATERRAMENTO MT (manual, modo lado a lado) */}
+      {renderMtGroundHere && (
+        <GroundingBranchSvg
+          rBase={rBase}
+          angleDeg={mtGroundAngle}
+          color={color}
+          isImplantar={isImplantar}
+          isRetirar={isRetirar}
+          label="AT-MT"
+          totalParentRotDeg={rot}
+        />
+      )}
+
+      {/* 4) ATERRAMENTO BT (manual, modo lado a lado) */}
+      {renderBtGroundHere && (
+        <GroundingBranchSvg
+          rBase={rBase}
+          angleDeg={btGroundAngle}
+          color={color}
+          isImplantar={isImplantar}
+          isRetirar={isRetirar}
+          label={bothGroundingsHere ? 'AT-BT' : 'AT-BT'}
+          totalParentRotDeg={rot}
+        />
       )}
     </g>
   );
@@ -1571,8 +1693,9 @@ export const CompositePoleAttachments: React.FC<{
   pt: SurveyPoint;
   color: string;
   spanAnglesDeg?: number[];
+  deadEndAnglesDeg?: number[];
   btSectionSpanAngleDeg?: number;
-}> = ({ pt, spanAnglesDeg = [], btSectionSpanAngleDeg }) => {
+}> = ({ pt, spanAnglesDeg = [], deadEndAnglesDeg = [], btSectionSpanAngleDeg }) => {
   const guyingAnchors = resolvePointGuyingAnchors(pt);
   const rot = pt.rotationDeg ?? pt.blockRotationDeg ?? 0;
   const trafoAxisDeg = rot - 90;
@@ -1580,21 +1703,29 @@ export const CompositePoleAttachments: React.FC<{
   const statusCol = resolveCadStatusColor(pt.status);
   const switchTag = formatRemoSwitchTag(pt);
 
+  const isSeparateGrounding = pt.groundingLayout === 'SEPARADO';
+  const showSeparateMtGround = Boolean(pt.groundingMt) && (isSeparateGrounding || Boolean(pt.groundingMtSide));
+  const showSeparateBtGround = Boolean(pt.grounding) && (isSeparateGrounding || Boolean(pt.groundingBtSide));
+
   const hasGroupedTrafo =
     Boolean(pt.transformerKva || pt.transformerCode || pt.transformerNumber) ||
     Boolean(pt.hasSurgeArrester) ||
-    Boolean(pt.grounding);
+    (Boolean(pt.groundingMt) && !showSeparateMtGround) ||
+    (Boolean(pt.grounding) && !showSeparateBtGround);
 
   const hasFuseSwitch =
     pt.switchType === 'CHAVE_FUSIVEL' ||
     pt.switchType === 'CHAVE_CAMARA_EXTINCAO' ||
     Boolean(pt.specialEquipment?.includes('CHAVE_FUSIVEL'));
   const hasKnifeSwitch = pt.switchType === 'CHAVE_FACA';
+  const hasRecloser = Boolean(pt.specialEquipment?.includes('RELIGADOR'));
   const hasSwitchOnNetwork = hasFuseSwitch || hasKnifeSwitch;
 
   const hasAttachments =
     guyingAnchors.length > 0 ||
     hasGroupedTrafo ||
+    showSeparateMtGround ||
+    showSeparateBtGround ||
     hasSwitchOnNetwork ||
     Boolean(pt.hasSurgeArresterBt) ||
     Boolean(pt.hasBtSectioning) ||
@@ -1604,6 +1735,8 @@ export const CompositePoleAttachments: React.FC<{
 
   const scaleTransform = scl !== 1 ? `scale(${scl})` : undefined;
   const isAssemblyLocked = pt.assemblyLocked !== false;
+  const isImplantar = pt.status === 'IMPLANTAR';
+  const isRetirar = pt.status === 'RETIRAR';
   const calibratedEdgeR = pt.isConcreted
     ? CALIBRATED_POLE_OUTER_RADIUS_PX + CALIBRATED_ATTACHMENT_CLEARANCE_PX + 1.3
     : CALIBRATED_POLE_OUTER_RADIUS_PX + 1.2;
@@ -1619,9 +1752,48 @@ export const CompositePoleAttachments: React.FC<{
     isAssemblyLocked ? rot : primarySpanAngle,
     primarySpanAngle,
   );
+  const btSectionAngleDeg = btSectionSpanAngleDeg ?? primarySpanAngle;
   const prBtAngleDeg = isAssemblyLocked
     ? resolvePrBtAngleDeg(pt)
     : resolvePrBtAngleDeg({ ...pt, rotationDeg: 0, blockRotationDeg: 0 });
+
+  const layerOffsets = computePoleSymbolLayerOffsets({
+    deadEndAnglesDeg,
+    hasBtSectioning: Boolean(pt.hasBtSectioning),
+    btSectionAngleDeg,
+    hasFuseSwitch,
+    fuseAngleDeg,
+    hasKnifeSwitch,
+    knifeAngleDeg,
+    hasRecloser,
+    recloserAngleDeg: primarySpanAngle,
+    hasTrafoOrAxial: hasGroupedTrafo,
+    trafoAxisDeg,
+    stepDeadEnd: 11,
+    stepSectioning: 11,
+    stepSwitch: 13,
+    stepRecloser: 11,
+  });
+
+  const recloserRad = (primarySpanAngle * Math.PI) / 180;
+  const recloserR = 18 + layerOffsets.recloserOffset;
+  const recloserX = Math.cos(recloserRad) * recloserR;
+  const recloserY = Math.sin(recloserRad) * recloserR;
+
+  const bitRad = ((trafoAxisDeg + 180) * Math.PI) / 180;
+  const bitX = Math.cos(bitRad) * 21;
+  const bitY = Math.sin(bitRad) * 21;
+
+  const mtGroundSepDeg = resolveEquipmentSideAngleDeg(
+    pt.groundingMtSide,
+    isAssemblyLocked ? rot : 0,
+    trafoAxisDeg + 28,
+  );
+  const btGroundSepDeg = resolveEquipmentSideAngleDeg(
+    pt.groundingBtSide,
+    isAssemblyLocked ? rot : 0,
+    trafoAxisDeg - 152,
+  );
 
   return (
     <g transform={scaleTransform}>
@@ -1646,7 +1818,7 @@ export const CompositePoleAttachments: React.FC<{
         );
       })}
 
-      {/* Chave Fusível / Câmara de Extinção posicionada no lado selecionado (ladoChaveFusivel) */}
+      {/* Chave Fusível / Câmara de Extinção posicionada com offset automático */}
       {hasFuseSwitch && (
         <FuseCutoutOnSpanSymbol
           type={switchKind === 'CHAVE_CAMARA_EXTINCAO' ? 'CHAVE_CAMARA_EXTINCAO' : 'CHAVE_FUSIVEL'}
@@ -1654,10 +1826,11 @@ export const CompositePoleAttachments: React.FC<{
           color={statusCol}
           angleDeg={fuseAngleDeg}
           status={pt.status}
+          radialOffset={layerOffsets.fuseSwitchOffset}
         />
       )}
 
-      {/* Chave Faca / Seccionadora posicionada no lado selecionado (ladoChaveFaca) */}
+      {/* Chave Faca / Seccionadora posicionada com offset automático */}
       {hasKnifeSwitch && (
         <FuseCutoutOnSpanSymbol
           type="CHAVE_FACA"
@@ -1665,26 +1838,59 @@ export const CompositePoleAttachments: React.FC<{
           color={statusCol}
           angleDeg={knifeAngleDeg}
           status={pt.status}
+          radialOffset={layerOffsets.knifeSwitchOffset}
         />
       )}
 
-      {/* Seccionamento BT (—||—) acoplado na borda externa do poste */}
+      {/* Seccionamento BT (—||—) acoplado na borda externa do poste com offset automático */}
       {pt.hasBtSectioning && (
         <BtSectioningSymbol
           color={statusCol}
-          angleDeg={btSectionSpanAngleDeg ?? primarySpanAngle}
+          angleDeg={btSectionAngleDeg}
           labelText={pt.btSectioningLabel}
+          radialOffset={layerOffsets.btSectionOffset}
         />
       )}
 
-      {/* Conjunto Axial Atrás do Poste: Haste reta -> Trafo triângulo ponta-para-dentro + PR/Terra */}
+      {/* Conjunto Axial Atrás do Poste: Trafo + PR-MT + Aterramento MT/BT (modo lado a lado) */}
       {hasGroupedTrafo && (
         <g transform={trafoAxisDeg ? `rotate(${trafoAxisDeg})` : undefined}>
-          <GroupedRemoTrafoAssembly pt={pt} color={statusCol} rot={trafoAxisDeg} />
+          <GroupedRemoTrafoAssembly
+            pt={pt}
+            color={statusCol}
+            rot={trafoAxisDeg}
+            stemExtraOffset={layerOffsets.trafoStemExtraOffset}
+          />
         </g>
       )}
 
-      {/* Para-raios de Baixa Tensão (PR-BT) na mesma geometria/escala técnica do Aterramento, ancorado fora da borda do poste */}
+      {/* Aterramento MT separado / lado personalizado */}
+      {showSeparateMtGround && (
+        <GroundingBranchSvg
+          rBase={calibratedEdgeR}
+          angleDeg={mtGroundSepDeg}
+          color={statusCol}
+          isImplantar={isImplantar}
+          isRetirar={isRetirar}
+          label="AT-MT"
+          totalParentRotDeg={0}
+        />
+      )}
+
+      {/* Aterramento BT separado / lado personalizado */}
+      {showSeparateBtGround && (
+        <GroundingBranchSvg
+          rBase={calibratedEdgeR}
+          angleDeg={btGroundSepDeg}
+          color={statusCol}
+          isImplantar={isImplantar}
+          isRetirar={isRetirar}
+          label="AT-BT"
+          totalParentRotDeg={0}
+        />
+      )}
+
+      {/* Para-raios de Baixa Tensão (PR-BT) */}
       {pt.hasSurgeArresterBt && (
         <g transform={`rotate(${prBtAngleDeg})`}>
           <line x1={calibratedEdgeR} y1={0} x2={calibratedEdgeR + 6.5} y2={0} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
@@ -1696,7 +1902,6 @@ export const CompositePoleAttachments: React.FC<{
             strokeLinejoin="round"
           />
           <line x1={calibratedEdgeR + 15.5} y1={0} x2={calibratedEdgeR + 19} y2={0} stroke={statusCol} strokeWidth={1.45} />
-          {/* 3 barras decrescentes de descarga à terra idênticas ao Aterramento */}
           <line x1={calibratedEdgeR + 19} y1={-5} x2={calibratedEdgeR + 19} y2={5} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
           <line x1={calibratedEdgeR + 21.5} y1={-3.3} x2={calibratedEdgeR + 21.5} y2={3.3} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
           <line x1={calibratedEdgeR + 24} y1={-1.6} x2={calibratedEdgeR + 24} y2={1.6} stroke={statusCol} strokeWidth={1.45} strokeLinecap="round" />
@@ -1717,14 +1922,24 @@ export const CompositePoleAttachments: React.FC<{
         </g>
       )}
 
-      {pt.specialEquipment?.includes('RELIGADOR') && (
-        <g transform="translate(15, -2)">
-          <RecloserSymbol color={statusCol} scale={0.78} />
+      {hasRecloser && (
+        <g>
+          <line
+            x1={Math.cos(recloserRad) * calibratedEdgeR}
+            y1={Math.sin(recloserRad) * calibratedEdgeR}
+            x2={recloserX}
+            y2={recloserY}
+            stroke={statusCol}
+            strokeWidth={1.25}
+          />
+          <g transform={`translate(${recloserX.toFixed(1)}, ${recloserY.toFixed(1)})`}>
+            <RecloserSymbol color={statusCol} scale={0.78} />
+          </g>
         </g>
       )}
 
       {pt.specialEquipment?.includes('MEDICAO_BIT') && (
-        <g transform="translate(-15, -14)">
+        <g transform={`translate(${bitX.toFixed(1)}, ${bitY.toFixed(1)})`}>
           <BitMeteringSymbol color={statusCol} scale={0.78} />
         </g>
       )}
@@ -1744,9 +1959,20 @@ export const CemigBlockSymbol: React.FC<{
   powerW?: number;
   scale?: number;
   hideLabel?: boolean;
-}> = ({ kind, status, label, kva, powerW, scale = 1, hideLabel = false }) => {
+  parentRotationDeg?: number;
+}> = ({
+  kind,
+  status,
+  label,
+  kva,
+  powerW,
+  scale = 1,
+  hideLabel = false,
+  parentRotationDeg = 0,
+}) => {
   const color = resolveCadStatusColor(status);
   const scaleT = scale !== 1 ? `scale(${scale})` : undefined;
+  const counterTextRot = parentRotationDeg ? `rotate(${-parentRotationDeg})` : undefined;
 
   return (
     <g transform={scaleT}>
@@ -1759,40 +1985,62 @@ export const CemigBlockSymbol: React.FC<{
         <TransformerSymbol
           kva={kva ?? 15}
           phase="MONOFASICO"
+          category="NORMAL"
+          status={status}
           color={color}
-          hasSurgeArrester
+          hasSurgeArrester={false}
+          parentRotationDeg={parentRotationDeg}
         />
       )}
       {kind === 'TRAFO_TRIFASICO' && (
         <TransformerSymbol
           kva={kva ?? 75}
           phase="TRIFASICO"
+          category="NORMAL"
+          status={status}
           color={color}
-          hasSurgeArrester
+          hasSurgeArrester={false}
+          parentRotationDeg={parentRotationDeg}
         />
       )}
       {kind === 'TRAFO_EXCLUSIVO' && (
         <TransformerSymbol
           kva={kva ?? 45}
           category="EXCLUSIVO"
+          status={status}
           color={color}
-          hasSurgeArrester
+          hasSurgeArrester={false}
+          parentRotationDeg={parentRotationDeg}
         />
       )}
-      {kind === 'CHAVE_FUSIVEL' && <SwitchSymbol type="CHAVE_FUSIVEL" color={color} />}
-      {kind === 'CHAVE_FACA' && <SwitchSymbol type="CHAVE_FACA" color={color} />}
-      {kind === 'RELIGADOR' && <RecloserSymbol color={color} />}
+      {kind === 'CHAVE_FUSIVEL' && (
+        <SwitchSymbol type="CHAVE_FUSIVEL" color={color} parentRotationDeg={parentRotationDeg} />
+      )}
+      {kind === 'CHAVE_FACA' && (
+        <SwitchSymbol type="CHAVE_FACA" color={color} parentRotationDeg={parentRotationDeg} />
+      )}
+      {kind === 'RELIGADOR' && (
+        <RecloserSymbol color={color} parentRotationDeg={parentRotationDeg} />
+      )}
       {kind === 'SECCIONAMENTO_BT' && <BtSectioningSymbol color={color} />}
-      {kind === 'MEDICAO_BIT' && <BitMeteringSymbol color={color} />}
-      {kind === 'PARA_RAIOS_MT' && <SurgeArresterSymbol voltage="MT" color={color} />}
-      {kind === 'PARA_RAIOS_BT' && <SurgeArresterSymbol voltage="BT" color={color} />}
-      {kind === 'ATERRAMENTO' && <GroundingSymbol color={color} />}
+      {kind === 'MEDICAO_BIT' && (
+        <BitMeteringSymbol color={color} parentRotationDeg={parentRotationDeg} />
+      )}
+      {kind === 'PARA_RAIOS_MT' && (
+        <SurgeArresterSymbol voltage="MT" color={color} parentRotationDeg={parentRotationDeg} />
+      )}
+      {kind === 'PARA_RAIOS_BT' && (
+        <SurgeArresterSymbol voltage="BT" color={color} parentRotationDeg={parentRotationDeg} />
+      )}
+      {kind === 'ATERRAMENTO' && (
+        <GroundingSymbol color={color} parentRotationDeg={parentRotationDeg} />
+      )}
       {kind === 'ESTAI_ANCORA' && <GuyWireSymbol type="ANCORA_SOLO" color={color} />}
       {kind === 'ESTAI_CONTRA_POSTE' && (
         <GuyWireSymbol type="SUBSOLO_PASSEIO" color={color} />
       )}
       {kind === 'LUMINARIA_LED' && (
-        <g>
+        <g transform={counterTextRot}>
           <rect
             x={-16}
             y={-7.5}
@@ -1820,18 +2068,22 @@ export const CemigBlockSymbol: React.FC<{
         <g>
           <circle r={11} fill="none" stroke={color} strokeWidth={1.3} />
           <polygon points="0,-9 4,5 0,1.5 -4,5" fill="#EF4444" stroke={color} strokeWidth={0.6} />
-          <text x={0} y={-13} textAnchor="middle" fontSize={7.5} fontWeight="900" fill={color}>
-            N
-          </text>
+          <g transform="translate(0, -13)">
+            <text x={0} y={0} transform={counterTextRot} textAnchor="middle" fontSize={7.5} fontWeight="900" fill={color}>
+              N
+            </text>
+          </g>
         </g>
       )}
       {kind === 'FLUXO_CIRCUITO' && (
         <g stroke={color} strokeWidth={1.8} fill="none">
           <line x1={-14} y1={0} x2={12} y2={0} />
           <polyline points="6,-5 13,0 6,5" />
-          <text x={0} y={-7} textAnchor="middle" fontSize={6.8} fontWeight="bold" fill={color} stroke="none">
-            {label || 'FLUXO'}
-          </text>
+          <g transform="translate(0, -7)">
+            <text x={0} y={0} transform={counterTextRot} textAnchor="middle" fontSize={6.8} fontWeight="bold" fill={color} stroke="none">
+              {label || 'FLUXO'}
+            </text>
+          </g>
         </g>
       )}
       {kind === 'EDIFICACAO' && (
@@ -1928,15 +2180,17 @@ export const CemigBlockSymbol: React.FC<{
           ) : (
             <rect x={-5} y={-6} width={13} height={12} fill="none" stroke={color} strokeWidth={1.6} />
           )}
-          <text x={1.5} y={2.5} textAnchor="middle" fontSize={7.2} fontWeight="900" fill={color}>
-            {kind === 'FIM_REDE_R'
-              ? 'R'
-              : kind === 'FIM_REDE_R1'
-                ? 'R1'
-                : kind === 'FIM_REDE_R2'
-                  ? 'R2'
-                  : 'S2'}
-          </text>
+          <g transform="translate(1.5, 2.5)">
+            <text x={0} y={0} transform={counterTextRot} textAnchor="middle" fontSize={7.2} fontWeight="900" fill={color}>
+              {kind === 'FIM_REDE_R'
+                ? 'R'
+                : kind === 'FIM_REDE_R1'
+                  ? 'R1'
+                  : kind === 'FIM_REDE_R2'
+                    ? 'R2'
+                    : 'S2'}
+            </text>
+          </g>
         </g>
       )}
       {(kind === 'FLY_TAP_MT' ||
@@ -1965,16 +2219,19 @@ export const CemigBlockSymbol: React.FC<{
         kind !== 'FLY_TAP_MT' &&
         kind !== 'FLY_TAP_BT' &&
         kind !== 'FLY_TAP_MT_BT' && (
-          <text
-            x={0}
-            y={20}
-            textAnchor="middle"
-            fontSize={7.5}
-            fontWeight="800"
-            fill={color}
-          >
-            {label}
-          </text>
+          <g transform="translate(0, 20)">
+            <text
+              x={0}
+              y={0}
+              transform={counterTextRot}
+              textAnchor="middle"
+              fontSize={7.5}
+              fontWeight="800"
+              fill={color}
+            >
+              {label}
+            </text>
+          </g>
         )}
     </g>
   );

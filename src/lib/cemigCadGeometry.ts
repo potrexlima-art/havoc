@@ -1,4 +1,4 @@
-import type { IpSupportType } from '../types/models';
+import type { IpSupportType, SurveyPoint } from '../types/models';
 
 export const CALIBRATED_POLE_OUTER_RADIUS_PX = 9;
 export const CALIBRATED_ATTACHMENT_CLEARANCE_PX = 3.2;
@@ -235,4 +235,179 @@ export function computeIpPetalAngles(supportType?: IpSupportType): number[] {
     default:
       return [];
   }
+}
+
+export interface TransformerVisualMode {
+  isExclusive: boolean;
+  isChaveDeslocada: boolean;
+  isNormal: boolean;
+  isParticular: boolean;
+}
+
+/**
+ * Resolve o modo visual do transformador conforme Categoria e Propriedade:
+ * - Normal (Concessionária): triângulo vazado sem preenchimento pesado.
+ * - Exclusivo / Particular (P-): preenchimento sólido na cor de status com destaque interno.
+ * - Chave Deslocada: traçado tracejado abaixo/ao lado do símbolo indicando a chave deslocada.
+ */
+export function resolveTransformerVisualMode(
+  pt: Pick<SurveyPoint, 'transformerCategory' | 'transformerOwnership'>,
+): TransformerVisualMode {
+  const isParticular = pt.transformerOwnership === 'PARTICULAR';
+  const isChaveDeslocada = pt.transformerCategory === 'CHAVE_DESLOCADA';
+  const isExclusive = pt.transformerCategory === 'EXCLUSIVO' || isParticular;
+  const isNormal = !isExclusive && !isChaveDeslocada;
+  return { isExclusive, isChaveDeslocada, isNormal, isParticular };
+}
+
+export interface PoleSymbolLayerOffsetsInput {
+  deadEndAnglesDeg: number[];
+  hasBtSectioning: boolean;
+  btSectionAngleDeg?: number;
+  hasFuseSwitch: boolean;
+  fuseAngleDeg?: number;
+  hasKnifeSwitch: boolean;
+  knifeAngleDeg?: number;
+  hasRecloser: boolean;
+  recloserAngleDeg?: number;
+  hasTrafoOrAxial: boolean;
+  trafoAxisDeg?: number;
+  /** Passos de afastamento por unidade (SVG px, PDF mm ou DXF m) */
+  stepDeadEnd: number;
+  stepSectioning: number;
+  stepSwitch: number;
+  stepRecloser: number;
+  collisionArcDeg?: number;
+}
+
+export interface PoleSymbolLayerOffsets {
+  btSectionOffset: number;
+  fuseSwitchOffset: number;
+  knifeSwitchOffset: number;
+  recloserOffset: number;
+  trafoStemExtraOffset: number;
+}
+
+function angularDiffDeg(a: number, b: number): number {
+  const raw = Math.abs(((((a - b) % 360) + 540) % 360) - 180);
+  return Math.min(180, raw);
+}
+
+/**
+ * Calcula afastamentos radiais automáticos ao longo da direção do vão da rede para
+ * evitar sobreposição quando um mesmo poste possui múltiplos símbolos simultâneos
+ * (encabeçamento, seccionamento, chave, religador e trafo).
+ */
+export function computePoleSymbolLayerOffsets(
+  params: PoleSymbolLayerOffsetsInput,
+): PoleSymbolLayerOffsets {
+  const arc = params.collisionArcDeg ?? 36;
+  const collidesWith = (ang: number | undefined, list: number[]): boolean => {
+    if (ang === undefined || !Number.isFinite(ang)) return false;
+    return list.some((d) => Number.isFinite(d) && angularDiffDeg(ang, d) <= arc);
+  };
+
+  // Camada 1: Seccionamento BT (afasta após encabeçamento se no mesmo eixo)
+  const btSectionOffset =
+    params.hasBtSectioning &&
+    params.btSectionAngleDeg !== undefined &&
+    collidesWith(params.btSectionAngleDeg, params.deadEndAnglesDeg)
+      ? params.stepDeadEnd
+      : 0;
+
+  // Camada 2a: Chave Fusível / Câmara de Extinção
+  let fuseSwitchOffset = 0;
+  if (params.hasFuseSwitch && params.fuseAngleDeg !== undefined) {
+    if (collidesWith(params.fuseAngleDeg, params.deadEndAnglesDeg)) {
+      fuseSwitchOffset += params.stepDeadEnd;
+    }
+    if (
+      params.hasBtSectioning &&
+      params.btSectionAngleDeg !== undefined &&
+      angularDiffDeg(params.fuseAngleDeg, params.btSectionAngleDeg) <= arc
+    ) {
+      fuseSwitchOffset += params.stepSectioning;
+    }
+  }
+
+  // Camada 2b: Chave Faca / Seccionadora
+  let knifeSwitchOffset = 0;
+  if (params.hasKnifeSwitch && params.knifeAngleDeg !== undefined) {
+    if (collidesWith(params.knifeAngleDeg, params.deadEndAnglesDeg)) {
+      knifeSwitchOffset += params.stepDeadEnd;
+    }
+    if (
+      params.hasBtSectioning &&
+      params.btSectionAngleDeg !== undefined &&
+      angularDiffDeg(params.knifeAngleDeg, params.btSectionAngleDeg) <= arc
+    ) {
+      knifeSwitchOffset += params.stepSectioning;
+    }
+    if (
+      params.hasFuseSwitch &&
+      params.fuseAngleDeg !== undefined &&
+      angularDiffDeg(params.knifeAngleDeg, params.fuseAngleDeg) <= arc
+    ) {
+      knifeSwitchOffset += params.stepSwitch;
+    }
+  }
+
+  // Camada 2c: Religador Automático (RA)
+  let recloserOffset = 0;
+  if (params.hasRecloser && params.recloserAngleDeg !== undefined) {
+    if (collidesWith(params.recloserAngleDeg, params.deadEndAnglesDeg)) {
+      recloserOffset += params.stepDeadEnd;
+    }
+    if (
+      params.hasBtSectioning &&
+      params.btSectionAngleDeg !== undefined &&
+      angularDiffDeg(params.recloserAngleDeg, params.btSectionAngleDeg) <= arc
+    ) {
+      recloserOffset += params.stepSectioning;
+    }
+    const switchAngles: number[] = [];
+    if (params.hasFuseSwitch && params.fuseAngleDeg !== undefined) {
+      switchAngles.push(params.fuseAngleDeg);
+    }
+    if (params.hasKnifeSwitch && params.knifeAngleDeg !== undefined) {
+      switchAngles.push(params.knifeAngleDeg);
+    }
+    if (collidesWith(params.recloserAngleDeg, switchAngles)) {
+      recloserOffset += params.stepSwitch;
+    }
+  }
+
+  // Camada 3: Haste do Trafo / Equipamentos axiais
+  let trafoStemExtraOffset = 0;
+  if (params.hasTrafoOrAxial && params.trafoAxisDeg !== undefined) {
+    const trafoArc = Math.min(32, arc);
+    const hits = (ang: number | undefined): boolean =>
+      ang !== undefined && Number.isFinite(ang) && angularDiffDeg(params.trafoAxisDeg!, ang) <= trafoArc;
+
+    let acc = 0;
+    if (params.deadEndAnglesDeg.some((d) => hits(d))) {
+      acc += params.stepDeadEnd;
+    }
+    if (params.hasBtSectioning && hits(params.btSectionAngleDeg)) {
+      acc += params.stepSectioning;
+    }
+    if (params.hasFuseSwitch && hits(params.fuseAngleDeg)) {
+      acc += params.stepRecloser;
+    }
+    if (params.hasKnifeSwitch && hits(params.knifeAngleDeg)) {
+      acc += params.stepRecloser;
+    }
+    if (params.hasRecloser && hits(params.recloserAngleDeg)) {
+      acc += params.stepRecloser;
+    }
+    trafoStemExtraOffset = Math.min(acc, params.stepDeadEnd + params.stepSectioning);
+  }
+
+  return {
+    btSectionOffset,
+    fuseSwitchOffset,
+    knifeSwitchOffset,
+    recloserOffset,
+    trafoStemExtraOffset,
+  };
 }

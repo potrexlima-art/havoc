@@ -23,8 +23,10 @@ import {
 import {
   computeIpPetalAngles,
   computeParallelOffsetPolyline,
+  computePoleSymbolLayerOffsets,
   computeSubterraneanHashMarks,
   evaluatePolylineMidAndAngle,
+  resolveTransformerVisualMode,
   sampleSpanCurvePoints,
 } from '../cemigCadGeometry';
 import { computeClearanceFootprintUtm } from '../clearanceTemplates';
@@ -598,13 +600,14 @@ function drawSwitchSymbolPdf(
   ratingLabel: string,
   rgb: [number, number, number],
   boxFill: [number, number, number],
+  radialOffsetMm = 0,
 ): void {
   const rad = (angleDeg * Math.PI) / 180;
   const pStem0 = rotPt(cx, cy, 1.6, 0, rad);
-  const pTerm1 = rotPt(cx, cy, 2.7, 0, rad);
-  const pTerm2 = rotPt(cx, cy, 4.7, 0, rad);
-  const pBladeTip = rotPt(cx, cy, 4.9, -1.65, rad);
-  const pExt = rotPt(cx, cy, 5.5, 0, rad);
+  const pTerm1 = rotPt(cx, cy, 2.7 + radialOffsetMm, 0, rad);
+  const pTerm2 = rotPt(cx, cy, 4.7 + radialOffsetMm, 0, rad);
+  const pBladeTip = rotPt(cx, cy, 4.9 + radialOffsetMm, -1.65, rad);
+  const pExt = rotPt(cx, cy, 5.5 + radialOffsetMm, 0, rad);
 
   doc.setDrawColor(...rgb);
   doc.setFillColor(...boxFill);
@@ -617,8 +620,8 @@ function drawSwitchSymbolPdf(
   doc.line(pTerm1.x, pTerm1.y, pBladeTip.x, pBladeTip.y);
 
   if (swType === 'CHAVE_FUSIVEL') {
-    const f1 = rotPt(cx, cy, 3.25, -0.95, rad);
-    const f2 = rotPt(cx, cy, 4.35, -1.75, rad);
+    const f1 = rotPt(cx, cy, 3.25 + radialOffsetMm, -0.95, rad);
+    const f2 = rotPt(cx, cy, 4.35 + radialOffsetMm, -1.75, rad);
     doc.setLineWidth(0.55);
     doc.line(f1.x, f1.y, f2.x, f2.y);
   } else if (swType === 'CHAVE_CAMARA_EXTINCAO') {
@@ -626,7 +629,7 @@ function drawSwitchSymbolPdf(
     doc.circle(pBladeTip.x, pBladeTip.y, 0.55, 'FD');
   }
 
-  const pTxt = rotPt(cx, cy, 4.2, -2.85, rad);
+  const pTxt = rotPt(cx, cy, 4.2 + radialOffsetMm, -2.85, rad);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(4.8);
   doc.setTextColor(...rgb);
@@ -660,16 +663,17 @@ function drawBtSectioningPdf(
   angleDeg: number,
   labelText: string | undefined,
   rgb: [number, number, number],
+  radialOffsetMm = 0,
 ): void {
   const rad = (angleDeg * Math.PI) / 180;
   const s0 = rotPt(cx, cy, 1.6, 0, rad);
-  const s1 = rotPt(cx, cy, 2.25, 0, rad);
-  const b1a = rotPt(cx, cy, 2.25, -1.25, rad);
-  const b1b = rotPt(cx, cy, 2.25, 1.25, rad);
-  const b2a = rotPt(cx, cy, 2.95, -1.25, rad);
-  const b2b = rotPt(cx, cy, 2.95, 1.25, rad);
-  const s2 = rotPt(cx, cy, 2.95, 0, rad);
-  const s3 = rotPt(cx, cy, 3.85, 0, rad);
+  const s1 = rotPt(cx, cy, 2.25 + radialOffsetMm, 0, rad);
+  const b1a = rotPt(cx, cy, 2.25 + radialOffsetMm, -1.25, rad);
+  const b1b = rotPt(cx, cy, 2.25 + radialOffsetMm, 1.25, rad);
+  const b2a = rotPt(cx, cy, 2.95 + radialOffsetMm, -1.25, rad);
+  const b2b = rotPt(cx, cy, 2.95 + radialOffsetMm, 1.25, rad);
+  const s2 = rotPt(cx, cy, 2.95 + radialOffsetMm, 0, rad);
+  const s3 = rotPt(cx, cy, 3.85 + radialOffsetMm, 0, rad);
 
   doc.setDrawColor(...rgb);
   doc.setLineWidth(0.38);
@@ -679,7 +683,7 @@ function drawBtSectioningPdf(
   doc.line(s2.x, s2.y, s3.x, s3.y);
 
   if (labelText && labelText !== 'NONE') {
-    const pTxt = rotPt(cx, cy, 4.6, -1.6, rad);
+    const pTxt = rotPt(cx, cy, 4.6 + radialOffsetMm, -1.6, rad);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(4.8);
     doc.setTextColor(...rgb);
@@ -756,29 +760,81 @@ function drawGuyWirePdf(
   }
 }
 
+function drawStandaloneGroundingPdf(
+  doc: jsPDF,
+  cx: number,
+  cy: number,
+  angleDeg: number,
+  rgb: [number, number, number],
+  poleEdgeMm: number,
+  symbolScale: number,
+  status: PoleStatus | undefined,
+  label: string,
+): void {
+  const sc = Math.max(0.5, Math.min(2.5, symbolScale));
+  const rad = (angleDeg * Math.PI) / 180;
+  const gStart = rotPt(cx, cy, poleEdgeMm, 0, rad);
+  const gStemEnd = rotPt(cx, cy, poleEdgeMm + 3.2 * sc, 0, rad);
+  doc.setDrawColor(...rgb);
+  doc.setLineWidth(0.28);
+  doc.line(gStart.x, gStart.y, gStemEnd.x, gStemEnd.y);
+  for (const [dx, hw] of [
+    [3.2 * sc, 1.05 * sc],
+    [3.75 * sc, 0.72 * sc],
+    [4.3 * sc, 0.36 * sc],
+  ] as const) {
+    const ga = rotPt(cx, cy, poleEdgeMm + dx, -hw, rad);
+    const gb = rotPt(cx, cy, poleEdgeMm + dx, hw, rad);
+    doc.line(ga.x, ga.y, gb.x, gb.y);
+  }
+  if (status === 'RETIRAR') {
+    const x1 = rotPt(cx, cy, poleEdgeMm + 2.8 * sc, -1.0 * sc, rad);
+    const x2 = rotPt(cx, cy, poleEdgeMm + 4.6 * sc, 1.0 * sc, rad);
+    const x3 = rotPt(cx, cy, poleEdgeMm + 4.6 * sc, -1.0 * sc, rad);
+    const x4 = rotPt(cx, cy, poleEdgeMm + 2.8 * sc, 1.0 * sc, rad);
+    doc.setDrawColor(34, 197, 94);
+    doc.line(x1.x, x1.y, x2.x, x2.y);
+    doc.line(x3.x, x3.y, x4.x, x4.y);
+  }
+  const pLbl = rotPt(cx, cy, poleEdgeMm + 5.7 * sc, 0, rad);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(4.1);
+  doc.setTextColor(...rgb);
+  doc.text(label, pLbl.x, pLbl.y + 0.5, { align: 'center' });
+}
+
 function drawAxialTrafoGroundingMtPdf(
   doc: jsPDF,
   cx: number,
   cy: number,
   hasTrafo: boolean,
   hasArresterMt: boolean,
-  hasGrounding: boolean,
+  hasGroundingMt: boolean,
+  hasGroundingBt: boolean,
   isSolidImplantar: boolean,
   trafoTag: string,
   trafoAxisDeg: number,
   rgb: [number, number, number],
   boxFill: [number, number, number],
-  transformerPhase?: 'MONOFASICO' | 'TRIFASICO',
+  transformerCategory?: 'NORMAL' | 'EXCLUSIVO' | 'CHAVE_DESLOCADA',
+  transformerOwnership?: 'CEMIG' | 'PARTICULAR',
   status?: PoleStatus,
   symbolScale = 1,
   poleEdgeMm?: number,
+  stemExtraOffsetMm = 0,
 ): void {
+  if (!hasTrafo && !hasArresterMt && !hasGroundingMt && !hasGroundingBt) return;
+
   const sc = Math.max(0.5, Math.min(2.5, symbolScale));
   const rad = (trafoAxisDeg * Math.PI) / 180;
   const stemStart = poleEdgeMm ?? 1.95 * sc;
-  const stemEnd = (hasTrafo ? 7.8 : 4.8) * sc;
+  const stemEnd = (hasTrafo ? 7.4 : 4.8) * sc + stemExtraOffsetMm;
   const isImplantar = status ? status === 'IMPLANTAR' : isSolidImplantar;
   const isRetirar = status === 'RETIRAR';
+  const visual = resolveTransformerVisualMode({
+    transformerCategory,
+    transformerOwnership,
+  });
 
   const drawXAt = (lx: number, ly: number, sz: number, deg: number): void => {
     const r = (deg * Math.PI) / 180;
@@ -813,118 +869,49 @@ function drawAxialTrafoGroundingMtPdf(
   doc.setDrawColor(...rgb);
   doc.setLineWidth(0.35);
 
-  // Haste Central: centro do poste ao triângulo invertido do Trafo
-  const s0 = rotPt(cx, cy, stemStart, 0, rad);
-  const s1 = rotPt(cx, cy, stemEnd, 0, rad);
-  doc.line(s0.x, s0.y, s1.x, s1.y);
-
-  // Haste Esquerda (-22°): Para-raios BT + garfo U da Chave Fusível
+  // Haste Central do Transformador (somente se houver trafo)
   if (hasTrafo) {
-    const leftDeg = trafoAxisDeg - 22;
-    const lRad = (leftDeg * Math.PI) / 180;
-    const l0 = rotPt(cx, cy, stemStart, 0, lRad);
-    const lEnd = rotPt(cx, cy, 7.3 * sc, 0, lRad);
-    doc.setDrawColor(...rgb);
-    doc.setLineWidth(0.28);
-    doc.line(l0.x, l0.y, lEnd.x, lEnd.y);
+    const s0 = rotPt(cx, cy, stemStart, 0, rad);
+    const s1 = rotPt(cx, cy, stemEnd, 0, rad);
+    doc.line(s0.x, s0.y, s1.x, s1.y);
 
-    // Retângulo Para-raios BT com diagonal
-    const prCorners = [
-      [3.3 * sc, -0.75 * sc],
-      [5.1 * sc, -0.75 * sc],
-      [5.1 * sc, 0.75 * sc],
-      [3.3 * sc, 0.75 * sc],
-    ].map(([px, py]) => rotPt(cx, cy, px, py, lRad));
-    doc.setFillColor(...boxFill);
-    doc.lines(
-      [
-        [prCorners[1].x - prCorners[0].x, prCorners[1].y - prCorners[0].y],
-        [prCorners[2].x - prCorners[1].x, prCorners[2].y - prCorners[1].y],
-        [prCorners[3].x - prCorners[2].x, prCorners[3].y - prCorners[2].y],
-      ],
-      prCorners[0].x,
-      prCorners[0].y,
-      [1, 1],
-      'FD',
-      true,
-    );
-    const d1 = rotPt(cx, cy, 3.3 * sc, -0.75 * sc, lRad);
-    const d2 = rotPt(cx, cy, 5.1 * sc, 0.75 * sc, lRad);
-    doc.line(d1.x, d1.y, d2.x, d2.y);
-
-    // Garfo U (Porta-fusível) na ponta esquerda
-    const u1 = rotPt(cx, cy, 8.6 * sc, -0.95 * sc, lRad);
-    const u2 = rotPt(cx, cy, 7.3 * sc, -0.95 * sc, lRad);
-    const u3 = rotPt(cx, cy, 7.3 * sc, 0.95 * sc, lRad);
-    const u4 = rotPt(cx, cy, 8.6 * sc, 0.95 * sc, lRad);
-    doc.line(u1.x, u1.y, u2.x, u2.y);
-    doc.line(u2.x, u2.y, u3.x, u3.y);
-    doc.line(u3.x, u3.y, u4.x, u4.y);
-
-    if (isImplantar) {
-      drawCapsuleAround(4.2 * sc, 0, 1.55 * sc, 1.25 * sc, leftDeg);
-      drawCapsuleAround(7.85 * sc, 0, 1.35 * sc, 1.35 * sc, leftDeg);
-    } else if (isRetirar) {
-      drawXAt(4.2 * sc, 0, 1.15 * sc, leftDeg);
-      drawXAt(7.85 * sc, 0, 1.15 * sc, leftDeg);
-    }
-  }
-
-  // Haste Direita (+22°): Para-raios AT + Aterramento (3 traços paralelos)
-  if (hasArresterMt || hasGrounding) {
-    const rightDeg = trafoAxisDeg + (hasTrafo ? 22 : 12);
-    const rRad = (rightDeg * Math.PI) / 180;
-    const r0 = rotPt(cx, cy, stemStart, 0, rRad);
-    const rEnd = rotPt(cx, cy, (hasGrounding ? 7.6 : 5.4) * sc, 0, rRad);
-    doc.setDrawColor(...rgb);
-    doc.setLineWidth(0.28);
-    doc.line(r0.x, r0.y, rEnd.x, rEnd.y);
-
-    if (hasArresterMt) {
-      for (const px of [3.5 * sc, 4.15 * sc, 4.8 * sc]) {
-        const pa = rotPt(cx, cy, px, -0.85 * sc, rRad);
-        const pb = rotPt(cx, cy, px, 0.85 * sc, rRad);
-        doc.line(pa.x, pa.y, pb.x, pb.y);
-      }
-      if (isImplantar) {
-        drawCapsuleAround(4.15 * sc, 0, 1.35 * sc, 1.25 * sc, rightDeg);
-      } else if (isRetirar) {
-        drawXAt(4.15 * sc, 0, 1.05 * sc, rightDeg);
-      }
-    }
-
-    if (hasGrounding) {
-      for (const [gx, hw] of [
-        [6.65 * sc, 1.1 * sc],
-        [7.2 * sc, 0.72 * sc],
-        [7.75 * sc, 0.36 * sc],
-      ] as const) {
-        const ga = rotPt(cx, cy, gx, -hw, rRad);
-        const gb = rotPt(cx, cy, gx, hw, rRad);
-        doc.line(ga.x, ga.y, gb.x, gb.y);
-      }
-      if (isImplantar) {
-        drawCapsuleAround(7.2 * sc, 0, 1.35 * sc, 1.35 * sc, rightDeg);
-      } else if (isRetirar) {
-        drawXAt(7.2 * sc, 0, 1.1 * sc, rightDeg);
-      }
-    }
-  }
-
-  if (hasTrafo) {
     const vTip = rotPt(cx, cy, stemEnd, 0, rad);
     const vB1 = rotPt(cx, cy, stemEnd + 3.0 * sc, -1.85 * sc, rad);
     const vB2 = rotPt(cx, cy, stemEnd + 3.0 * sc, 1.85 * sc, rad);
-    const vBMid = rotPt(cx, cy, stemEnd + 3.0 * sc, 0, rad);
     doc.setDrawColor(...rgb);
-    doc.setFillColor(...boxFill);
     doc.setLineWidth(0.38);
-    doc.triangle(vTip.x, vTip.y, vB1.x, vB1.y, vB2.x, vB2.y, 'FD');
 
-    // Trifásico (ou não-monofásico): metade do triângulo preenchida sólida (padrão CAD CEMIG)
-    if (transformerPhase !== 'MONOFASICO') {
+    if (visual.isExclusive) {
+      // Exclusivo / Particular: preenchido sólido + contorno interno branco
       doc.setFillColor(...rgb);
-      doc.triangle(vTip.x, vTip.y, vBMid.x, vBMid.y, vB2.x, vB2.y, 'F');
+      doc.triangle(vTip.x, vTip.y, vB1.x, vB1.y, vB2.x, vB2.y, 'FD');
+      const iTip = rotPt(cx, cy, stemEnd + 0.85 * sc, 0, rad);
+      const iB1 = rotPt(cx, cy, stemEnd + 2.55 * sc, -1.1 * sc, rad);
+      const iB2 = rotPt(cx, cy, stemEnd + 2.55 * sc, 1.1 * sc, rad);
+      doc.setDrawColor(255, 255, 255);
+      doc.setLineWidth(0.2);
+      doc.triangle(iTip.x, iTip.y, iB1.x, iB1.y, iB2.x, iB2.y, 'S');
+      doc.setDrawColor(...rgb);
+    } else {
+      // Normal: triângulo vazado limpo (sem preenchimento pesado)
+      doc.setFillColor(...boxFill);
+      doc.triangle(vTip.x, vTip.y, vB1.x, vB1.y, vB2.x, vB2.y, 'S');
+    }
+
+    if (visual.isChaveDeslocada) {
+      const cd1 = rotPt(cx, cy, stemEnd - 0.3 * sc, 2.55 * sc, rad);
+      const cd2 = rotPt(cx, cy, stemEnd + 3.3 * sc, 2.55 * sc, rad);
+      const cdTip = rotPt(cx, cy, stemEnd + 3.9 * sc, 1.75 * sc, rad);
+      doc.setDrawColor(...rgb);
+      doc.setLineWidth(0.32);
+      if (typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([0.7, 0.55], 0);
+      }
+      doc.line(cd1.x, cd1.y, cd2.x, cd2.y);
+      if (typeof doc.setLineDashPattern === 'function') {
+        doc.setLineDashPattern([], 0);
+      }
+      doc.line(cd2.x, cd2.y, cdTip.x, cdTip.y);
     }
 
     if (isRetirar) {
@@ -932,7 +919,7 @@ function drawAxialTrafoGroundingMtPdf(
     }
 
     if (trafoTag) {
-      const pTag = rotPt(cx, cy, stemEnd + 5.2 * sc, 0, rad);
+      const pTag = rotPt(cx, cy, stemEnd + 5.6 * sc, 0, rad);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(5.0);
       doc.setTextColor(...rgb);
@@ -952,6 +939,63 @@ function drawAxialTrafoGroundingMtPdf(
         doc.line(pTag.x + tw / 2, pTag.y - 1.1, pTag.x - tw / 2, pTag.y + 1.1);
       }
     }
+  }
+
+  // Para-raios MT (somente quando marcado manualmente)
+  if (hasArresterMt) {
+    const prDeg = trafoAxisDeg + (hasTrafo ? 22 : 0);
+    const rRad = (prDeg * Math.PI) / 180;
+    const r0 = rotPt(cx, cy, stemStart, 0, rRad);
+    const rEnd = rotPt(cx, cy, 4.8 * sc, 0, rRad);
+    doc.setDrawColor(...rgb);
+    doc.setLineWidth(0.28);
+    doc.line(r0.x, r0.y, rEnd.x, rEnd.y);
+    for (const px of [3.5 * sc, 4.15 * sc, 4.8 * sc]) {
+      const pa = rotPt(cx, cy, px, -0.85 * sc, rRad);
+      const pb = rotPt(cx, cy, px, 0.85 * sc, rRad);
+      doc.line(pa.x, pa.y, pb.x, pb.y);
+    }
+    if (isImplantar) {
+      drawCapsuleAround(4.15 * sc, 0, 1.35 * sc, 1.25 * sc, prDeg);
+    } else if (isRetirar) {
+      drawXAt(4.15 * sc, 0, 1.05 * sc, prDeg);
+    }
+    const pPrTxt = rotPt(cx, cy, 6.2 * sc, 0, rRad);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(4.1);
+    doc.setTextColor(...rgb);
+    doc.text('PR-MT', pPrTxt.x, pPrTxt.y + 0.5, { align: 'center' });
+  }
+
+  // Aterramento MT e BT manuais (modo lado a lado)
+  const bothHere = hasGroundingMt && hasGroundingBt;
+  if (hasGroundingMt) {
+    const mtDeg = hasTrafo
+      ? hasArresterMt
+        ? trafoAxisDeg - 24
+        : trafoAxisDeg + 22
+      : hasArresterMt
+        ? trafoAxisDeg + 24
+        : trafoAxisDeg;
+    drawStandaloneGroundingPdf(doc, cx, cy, mtDeg, rgb, stemStart, sc, status, 'AT-MT');
+  }
+  if (hasGroundingBt) {
+    const btDeg = bothHere
+      ? hasTrafo
+        ? hasArresterMt
+          ? trafoAxisDeg + 44
+          : trafoAxisDeg + 40
+        : hasArresterMt
+          ? trafoAxisDeg - 24
+          : trafoAxisDeg + 22
+      : hasTrafo
+        ? hasArresterMt
+          ? trafoAxisDeg - 24
+          : trafoAxisDeg + 22
+        : hasArresterMt
+          ? trafoAxisDeg + 24
+          : trafoAxisDeg;
+    drawStandaloneGroundingPdf(doc, cx, cy, btDeg, rgb, stemStart, sc, status, 'AT-BT');
   }
 }
 
@@ -1776,26 +1820,34 @@ function renderCroquiPdfPages(
   ];
 
   // Pré-calcula TODOS os ângulos de vãos conectados a cada poste (idêntico ao poleSpanAnglesMap do CroquiCanvas)
-  const poleSpanAnglesPdf = new Map<string, { angles: number[]; btAngle?: number }>();
+  const poleSpanAnglesPdf = new Map<
+    string,
+    { angles: number[]; deadEndAngles: number[]; btAngle?: number }
+  >();
   for (const pt of bundle.points) {
     const angles: number[] = [];
+    const deadEndAngles: number[] = [];
     let btAngle: number | undefined;
     for (const sp of bundle.spans) {
       if (sp.fromPointId !== pt.id && sp.toPointId !== pt.id) continue;
-      const otherCoord =
-        sp.fromPointId === pt.id
-          ? ptMap.get(sp.toPointId) ?? sp.endCoord
-          : ptMap.get(sp.fromPointId) ?? sp.startCoord;
+      const isStart = sp.fromPointId === pt.id;
+      const otherCoord = isStart
+        ? ptMap.get(sp.toPointId) ?? sp.endCoord
+        : ptMap.get(sp.fromPointId) ?? sp.startCoord;
       if (!otherCoord) continue;
       const degPdf =
         (Math.atan2(-(otherCoord.northing - pt.northing), otherCoord.easting - pt.easting) * 180) /
         Math.PI;
       angles.push(degPdf);
+      const endMode = isStart ? sp.deadEndStart : sp.deadEndEnd;
+      if ((endMode && endMode !== 'NONE') || pt.hasDeadEndArrows === true) {
+        deadEndAngles.push(degPdf);
+      }
       if (pt.btSectioningSpanId && pt.btSectioningSpanId === sp.id) {
         btAngle = degPdf;
       }
     }
-    poleSpanAnglesPdf.set(pt.id, { angles, btAngle });
+    poleSpanAnglesPdf.set(pt.id, { angles, deadEndAngles, btAngle });
   }
 
   // Pré-calcula os polígonos UTM de todos os Afastamentos Prediais (AF-001, AF-002...)
@@ -2710,20 +2762,63 @@ function renderCroquiPdfPages(
         continue;
       }
 
-      // 2.3. Seccionamento BT / MT (—||—) alinhado ao vão
+      const isAssemblyLocked = pt.assemblyLocked !== false;
+      const poleClearanceMm = (pt.isConcreted ? 2.85 : 1.95) * symbolScale;
+      const switchTag = formatRemoSwitchTag(pt);
+      const hasFuseSwitch =
+        pt.switchType === 'CHAVE_FUSIVEL' ||
+        pt.switchType === 'CHAVE_CAMARA_EXTINCAO' ||
+        Boolean(pt.specialEquipment?.includes('CHAVE_FUSIVEL'));
+      const hasKnifeSwitch = pt.switchType === 'CHAVE_FACA';
+      const hasRecloser = Boolean(pt.specialEquipment?.includes('RELIGADOR'));
+      const hasTrafo = Boolean(pt.transformerKva || pt.transformerCode || pt.transformerNumber);
+      const hasArresterMt = Boolean(pt.hasSurgeArrester);
+      const isSeparateGrounding = pt.groundingLayout === 'SEPARADO';
+      const showSeparateMtGround = Boolean(pt.groundingMt) && (isSeparateGrounding || Boolean(pt.groundingMtSide));
+      const showSeparateBtGround = Boolean(pt.grounding) && (isSeparateGrounding || Boolean(pt.groundingBtSide));
+      const hasGroundingMtHere = Boolean(pt.groundingMt) && !showSeparateMtGround;
+      const hasGroundingBtHere = Boolean(pt.grounding) && !showSeparateBtGround;
+      const btSectionDeg = spanAngleInfo?.btAngle ?? primarySpanDeg;
+      const fuseDeg = resolveEquipmentSideAngleDeg(
+        pt.ladoChaveFusivel,
+        isAssemblyLocked ? rotDeg : primarySpanDeg,
+        primarySpanDeg,
+      );
+      const knifeDeg = resolveEquipmentSideAngleDeg(
+        pt.ladoChaveFaca,
+        isAssemblyLocked ? rotDeg : primarySpanDeg,
+        primarySpanDeg,
+      );
+      const pdfLayerOffsets = computePoleSymbolLayerOffsets({
+        deadEndAnglesDeg: spanAngleInfo?.deadEndAngles ?? [],
+        hasBtSectioning: Boolean(pt.hasBtSectioning),
+        btSectionAngleDeg: btSectionDeg,
+        hasFuseSwitch,
+        fuseAngleDeg: fuseDeg,
+        hasKnifeSwitch,
+        knifeAngleDeg: knifeDeg,
+        hasRecloser,
+        recloserAngleDeg: primarySpanDeg,
+        hasTrafoOrAxial: hasTrafo || hasArresterMt || hasGroundingMtHere || hasGroundingBtHere,
+        trafoAxisDeg: rotDeg - 90,
+        stepDeadEnd: 2.8 * symbolScale,
+        stepSectioning: 2.7 * symbolScale,
+        stepSwitch: 3.1 * symbolScale,
+        stepRecloser: 2.6 * symbolScale,
+      });
+
+      // 2.3. Seccionamento BT / MT (—||—) alinhado ao vão com offset automático
       if (pt.hasBtSectioning) {
         drawBtSectioningPdf(
           doc,
           c.x,
           c.y,
-          spanAngleInfo?.btAngle ?? primarySpanDeg,
+          btSectionDeg,
           pt.btSectioningLabel,
           ptRgb,
+          pdfLayerOffsets.btSectionOffset,
         );
       }
-
-      const isAssemblyLocked = pt.assemblyLocked !== false;
-      const poleClearanceMm = (pt.isConcreted ? 2.85 : 1.95) * symbolScale;
 
       // 2.4. Estais (Âncora / Subsolo)
       const guyingAnchors = resolvePointGuyingAnchors(pt);
@@ -2748,45 +2843,51 @@ function renderCroquiPdfPages(
         );
       }
 
-      // 2.5. Conjunto Axial ND-3.1: Transformador + Para-raios MT + Aterramento
-      const hasTrafo = Boolean(pt.transformerKva || pt.transformerCode || pt.transformerNumber);
-      const hasArresterMt = hasTrafo ? pt.hasSurgeArrester !== false : Boolean(pt.hasSurgeArrester);
-      const hasGrounding = Boolean(pt.grounding) || hasArresterMt || hasTrafo;
-      if (hasTrafo || hasArresterMt || hasGrounding) {
+      // 2.5. Conjunto Axial ND-3.1: Transformador + PR-MT/AT-MT/AT-BT SOMENTE se marcados manualmente
+      if (hasTrafo || hasArresterMt || hasGroundingMtHere || hasGroundingBtHere) {
         drawAxialTrafoGroundingMtPdf(
           doc,
           c.x,
           c.y,
           hasTrafo,
           hasArresterMt,
-          hasGrounding,
+          hasGroundingMtHere,
+          hasGroundingBtHere,
           pt.status === 'IMPLANTAR',
           formatCemigTransformerLabel(pt) ?? '',
           rotDeg - 90,
           ptRgb,
           boxFill,
-          pt.transformerPhase,
+          pt.transformerCategory,
+          pt.transformerOwnership,
           pt.status,
           symbolScale,
           poleClearanceMm,
+          pdfLayerOffsets.trafoStemExtraOffset,
         );
       }
 
-      // 2.6. Chave Fusível / Câmara e Chave Faca
-      const switchTag = formatRemoSwitchTag(pt);
-      const hasFuseSwitch =
-        pt.switchType === 'CHAVE_FUSIVEL' ||
-        pt.switchType === 'CHAVE_CAMARA_EXTINCAO' ||
-        Boolean(pt.specialEquipment?.includes('CHAVE_FUSIVEL'));
-      const hasKnifeSwitch = pt.switchType === 'CHAVE_FACA';
+      if (showSeparateMtGround) {
+        const mtSepDeg = resolveEquipmentSideAngleDeg(
+          pt.groundingMtSide,
+          isAssemblyLocked ? rotDeg : 0,
+          rotDeg - 90 + 28,
+        );
+        drawStandaloneGroundingPdf(doc, c.x, c.y, mtSepDeg, ptRgb, poleClearanceMm, symbolScale, pt.status, 'AT-MT');
+      }
+      if (showSeparateBtGround) {
+        const btSepDeg = resolveEquipmentSideAngleDeg(
+          pt.groundingBtSide,
+          isAssemblyLocked ? rotDeg : 0,
+          rotDeg - 90 - 152,
+        );
+        drawStandaloneGroundingPdf(doc, c.x, c.y, btSepDeg, ptRgb, poleClearanceMm, symbolScale, pt.status, 'AT-BT');
+      }
+
+      // 2.6. Chave Fusível / Câmara e Chave Faca com offset automático
       if (hasFuseSwitch) {
         const swKind: SwitchType =
           pt.switchType === 'CHAVE_CAMARA_EXTINCAO' ? 'CHAVE_CAMARA_EXTINCAO' : 'CHAVE_FUSIVEL';
-        const fuseDeg = resolveEquipmentSideAngleDeg(
-          pt.ladoChaveFusivel,
-          isAssemblyLocked ? rotDeg : primarySpanDeg,
-          primarySpanDeg,
-        );
         drawSwitchSymbolPdf(
           doc,
           c.x,
@@ -2796,14 +2897,10 @@ function renderCroquiPdfPages(
           switchTag || 'CH-FUS',
           ptRgb,
           boxFill,
+          pdfLayerOffsets.fuseSwitchOffset,
         );
       }
       if (hasKnifeSwitch) {
-        const knifeDeg = resolveEquipmentSideAngleDeg(
-          pt.ladoChaveFaca,
-          isAssemblyLocked ? rotDeg : primarySpanDeg,
-          primarySpanDeg,
-        );
         drawSwitchSymbolPdf(
           doc,
           c.x,
@@ -2813,6 +2910,7 @@ function renderCroquiPdfPages(
           switchTag || 'CH-FACA',
           ptRgb,
           boxFill,
+          pdfLayerOffsets.knifeSwitchOffset,
         );
       }
 
@@ -2824,26 +2922,33 @@ function renderCroquiPdfPages(
         drawPrBtSymbolPdf(doc, c.x, c.y, prBtDeg, ptRgb, poleClearanceMm, symbolScale);
       }
 
-      // 2.8. Equipamentos especiais (Religador RA / Medição BIT)
-      if (pt.specialEquipment?.includes('RELIGADOR')) {
-        doc.setFillColor(...boxFill);
+      // 2.8. Equipamentos especiais (Religador RA ao longo do vão com offset / Medição BIT)
+      if (hasRecloser) {
+        const raRad = (primarySpanDeg * Math.PI) / 180;
+        const raDist = 4.2 * symbolScale + pdfLayerOffsets.recloserOffset;
+        const raStart = rotPt(c.x, c.y, poleClearanceMm, 0, raRad);
+        const raPos = rotPt(c.x, c.y, raDist, 0, raRad);
         doc.setDrawColor(...ptRgb);
+        doc.setLineWidth(0.28);
+        doc.line(raStart.x, raStart.y, raPos.x, raPos.y);
+        doc.setFillColor(...boxFill);
         doc.setLineWidth(0.32);
-        doc.roundedRect(c.x + 2.2, c.y - 2.6, 3.4, 3.0, 0.4, 0.4, 'FD');
+        doc.roundedRect(raPos.x - 1.7, raPos.y - 1.5, 3.4, 3.0, 0.4, 0.4, 'FD');
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(4.6);
         doc.setTextColor(...ptRgb);
-        doc.text('RA', c.x + 3.9, c.y - 0.6, { align: 'center' });
+        doc.text('RA', raPos.x, raPos.y + 0.55, { align: 'center' });
       }
       if (pt.specialEquipment?.includes('MEDICAO_BIT')) {
+        const bitPos = rotPt(c.x, c.y, 4.8 * symbolScale, 0, ((rotDeg + 90) * Math.PI) / 180);
         doc.setFillColor(...boxFill);
         doc.setDrawColor(...ptRgb);
         doc.setLineWidth(0.3);
-        doc.circle(c.x - 3.2, c.y - 2.4, 1.5, 'FD');
+        doc.circle(bitPos.x, bitPos.y, 1.5, 'FD');
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(4.2);
         doc.setTextColor(...ptRgb);
-        doc.text('BIT', c.x - 3.2, c.y - 1.9, { align: 'center' });
+        doc.text('BIT', bitPos.x, bitPos.y + 0.5, { align: 'center' });
       }
 
       // 2.9. Bloco do poste (100% idêntico ao CroquiCanvas + manualOffsetUtmX/Y)
@@ -2907,7 +3012,7 @@ function renderCroquiPdfPages(
         padY,
         lineStep,
         styledPoleLines,
-        poleStyleOff.rotation ?? 0,
+        0,
         poleStyleOff.align ?? 'left',
         boxFill,
         boxFillOpacity,
@@ -2996,7 +3101,7 @@ function renderCroquiPdfPages(
             ipH,
             lumInfo.text,
             ipFontPt,
-            ((ipOff.rotation ?? 0) * Math.PI) / 180,
+            0,
             boxFill,
             isSatMode ? 0.90 : 1.0,
             lumRgb,
@@ -3012,7 +3117,7 @@ function renderCroquiPdfPages(
             ipH,
             lumInfo.text,
             ipFontPt,
-            ((ipOff.rotation ?? 0) * Math.PI) / 180,
+            0,
             boxFill,
             1.0,
             lumRgb,
@@ -3132,7 +3237,24 @@ function renderCroquiPdfPages(
       } else if (k === 'POSTE_EXISTENTE' || k === 'POSTE_NOVO' || k === 'POSTE_RETIRAR' || k === 'POSTE_DESLOCAR') {
         drawPoleSymbolPdf(doc, c.x, c.y, 'CIRCULAR', blk.status, bRad, isSatMode, boxFill, { symbolScale: bSc });
       } else if (k === 'TRAFO_MONO' || k === 'TRAFO_TRIFASICO' || k === 'TRAFO_EXCLUSIVO') {
-        drawAxialTrafoGroundingMtPdf(doc, c.x, c.y, true, true, true, blk.status === 'IMPLANTAR', blk.label ?? '', blk.rotationDeg ?? 0, bRgb, boxFill, k === 'TRAFO_MONO' ? 'MONOFASICO' : 'TRIFASICO', blk.status, bSc);
+        drawAxialTrafoGroundingMtPdf(
+          doc,
+          c.x,
+          c.y,
+          true,
+          false,
+          false,
+          false,
+          blk.status === 'IMPLANTAR',
+          blk.label ?? '',
+          blk.rotationDeg ?? 0,
+          bRgb,
+          boxFill,
+          k === 'TRAFO_EXCLUSIVO' ? 'EXCLUSIVO' : 'NORMAL',
+          'CEMIG',
+          blk.status,
+          bSc,
+        );
       } else if (k === 'SECCIONADOR') {
         const s1a = rotPt(c.x, c.y, -0.5 * bSc, -1.2 * bSc, bRad);
         const s1b = rotPt(c.x, c.y, -0.5 * bSc, 1.2 * bSc, bRad);

@@ -4,10 +4,16 @@ import {
   computeCrosshairRulerTelemetry,
   computeNearestStreetAngleDeg,
   computeParallelPolylineUtm,
+  computeSnapPolesToStreetUpdates,
   CroquiHistoryManager,
   findMagneticSnapUtm,
   MAX_CROQUI_HISTORY,
+  projectPointToNearestStreetUtm,
 } from '../croquiCadTools';
+import {
+  computePoleSymbolLayerOffsets,
+  resolveTransformerVisualMode,
+} from '../cemigCadGeometry';
 import {
   computeDeduplicatedSpanLabelModes,
   formatSpanCroquiLabel,
@@ -407,5 +413,151 @@ describe('croquiCadTools: Parallel Curb, Snap, Street Alignment, Auto-Labels & H
     expect(dxf).toContain('DETALHE_1_200');
     expect(dxf).toContain('DETALHE AFASTAMENTO - ESC. 1/200');
     expect(dxf).toContain('\n30m\n');
+  });
+
+  it('differentiates Normal vs Exclusivo/Particular vs Chave Deslocada transformer visuals and keeps PR-MT/AT manual', () => {
+    expect(resolveTransformerVisualMode({ transformerCategory: 'NORMAL', transformerOwnership: 'CEMIG' })).toEqual({
+      isExclusive: false,
+      isChaveDeslocada: false,
+      isNormal: true,
+      isParticular: false,
+    });
+    expect(resolveTransformerVisualMode({ transformerCategory: 'EXCLUSIVO', transformerOwnership: 'CEMIG' })).toEqual({
+      isExclusive: true,
+      isChaveDeslocada: false,
+      isNormal: false,
+      isParticular: false,
+    });
+    expect(resolveTransformerVisualMode({ transformerCategory: 'NORMAL', transformerOwnership: 'PARTICULAR' })).toEqual({
+      isExclusive: true,
+      isChaveDeslocada: false,
+      isNormal: false,
+      isParticular: true,
+    });
+    expect(resolveTransformerVisualMode({ transformerCategory: 'CHAVE_DESLOCADA', transformerOwnership: 'CEMIG' })).toEqual({
+      isExclusive: false,
+      isChaveDeslocada: true,
+      isNormal: false,
+      isParticular: false,
+    });
+
+    const baseBundle = (pt: SurveyPoint): ExportBundle => ({
+      project: TEST_PROJECT,
+      points: [pt],
+      spans: [],
+      fences: [],
+      annotations: [],
+      photos: [],
+      prunings: [],
+      serviceDrops: [],
+    });
+
+    const normalDxf = generateDxfString(
+      baseBundle({
+        ...makePole('p-n', 'PT-01', 600000, 7790000),
+        transformerKva: 75,
+        transformerCategory: 'NORMAL',
+        transformerOwnership: 'CEMIG',
+      }),
+    );
+    expect(normalDxf).not.toContain('PR-MT');
+    expect(normalDxf).not.toContain('AT-MT');
+    expect(normalDxf).not.toContain('AT-BT');
+    expect(normalDxf).not.toContain('\nSOLID\n8\nEQUIPAMENTOS_TRAFO\n');
+
+    const exclDxf = generateDxfString(
+      baseBundle({
+        ...makePole('p-e', 'PT-02', 600000, 7790000),
+        transformerKva: 75,
+        transformerCategory: 'EXCLUSIVO',
+        transformerOwnership: 'CEMIG',
+        groundingMt: true,
+        grounding: true,
+        groundingLayout: 'LADO_A_LADO',
+      }),
+    );
+    expect(exclDxf).toContain('\nSOLID\n8\nEQUIPAMENTOS_TRAFO\n');
+    expect(exclDxf).toContain('AT-MT');
+    expect(exclDxf).toContain('AT-BT');
+    expect(exclDxf).not.toContain('PR-MT');
+
+    const cdDxf = generateDxfString(
+      baseBundle({
+        ...makePole('p-cd', 'PT-03', 600000, 7790000),
+        transformerKva: 75,
+        transformerCategory: 'CHAVE_DESLOCADA',
+        transformerOwnership: 'CEMIG',
+      }),
+    );
+    const cdLineCount = cdDxf.split('\nLINE\n8\nEQUIPAMENTOS_TRAFO\n').length - 1;
+    const normalLineCount = normalDxf.split('\nLINE\n8\nEQUIPAMENTOS_TRAFO\n').length - 1;
+    expect(cdLineCount).toBeGreaterThan(normalLineCount);
+  });
+
+  it('computes automatic radial offsets for multiple simultaneous symbols on the same pole', () => {
+    const offsets = computePoleSymbolLayerOffsets({
+      deadEndAnglesDeg: [0, 180],
+      hasBtSectioning: true,
+      btSectionAngleDeg: 0,
+      hasFuseSwitch: true,
+      fuseAngleDeg: 0,
+      hasKnifeSwitch: false,
+      hasRecloser: true,
+      recloserAngleDeg: 0,
+      hasTrafoOrAxial: true,
+      trafoAxisDeg: -90,
+      stepDeadEnd: 11,
+      stepSectioning: 11,
+      stepSwitch: 13,
+      stepRecloser: 11,
+    });
+    expect(offsets.btSectionOffset).toBe(11);
+    expect(offsets.fuseSwitchOffset).toBe(22);
+    expect(offsets.recloserOffset).toBe(35);
+    expect(offsets.recloserOffset).toBeGreaterThan(offsets.btSectionOffset);
+    expect(offsets.trafoStemExtraOffset).toBe(0);
+  });
+
+  it('snaps selected or all poles perpendicularly onto the nearest drawn street line', () => {
+    const p1 = makePole('p1', 'PT-01', 600010, 7790004.5);
+    const p2 = makePole('p2', 'PT-02', 600030, 7790007.2);
+    const street: VectorDrawingStroke[] = [
+      {
+        id: 'st-1',
+        projectId: TEST_PROJECT.id,
+        tool: 'LINE',
+        layer: 'MEIO_FIO_RUA',
+        colorHex: '#FFFFFF',
+        strokeWidth: 2,
+        points: [
+          { easting: 600000, northing: 7790000, lat: -19.98, lng: -44.04 },
+          { easting: 600050, northing: 7790000, lat: -19.98, lng: -44.04 },
+        ],
+        createdAt: '2026-12-03T10:00:00Z',
+      },
+    ];
+
+    const single = projectPointToNearestStreetUtm(p1.easting, p1.northing, street);
+    expect(single).not.toBeNull();
+    expect(single!.easting).toBeCloseTo(600010, 2);
+    expect(single!.northing).toBeCloseTo(7790000, 2);
+    expect(single!.distanceM).toBeCloseTo(4.5, 2);
+
+    const onlyOne = computeSnapPolesToStreetUpdates(
+      [p1, p2],
+      street,
+      [],
+      23,
+      'S',
+      { onlyPointIds: ['p1'] },
+    );
+    expect(onlyOne).toHaveLength(1);
+    expect(onlyOne[0].pointId).toBe('p1');
+    expect(onlyOne[0].northing).toBeCloseTo(7790000, 2);
+
+    const all = computeSnapPolesToStreetUpdates([p1, p2], street, [], 23, 'S');
+    expect(all).toHaveLength(2);
+    expect(all[1].easting).toBeCloseTo(600030, 2);
+    expect(all[1].northing).toBeCloseTo(7790000, 2);
   });
 });

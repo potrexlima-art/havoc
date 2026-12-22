@@ -38,6 +38,10 @@ import {
   resolveEquipmentSideAngleDeg,
   resolvePrBtAngleDeg,
 } from '../../components/CroquiSymbols';
+import {
+  computePoleSymbolLayerOffsets,
+  resolveTransformerVisualMode,
+} from '../cemigCadGeometry';
 import type { ExportBundle } from './types';
 
 function resolveLabelUtmOffset(
@@ -1057,11 +1061,13 @@ export function generateDxfString(bundle: ExportBundle): string {
       (s) => s.fromPointId === pt.id || s.toPointId === pt.id,
     );
     const spanAnglesDxf: Array<{ spanId: string; deg: number }> = [];
+    const deadEndAnglesDxf: number[] = [];
     for (const sp of connectedSpansForPt) {
-      const otherId = sp.fromPointId === pt.id ? sp.toPointId : sp.fromPointId;
+      const isStart = sp.fromPointId === pt.id;
+      const otherId = isStart ? sp.toPointId : sp.fromPointId;
       const otherCoords =
         safeCoordsByPointId.get(otherId) ??
-        (sp.fromPointId === pt.id ? sp.endCoord : sp.startCoord);
+        (isStart ? sp.endCoord : sp.startCoord);
       if (!otherCoords) continue;
       const deg =
         (Math.atan2(
@@ -1071,6 +1077,10 @@ export function generateDxfString(bundle: ExportBundle): string {
           180) /
         Math.PI;
       spanAnglesDxf.push({ spanId: sp.id, deg });
+      const endMode = isStart ? sp.deadEndStart : sp.deadEndEnd;
+      if ((endMode && endMode !== 'NONE') || pt.hasDeadEndArrows === true) {
+        deadEndAnglesDxf.push(deg);
+      }
     }
     const primarySpanDeg = spanAnglesDxf[0]?.deg ?? 0;
     const poleRotDeg =
@@ -1402,69 +1412,94 @@ export function generateDxfString(bundle: ExportBundle): string {
       );
     }
 
-    // 2. Conjunto Axial CEMIG ND-3.1: Haste reta L=10m + Triângulo ponta-para-dentro + Ramo PR/Terra a 40% (SEM chave na haste)
-    const hasAxialTrafoGroup = Boolean(
-      pt.transformerKva || pt.transformerCode || pt.transformerNumber || pt.hasSurgeArrester || pt.grounding,
+    const hasTrafo = Boolean(pt.transformerKva || pt.transformerCode || pt.transformerNumber);
+    const hasArrester = Boolean(pt.hasSurgeArrester);
+    const isSeparateGrounding = pt.groundingLayout === 'SEPARADO';
+    const showSeparateMtGround = Boolean(pt.groundingMt) && (isSeparateGrounding || Boolean(pt.groundingMtSide));
+    const showSeparateBtGround = Boolean(pt.grounding) && (isSeparateGrounding || Boolean(pt.groundingBtSide));
+    const hasGroundingMtHere = Boolean(pt.groundingMt) && !showSeparateMtGround;
+    const hasGroundingBtHere = Boolean(pt.grounding) && !showSeparateBtGround;
+    const hasAxialTrafoGroup = hasTrafo || hasArrester || hasGroundingMtHere || hasGroundingBtHere;
+    const hasAnySwitchDxf = Boolean(pt.switchType || pt.specialEquipment?.includes('CHAVE_FUSIVEL'));
+    const resolvedSwDxf: SwitchType = pt.switchType ?? 'CHAVE_FUSIVEL';
+    const isKnifeDxf = resolvedSwDxf === 'CHAVE_FACA';
+    const swDegDxf = resolveEquipmentSideAngleDeg(
+      isKnifeDxf ? pt.ladoChaveFaca : pt.ladoChaveFusivel,
+      poleRotDeg,
+      primarySpanDeg,
     );
-    if (hasAxialTrafoGroup) {
-      const hasTrafo = Boolean(pt.transformerKva || pt.transformerCode || pt.transformerNumber);
-      const hasArrester = hasTrafo ? pt.hasSurgeArrester !== false : Boolean(pt.hasSurgeArrester);
-      const hasGrounding = Boolean(pt.grounding) || hasArrester || hasTrafo;
-      const dxfAxisDeg = 90 - rot;
-      const stemStart = 0.8 * scl;
-      const stemEnd = (hasTrafo ? 10.0 : 5.5) * scl;
-      const [s0x, s0y] = rotateOffset(stemStart, 0, dxfAxisDeg);
-      const [s1x, s1y] = rotateOffset(stemEnd, 0, dxfAxisDeg);
+    const chosenBtSpanDeg =
+      (pt.btSectioningSpanId
+        ? spanAnglesDxf.find((s) => s.spanId === pt.btSectioningSpanId)?.deg
+        : undefined) ?? primarySpanDeg;
+    const dxfLayerOffsets = computePoleSymbolLayerOffsets({
+      deadEndAnglesDeg: deadEndAnglesDxf,
+      hasBtSectioning: Boolean(pt.hasBtSectioning),
+      btSectionAngleDeg: chosenBtSpanDeg,
+      hasFuseSwitch: hasAnySwitchDxf && !isKnifeDxf,
+      fuseAngleDeg: swDegDxf,
+      hasKnifeSwitch: hasAnySwitchDxf && isKnifeDxf,
+      knifeAngleDeg: swDegDxf,
+      hasRecloser: Boolean(pt.specialEquipment?.includes('RELIGADOR')),
+      recloserAngleDeg: primarySpanDeg,
+      hasTrafoOrAxial: hasAxialTrafoGroup,
+      trafoAxisDeg: 90 - rot,
+      stepDeadEnd: 1.1 * scl,
+      stepSectioning: 1.1 * scl,
+      stepSwitch: 1.3 * scl,
+      stepRecloser: 1.1 * scl,
+    });
+
+    const emitGroundingBranchDxf = (angleDeg: number, lbl: string) => {
+      const [g0x, g0y] = rotateOffset(0.8 * scl, 0, angleDeg);
+      const [g1x, g1y] = rotateOffset(3.0 * scl, 0, angleDeg);
       out.push(
         '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
-        '10', (ptCoords.easting + s0x).toFixed(3), '20', (ptCoords.northing + s0y).toFixed(3), '30', z,
-        '11', (ptCoords.easting + s1x).toFixed(3), '21', (ptCoords.northing + s1y).toFixed(3), '31', z,
+        '10', (ptCoords.easting + g0x).toFixed(3), '20', (ptCoords.northing + g0y).toFixed(3), '30', z,
+        '11', (ptCoords.easting + g1x).toFixed(3), '21', (ptCoords.northing + g1y).toFixed(3), '31', z,
       );
-
-      // Ramo lateral perpendicular (90°) a 40% da haste com Para-raios MT + Aterramento
-      if (hasArrester || hasGrounding) {
-        const branchPos = stemStart + (stemEnd - stemStart) * 0.4;
-        const branchEndY = (hasArrester ? -2.2 : -1.5) * scl;
-        const [b0x, b0y] = rotateOffset(branchPos, 0, dxfAxisDeg);
-        const [b1x, b1y] = rotateOffset(branchPos, branchEndY, dxfAxisDeg);
+      const bars: Array<[number, number]> = [
+        [3.0 * scl, 0.7 * scl],
+        [3.4 * scl, 0.45 * scl],
+        [3.8 * scl, 0.22 * scl],
+      ];
+      for (const [bx, halfW] of bars) {
+        const [gaX, gaY] = rotateOffset(bx, -halfW, angleDeg);
+        const [gbX, gbY] = rotateOffset(bx, halfW, angleDeg);
         out.push(
           '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
-          '10', (ptCoords.easting + b0x).toFixed(3), '20', (ptCoords.northing + b0y).toFixed(3), '30', z,
-          '11', (ptCoords.easting + b1x).toFixed(3), '21', (ptCoords.northing + b1y).toFixed(3), '31', z,
+          '10', (ptCoords.easting + gaX).toFixed(3), '20', (ptCoords.northing + gaY).toFixed(3), '30', z,
+          '11', (ptCoords.easting + gbX).toFixed(3), '21', (ptCoords.northing + gbY).toFixed(3), '31', z,
         );
-        if (hasArrester) {
-          const [z1x, z1y] = rotateOffset(branchPos - 0.3 * scl, -0.9 * scl, dxfAxisDeg);
-          const [z2x, z2y] = rotateOffset(branchPos + 0.3 * scl, -1.3 * scl, dxfAxisDeg);
-          const [z3x, z3y] = rotateOffset(branchPos - 0.3 * scl, -1.7 * scl, dxfAxisDeg);
-          out.push(
-            '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
-            '10', (ptCoords.easting + z1x).toFixed(3), '20', (ptCoords.northing + z1y).toFixed(3), '30', z,
-            '11', (ptCoords.easting + z2x).toFixed(3), '21', (ptCoords.northing + z2y).toFixed(3), '31', z,
-            '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
-            '10', (ptCoords.easting + z2x).toFixed(3), '20', (ptCoords.northing + z2y).toFixed(3), '30', z,
-            '11', (ptCoords.easting + z3x).toFixed(3), '21', (ptCoords.northing + z3y).toFixed(3), '31', z,
-          );
-        }
-        if (hasGrounding) {
-          const bars: Array<[number, number]> = [
-            [0.7 * scl, branchEndY],
-            [0.45 * scl, branchEndY - 0.35 * scl],
-            [0.22 * scl, branchEndY - 0.7 * scl],
-          ];
-          for (const [halfW, by] of bars) {
-            const [gaX, gaY] = rotateOffset(branchPos - halfW, by, dxfAxisDeg);
-            const [gbX, gbY] = rotateOffset(branchPos + halfW, by, dxfAxisDeg);
-            out.push(
-              '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
-              '10', (ptCoords.easting + gaX).toFixed(3), '20', (ptCoords.northing + gaY).toFixed(3), '30', z,
-              '11', (ptCoords.easting + gbX).toFixed(3), '21', (ptCoords.northing + gbY).toFixed(3), '31', z,
-            );
-          }
-        }
       }
+      const [ltx, lty] = rotateOffset(4.5 * scl, 0, angleDeg);
+      out.push(
+        '0', 'TEXT', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
+        '10', (ptCoords.easting + ltx).toFixed(3),
+        '20', (ptCoords.northing + lty).toFixed(3),
+        '30', z,
+        '40', '0.6',
+        '1', lbl,
+      );
+    };
 
-      // Triângulo Equilátero ND-3.1 na ponta da haste (vértice em stemEnd, base plana para fora)
+    // 2. Conjunto Axial CEMIG ND-3.1: Trafo + PR-MT/AT-MT/AT-BT SOMENTE se marcados manualmente
+    if (hasAxialTrafoGroup) {
+      const dxfAxisDeg = 90 - rot;
+      const stemStart = 0.8 * scl;
+      const stemEnd = (hasTrafo ? 10.0 : 5.5) * scl + dxfLayerOffsets.trafoStemExtraOffset;
+
+      // Triângulo Equilátero ND-3.1 na ponta da haste
       if (hasTrafo) {
+        const visual = resolveTransformerVisualMode(pt);
+        const [s0x, s0y] = rotateOffset(stemStart, 0, dxfAxisDeg);
+        const [s1x, s1y] = rotateOffset(stemEnd, 0, dxfAxisDeg);
+        out.push(
+          '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
+          '10', (ptCoords.easting + s0x).toFixed(3), '20', (ptCoords.northing + s0y).toFixed(3), '30', z,
+          '11', (ptCoords.easting + s1x).toFixed(3), '21', (ptCoords.northing + s1y).toFixed(3), '31', z,
+        );
+
         const triTipX = stemEnd;
         const triBaseX = stemEnd + 2.6 * scl;
         const triHalfW = 1.5 * scl;
@@ -1478,7 +1513,8 @@ export function generateDxfString(bundle: ExportBundle): string {
         const pB2E = (ptCoords.easting + vB2x).toFixed(3);
         const pB2N = (ptCoords.northing + vB2y).toFixed(3);
 
-        if (ptStatus === 'IMPLANTAR') {
+        // Apenas Trafo Exclusivo / Particular recebe preenchimento SOLID
+        if (visual.isExclusive) {
           out.push(
             '0', 'SOLID', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
             '10', pTipE, '20', pTipN, '30', z,
@@ -1499,9 +1535,34 @@ export function generateDxfString(bundle: ExportBundle): string {
           '11', pTipE, '21', pTipN, '31', z,
         );
 
+        // Chave Deslocada: traçado tracejado abaixo/ao lado do símbolo
+        if (visual.isChaveDeslocada) {
+          const dashY = -2.2 * scl;
+          for (const [xA, xB] of [
+            [triTipX - 0.3 * scl, triTipX + 0.5 * scl],
+            [triTipX + 0.9 * scl, triTipX + 1.7 * scl],
+            [triTipX + 2.1 * scl, triTipX + 2.9 * scl],
+          ] as const) {
+            const [d1x, d1y] = rotateOffset(xA, dashY, dxfAxisDeg);
+            const [d2x, d2y] = rotateOffset(xB, dashY, dxfAxisDeg);
+            out.push(
+              '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
+              '10', (ptCoords.easting + d1x).toFixed(3), '20', (ptCoords.northing + d1y).toFixed(3), '30', z,
+              '11', (ptCoords.easting + d2x).toFixed(3), '21', (ptCoords.northing + d2y).toFixed(3), '31', z,
+            );
+          }
+          const [c1x, c1y] = rotateOffset(triBaseX + 0.2 * scl, dashY, dxfAxisDeg);
+          const [c2x, c2y] = rotateOffset(triBaseX + 0.9 * scl, dashY + 0.7 * scl, dxfAxisDeg);
+          out.push(
+            '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
+            '10', (ptCoords.easting + c1x).toFixed(3), '20', (ptCoords.northing + c1y).toFixed(3), '30', z,
+            '11', (ptCoords.easting + c2x).toFixed(3), '21', (ptCoords.northing + c2y).toFixed(3), '31', z,
+          );
+        }
+
         const trafoLabel = formatCemigTransformerLabel(pt);
         if (trafoLabel) {
-          const [tx, ty] = rotateOffset(triBaseX + 1.4 * scl, 0, dxfAxisDeg);
+          const [tx, ty] = rotateOffset(triBaseX + 1.6 * scl, 0, dxfAxisDeg);
           out.push(
             '0', 'TEXT', '8', 'TRANSFORMADORES', '62', String(aci),
             '10', (ptCoords.easting + tx).toFixed(3),
@@ -1516,6 +1577,74 @@ export function generateDxfString(bundle: ExportBundle): string {
           );
         }
       }
+
+      if (hasArrester) {
+        const prDeg = dxfAxisDeg + (hasTrafo ? 22 : 0);
+        const [b0x, b0y] = rotateOffset(stemStart, 0, prDeg);
+        const [b1x, b1y] = rotateOffset(3.6 * scl, 0, prDeg);
+        const [z1x, z1y] = rotateOffset(2.1 * scl, -0.45 * scl, prDeg);
+        const [z2x, z2y] = rotateOffset(2.6 * scl, 0.45 * scl, prDeg);
+        const [z3x, z3y] = rotateOffset(3.1 * scl, -0.45 * scl, prDeg);
+        out.push(
+          '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
+          '10', (ptCoords.easting + b0x).toFixed(3), '20', (ptCoords.northing + b0y).toFixed(3), '30', z,
+          '11', (ptCoords.easting + b1x).toFixed(3), '21', (ptCoords.northing + b1y).toFixed(3), '31', z,
+          '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
+          '10', (ptCoords.easting + z1x).toFixed(3), '20', (ptCoords.northing + z1y).toFixed(3), '30', z,
+          '11', (ptCoords.easting + z2x).toFixed(3), '21', (ptCoords.northing + z2y).toFixed(3), '31', z,
+          '0', 'LINE', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
+          '10', (ptCoords.easting + z2x).toFixed(3), '20', (ptCoords.northing + z2y).toFixed(3), '30', z,
+          '11', (ptCoords.easting + z3x).toFixed(3), '21', (ptCoords.northing + z3y).toFixed(3), '31', z,
+        );
+        const [ptx, pty] = rotateOffset(4.3 * scl, 0, prDeg);
+        out.push(
+          '0', 'TEXT', '8', 'EQUIPAMENTOS_TRAFO', '62', String(aci),
+          '10', (ptCoords.easting + ptx).toFixed(3),
+          '20', (ptCoords.northing + pty).toFixed(3),
+          '30', z,
+          '40', '0.6',
+          '1', 'PR-MT',
+        );
+      }
+
+      const bothHere = hasGroundingMtHere && hasGroundingBtHere;
+      if (hasGroundingMtHere) {
+        const mtDeg = hasTrafo
+          ? hasArrester
+            ? dxfAxisDeg - 24
+            : dxfAxisDeg + 22
+          : hasArrester
+            ? dxfAxisDeg + 24
+            : dxfAxisDeg;
+        emitGroundingBranchDxf(mtDeg, 'AT-MT');
+      }
+      if (hasGroundingBtHere) {
+        const btDeg = bothHere
+          ? hasTrafo
+            ? hasArrester
+              ? dxfAxisDeg + 44
+              : dxfAxisDeg + 40
+            : hasArrester
+              ? dxfAxisDeg - 24
+              : dxfAxisDeg + 22
+          : hasTrafo
+            ? hasArrester
+              ? dxfAxisDeg - 24
+              : dxfAxisDeg + 22
+            : hasArrester
+              ? dxfAxisDeg + 24
+              : dxfAxisDeg;
+        emitGroundingBranchDxf(btDeg, 'AT-BT');
+      }
+    }
+
+    if (showSeparateMtGround) {
+      const mtSepDeg = resolveEquipmentSideAngleDeg(pt.groundingMtSide, poleRotDeg, 90 - rot + 28);
+      emitGroundingBranchDxf(mtSepDeg, 'AT-MT');
+    }
+    if (showSeparateBtGround) {
+      const btSepDeg = resolveEquipmentSideAngleDeg(pt.groundingBtSide, poleRotDeg, 90 - rot - 152);
+      emitGroundingBranchDxf(btSepDeg, 'AT-BT');
     }
 
     if (pt.hasSurgeArresterBt) {
@@ -1552,24 +1681,18 @@ export function generateDxfString(bundle: ExportBundle): string {
       );
     }
 
-    // 3. Chave Fusível / Faca posicionada conforme lado escolhido (ESQUERDA/DIREITA/FRENTE/ATRAS)
-    if (pt.switchType || pt.specialEquipment?.includes('CHAVE_FUSIVEL')) {
-      const resolvedSw: SwitchType = pt.switchType ?? 'CHAVE_FUSIVEL';
-      const isKnife = resolvedSw === 'CHAVE_FACA';
+    // 3. Chave Fusível / Faca posicionada conforme lado escolhido com offset automático
+    if (hasAnySwitchDxf) {
       const swBlock =
-        resolvedSw === 'CHAVE_FUSIVEL'
+        resolvedSwDxf === 'CHAVE_FUSIVEL'
           ? 'CHAVE_FUSIVEL'
-          : resolvedSw === 'CHAVE_CAMARA_EXTINCAO'
+          : resolvedSwDxf === 'CHAVE_CAMARA_EXTINCAO'
             ? 'CHAVE_CAMARA'
             : 'CHAVE_FACA';
       const swText = formatRemoSwitchTag(pt) || swBlock;
-      const swDeg = resolveEquipmentSideAngleDeg(
-        isKnife ? pt.ladoChaveFaca : pt.ladoChaveFusivel,
-        poleRotDeg,
-        primarySpanDeg,
-      );
-      const [swBaseX, swBaseY] = rotateOffset(1.4 * scl, 0, swDeg);
-      const [swTxtX, swTxtY] = rotateOffset(2.6 * scl, 1.2 * scl, swDeg);
+      const swOff = isKnifeDxf ? dxfLayerOffsets.knifeSwitchOffset : dxfLayerOffsets.fuseSwitchOffset;
+      const [swBaseX, swBaseY] = rotateOffset(1.4 * scl + swOff, 0, swDegDxf);
+      const [swTxtX, swTxtY] = rotateOffset(2.6 * scl + swOff, 1.2 * scl, swDegDxf);
       out.push(
         '0', 'INSERT', '8', 'EQUIPAMENTOS', '62', String(aci),
         '2', swBlock,
@@ -1577,7 +1700,7 @@ export function generateDxfString(bundle: ExportBundle): string {
         '20', (ptCoords.northing + swBaseY).toFixed(3),
         '30', z,
         '41', sclStr, '42', sclStr, '43', sclStr,
-        '50', String(((Math.round(swDeg) % 360) + 360) % 360),
+        '50', String(((Math.round(swDegDxf) % 360) + 360) % 360),
         '0', 'TEXT', '8', 'EQUIPAMENTOS', '62', String(aci),
         '10', (ptCoords.easting + swTxtX).toFixed(3),
         '20', (ptCoords.northing + swTxtY).toFixed(3),
@@ -1588,22 +1711,28 @@ export function generateDxfString(bundle: ExportBundle): string {
     }
 
     if (pt.specialEquipment?.includes('RELIGADOR')) {
-      pushPoleAttach('CHAVES', 'RELIGADOR', 1.5, 0.2, rot);
+      const [raX, raY] = rotateOffset(1.6 * scl + dxfLayerOffsets.recloserOffset, 0, primarySpanDeg);
+      out.push(
+        '0', 'INSERT', '8', 'CHAVES', '62', String(aci),
+        '2', 'RELIGADOR',
+        '10', (ptCoords.easting + raX).toFixed(3),
+        '20', (ptCoords.northing + raY).toFixed(3),
+        '30', z,
+        '41', sclStr, '42', sclStr, '43', sclStr,
+        '50', '0',
+      );
     }
     if (pt.specialEquipment?.includes('MEDICAO_BIT')) {
-      pushPoleAttach('CEMIG_BLOCOS', 'MEDICAO_BIT', -1.5, 1.4, rot);
+      pushPoleAttach('CEMIG_BLOCOS', 'MEDICAO_BIT', -1.5, 1.4, 0);
     }
 
-    // 4. Seccionamento BT (—||—) encostado na borda do poste alinhado ao vão selecionado
+    // 4. Seccionamento BT (—||—) encostado na borda do poste com offset automático
     if (pt.hasBtSectioning) {
-      const chosenSpanDeg =
-        (pt.btSectioningSpanId
-          ? spanAnglesDxf.find((s) => s.spanId === pt.btSectioningSpanId)?.deg
-          : undefined) ?? primarySpanDeg;
-      const [b1ax, b1ay] = rotateOffset(1.05 * scl, -0.55 * scl, chosenSpanDeg);
-      const [b1bx, b1by] = rotateOffset(1.05 * scl, 0.55 * scl, chosenSpanDeg);
-      const [b2ax, b2ay] = rotateOffset(1.38 * scl, -0.55 * scl, chosenSpanDeg);
-      const [b2bx, b2by] = rotateOffset(1.38 * scl, 0.55 * scl, chosenSpanDeg);
+      const secOff = dxfLayerOffsets.btSectionOffset;
+      const [b1ax, b1ay] = rotateOffset(1.05 * scl + secOff, -0.55 * scl, chosenBtSpanDeg);
+      const [b1bx, b1by] = rotateOffset(1.05 * scl + secOff, 0.55 * scl, chosenBtSpanDeg);
+      const [b2ax, b2ay] = rotateOffset(1.38 * scl + secOff, -0.55 * scl, chosenBtSpanDeg);
+      const [b2bx, b2by] = rotateOffset(1.38 * scl + secOff, 0.55 * scl, chosenBtSpanDeg);
       out.push(
         '0', 'LINE', '8', 'CHAVES', '62', String(aci),
         '10', (ptCoords.easting + b1ax).toFixed(3), '20', (ptCoords.northing + b1ay).toFixed(3), '30', z,
@@ -1613,7 +1742,7 @@ export function generateDxfString(bundle: ExportBundle): string {
         '11', (ptCoords.easting + b2bx).toFixed(3), '21', (ptCoords.northing + b2by).toFixed(3), '31', z,
       );
       if (pt.btSectioningLabel && pt.btSectioningLabel !== 'NONE') {
-        const [stx, sty] = rotateOffset(2.1 * scl, -0.9 * scl, chosenSpanDeg);
+        const [stx, sty] = rotateOffset(2.1 * scl + secOff, -0.9 * scl, chosenBtSpanDeg);
         out.push(
           '0', 'TEXT', '8', 'CHAVES', '62', String(aci),
           '10', (ptCoords.easting + stx).toFixed(3),

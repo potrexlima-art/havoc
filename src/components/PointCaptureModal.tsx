@@ -502,13 +502,25 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
   const [hasSurgeArrester, setHasSurgeArrester] = useState<boolean>(
     existingPoint?.hasSurgeArrester ??
       initialVoiceDraft?.hasSurgeArrester ??
-      Boolean(existingPoint?.transformerKva ?? initialVoiceDraft?.transformerKva),
+      false,
   );
   const [switchType, setSwitchType] = useState<SwitchType | ''>(
     existingPoint?.switchType ?? initialVoiceDraft?.switchType ?? '',
   );
   const [grounding, setGrounding] = useState(
     existingPoint?.grounding ?? initialVoiceDraft?.grounding ?? false,
+  );
+  const [groundingMt, setGroundingMt] = useState<boolean>(
+    existingPoint?.groundingMt ?? false,
+  );
+  const [groundingLayout, setGroundingLayout] = useState<'LADO_A_LADO' | 'SEPARADO'>(
+    existingPoint?.groundingLayout ?? 'LADO_A_LADO',
+  );
+  const [groundingMtSide, setGroundingMtSide] = useState<EquipmentSide | undefined>(
+    existingPoint?.groundingMtSide,
+  );
+  const [groundingBtSide, setGroundingBtSide] = useState<EquipmentSide | undefined>(
+    existingPoint?.groundingBtSide,
   );
   // 5-Block Guided Inspection & Structural Condition State
   const [heightLoadLegible, setHeightLoadLegible] = useState<boolean>(
@@ -1169,6 +1181,10 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
           : undefined,
       roadAxisOffsetM: roadAxisOffsetM ? Number(roadAxisOffsetM) : undefined,
       grounding,
+      groundingMt,
+      groundingLayout: grounding && groundingMt ? groundingLayout : undefined,
+      groundingMtSide: groundingMt ? groundingMtSide : undefined,
+      groundingBtSide: grounding ? groundingBtSide : undefined,
       guyWire: resolvedGuyWireLabel,
       guyWireType: resolvedGuyWireType,
       guyWireAzimuthDeg: firstAnchor?.angleDeg ?? existingPoint?.guyWireAzimuthDeg,
@@ -3034,7 +3050,6 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                       type="button"
                       onClick={() => {
                         setTransformerKva(String(kvaOpt));
-                        setHasSurgeArrester(true);
                       }}
                       className={`px-2 py-0.5 rounded-md text-[10px] font-black border ${
                         transformerKva === String(kvaOpt)
@@ -3243,13 +3258,104 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
               <label className="flex items-center gap-1.5 font-semibold cursor-pointer">
                 <input
                   type="checkbox"
+                  checked={groundingMt}
+                  onChange={(e) => setGroundingMt(e.target.checked)}
+                  className="accent-amber-500"
+                />
+                Aterramento MT
+              </label>
+              <label className="flex items-center gap-1.5 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
                   checked={grounding}
                   onChange={(e) => setGrounding(e.target.checked)}
                   className="accent-amber-500"
                 />
-                Aterramento
+                Aterramento BT
               </label>
             </div>
+            {(groundingMt || grounding) && (
+              <div className="flex flex-wrap items-center gap-2 pt-1.5 text-[10px]">
+                {groundingMt && grounding && (
+                  <div className="flex items-center gap-1">
+                    <span className="font-bold opacity-75">AT MT/BT:</span>
+                    {(
+                      [
+                        ['LADO_A_LADO', 'Lado a Lado'],
+                        ['SEPARADO', 'Separados'],
+                      ] as const
+                    ).map(([mode, lbl]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setGroundingLayout(mode)}
+                        className={`px-2 py-0.5 rounded border font-bold ${
+                          groundingLayout === mode
+                            ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                            : 'border-slate-700 opacity-80'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {groundingMt && (
+                  <div className="flex items-center gap-1">
+                    <span className="font-bold text-amber-300">Lado AT-MT:</span>
+                    {(
+                      [
+                        [undefined, 'Auto'],
+                        ['ESQUERDA', 'Esq'],
+                        ['DIREITA', 'Dir'],
+                        ['FRENTE', 'Frente'],
+                        ['ATRAS', 'Atrás'],
+                      ] as const
+                    ).map(([val, lbl]) => (
+                      <button
+                        key={`atmt-${lbl}`}
+                        type="button"
+                        onClick={() => setGroundingMtSide(val)}
+                        className={`px-1.5 py-0.5 rounded border font-bold ${
+                          groundingMtSide === val
+                            ? 'bg-amber-500 text-slate-950 border-amber-300'
+                            : 'border-slate-700 opacity-75'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {grounding && (
+                  <div className="flex items-center gap-1">
+                    <span className="font-bold text-sky-300">Lado AT-BT:</span>
+                    {(
+                      [
+                        [undefined, 'Auto'],
+                        ['ESQUERDA', 'Esq'],
+                        ['DIREITA', 'Dir'],
+                        ['FRENTE', 'Frente'],
+                        ['ATRAS', 'Atrás'],
+                      ] as const
+                    ).map(([val, lbl]) => (
+                      <button
+                        key={`atbt-${lbl}`}
+                        type="button"
+                        onClick={() => setGroundingBtSide(val)}
+                        className={`px-1.5 py-0.5 rounded border font-bold ${
+                          groundingBtSide === val
+                            ? 'bg-sky-500 text-slate-950 border-sky-300'
+                            : 'border-slate-700 opacity-75'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* BLOCO 5 — SECCIONAMENTO BT */}
             <div className="pt-2 border-t border-slate-700/50 space-y-2">
@@ -3659,6 +3765,10 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                     kva={transformerKva ? Number(transformerKva) : 75}
                     color={CEMIG_COLORS[status].hex}
                     hasSurgeArrester={hasSurgeArrester}
+                    category={transformerCategory}
+                    ownership={transformerOwnership}
+                    phase={transformerPhase}
+                    status={status}
                     scale={0.9}
                   />
                 </svg>
@@ -3737,7 +3847,7 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                   onChange={(e) => setGrounding(e.target.checked)}
                   className="w-4 h-4 accent-amber-500"
                 />
-                Aterramento no ponto (haste/malha)
+                Aterramento BT no ponto (haste/malha)
               </label>
             </div>
           </div>

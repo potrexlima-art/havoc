@@ -319,6 +319,132 @@ export function computeNearestStreetAngleDeg(
   return Math.round(((angleDeg % 360) + 360) % 360);
 }
 
+export interface StreetSnapProjection {
+  easting: number;
+  northing: number;
+  distanceM: number;
+  streetAngleDeg: number;
+}
+
+/**
+ * Projeta perpendicularmente um ponto UTM sobre o segmento de rua / meio-fio
+ * (`MEIO_FIO_RUA`, ou fallback para ruas OSM carregadas) mais próximo.
+ */
+export function projectPointToNearestStreetUtm(
+  easting: number,
+  northing: number,
+  vectorDrawings: VectorDrawingStroke[],
+  cadRoads: Array<{ points: Array<{ easting: number; northing: number }> }> = [],
+): StreetSnapProjection | null {
+  const curbStrokes = vectorDrawings.filter(
+    (s) => s.layer === 'MEIO_FIO_RUA' && s.points.length >= 2,
+  );
+  const candidateLines: Array<Array<{ easting: number; northing: number }>> =
+    curbStrokes.length > 0
+      ? curbStrokes.map((s) => s.points)
+      : cadRoads.map((r) => r.points).filter((pts) => pts.length >= 2);
+
+  let bestDistSq = Infinity;
+  let bestE = easting;
+  let bestN = northing;
+  let bestDx = 0;
+  let bestDy = 0;
+
+  for (const pts of candidateLines) {
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const dx = b.easting - a.easting;
+      const dy = b.northing - a.northing;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq < 1e-8) continue;
+      const t = Math.max(
+        0,
+        Math.min(1, ((easting - a.easting) * dx + (northing - a.northing) * dy) / lenSq),
+      );
+      const qE = a.easting + t * dx;
+      const qN = a.northing + t * dy;
+      const dSq = (easting - qE) ** 2 + (northing - qN) ** 2;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestE = qE;
+        bestN = qN;
+        bestDx = dx;
+        bestDy = dy;
+      }
+    }
+  }
+
+  if (!Number.isFinite(bestDistSq) || Math.hypot(bestDx, bestDy) < 1e-4) {
+    return null;
+  }
+
+  const rawDeg = (Math.atan2(-bestDy, bestDx) * 180) / Math.PI;
+  return {
+    easting: Number(bestE.toFixed(3)),
+    northing: Number(bestN.toFixed(3)),
+    distanceM: Number(Math.sqrt(bestDistSq).toFixed(3)),
+    streetAngleDeg: Math.round(((rawDeg % 360) + 360) % 360),
+  };
+}
+
+export interface SnapPoleToStreetUpdate {
+  pointId: string;
+  code: string;
+  easting: number;
+  northing: number;
+  lat: number;
+  lng: number;
+  distanceM: number;
+  streetAngleDeg: number;
+}
+
+/**
+ * Calcula as novas posições UTM e Lat/Lng para alinhar (encostar perpendicularmente)
+ * postes selecionados (ou todos os postes do croqui) à linha de rua/meio-fio mais próxima.
+ */
+export function computeSnapPolesToStreetUpdates(
+  points: SurveyPoint[],
+  vectorDrawings: VectorDrawingStroke[],
+  cadRoads: Array<{ points: Array<{ easting: number; northing: number }> }> = [],
+  utmZone: number,
+  utmHemisphere: 'S' | 'N',
+  options?: { onlyPointIds?: string[] },
+): SnapPoleToStreetUpdate[] {
+  const filterSet =
+    options?.onlyPointIds && options.onlyPointIds.length > 0
+      ? new Set(options.onlyPointIds)
+      : null;
+
+  const updates: SnapPoleToStreetUpdate[] = [];
+  for (const pt of points) {
+    if (filterSet) {
+      if (!filterSet.has(pt.id)) continue;
+    } else if (pt.poleType === 'PONTO_TOPOGRAFICO') {
+      continue;
+    }
+    const proj = projectPointToNearestStreetUtm(
+      pt.easting,
+      pt.northing,
+      vectorDrawings,
+      cadRoads,
+    );
+    if (!proj) continue;
+    const ll = utmToLatLng(proj.easting, proj.northing, utmZone, utmHemisphere);
+    updates.push({
+      pointId: pt.id,
+      code: pt.code,
+      easting: proj.easting,
+      northing: proj.northing,
+      lat: Number(ll.lat.toFixed(7)),
+      lng: Number(ll.lng.toFixed(7)),
+      distanceM: proj.distanceM,
+      streetAngleDeg: proj.streetAngleDeg,
+    });
+  }
+  return updates;
+}
+
 /**
  * Radially distributes pole & span labels in UTM world offsets so no label overlaps
  * another pole, span, curb line, or already-placed label. Returns `labelOffsets`

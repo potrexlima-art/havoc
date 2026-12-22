@@ -421,7 +421,11 @@ export interface SurveyPoint {
   resultantEffortAzimuthDeg?: number;
   removalReason?: string; // ex.: "Poste retirado deteriorado"
   roadAxisOffsetM?: number; // Afastamento ao meio-fio / eixo da via (m)
-  grounding?: boolean;
+  grounding?: boolean; // Aterramento BT
+  groundingMt?: boolean; // Aterramento MT independente
+  groundingLayout?: 'LADO_A_LADO' | 'SEPARADO'; // Posicionamento conjunto ou separado de AT-MT e AT-BT
+  groundingMtSide?: EquipmentSide; // Lado opcional do Aterramento MT
+  groundingBtSide?: EquipmentSide; // Lado opcional do Aterramento BT
   guyWire?: string; // e.g. "Estai de âncora", "Estai de subsolo"
   guyWireType?: GuyWireType;
   guyWireAzimuthDeg?: number;

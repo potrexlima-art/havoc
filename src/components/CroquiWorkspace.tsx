@@ -118,6 +118,7 @@ import {
   computeNearestStreetAngleDeg,
   computeParallelPolylineUtm,
   CroquiHistoryManager,
+  computeSnapPolesToStreetUpdates,
   findMagneticSnapUtm,
   type MagneticSnapResult,
 } from '../lib/croquiCadTools';
@@ -338,6 +339,9 @@ interface CroquiWorkspaceProps {
       ladoPrBt?: PrBtSide;
       ladoChaveFusivel?: EquipmentSide;
       ladoChaveFaca?: EquipmentSide;
+      groundingLayout?: 'LADO_A_LADO' | 'SEPARADO';
+      groundingMtSide?: EquipmentSide;
+      groundingBtSide?: EquipmentSide;
     },
   ) => Promise<void>;
   onOpenClearance?: () => void;
@@ -416,6 +420,7 @@ interface CroquiToolbarActions {
   undo: () => void;
   redo: () => void;
   autoOrganizeLabels: () => void;
+  snapPolesToStreet: () => void;
   resetAllLabelOffsets: () => void;
   openQuantitativeModal: () => void;
   toggleBlocksDrawer: () => void;
@@ -657,6 +662,19 @@ const CroquiMainToolbar = memo<CroquiMainToolbarProps>(({
         >
           <Sparkles className="w-3 h-3" />
           Auto-Organizar Rótulos
+        </button>
+      )}
+
+      {/* Alinhar (Snap) Postes à Rua Desenhada */}
+      {pointsCount > 0 && (
+        <button
+          type="button"
+          onClick={actions.snapPolesToStreet}
+          className="px-2 py-1.5 rounded-lg text-[11px] font-bold border border-sky-500/50 text-sky-300 flex items-center gap-1 shrink-0"
+          title="Alinha perpendicularmente o poste selecionado (ou todos os postes) à linha da rua / meio-fio desenhada mais próxima"
+        >
+          <Compass className="w-3 h-3" />
+          Alinhar Postes à Rua
         </button>
       )}
 
@@ -1734,6 +1752,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       undo: () => toolbarActionsRef.current?.undo(),
       redo: () => toolbarActionsRef.current?.redo(),
       autoOrganizeLabels: () => toolbarActionsRef.current?.autoOrganizeLabels(),
+      snapPolesToStreet: () => toolbarActionsRef.current?.snapPolesToStreet(),
       resetAllLabelOffsets: () => toolbarActionsRef.current?.resetAllLabelOffsets(),
       openQuantitativeModal: () => toolbarActionsRef.current?.openQuantitativeModal(),
       toggleBlocksDrawer: () => toolbarActionsRef.current?.toggleBlocksDrawer(),
@@ -2596,7 +2615,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
   const poleSpanAnglesMap = useMemo(() => {
     const out = new Map<
       string,
-      { angles: number[]; btAngle?: number }
+      { angles: number[]; deadEndAngles: number[]; btAngle?: number }
     >();
     const ptSvgCache = new Map<string, { x: number; y: number }>();
     const getPos = (p: SurveyPoint) => {
@@ -2609,22 +2628,27 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     for (const pt of points) {
       const pPos = getPos(pt);
       const angles: number[] = [];
+      const deadEndAngles: number[] = [];
       let btAngle: number | undefined;
       for (const sp of spans) {
         if (sp.fromPointId !== pt.id && sp.toPointId !== pt.id) continue;
-        const otherCoord =
-          sp.fromPointId === pt.id
-            ? pointMap.get(sp.toPointId) ?? sp.endCoord
-            : pointMap.get(sp.fromPointId) ?? sp.startCoord;
+        const isStart = sp.fromPointId === pt.id;
+        const otherCoord = isStart
+          ? pointMap.get(sp.toPointId) ?? sp.endCoord
+          : pointMap.get(sp.fromPointId) ?? sp.startCoord;
         if (!otherCoord) continue;
         const oPos = proj.toSvg(otherCoord.easting, otherCoord.northing);
         const deg = (Math.atan2(oPos.y - pPos.y, oPos.x - pPos.x) * 180) / Math.PI;
         angles.push(deg);
+        const endMode = isStart ? sp.deadEndStart : sp.deadEndEnd;
+        if ((endMode && endMode !== 'NONE') || pt.hasDeadEndArrows === true) {
+          deadEndAngles.push(deg);
+        }
         if (pt.btSectioningSpanId && pt.btSectioningSpanId === sp.id) {
           btAngle = deg;
         }
       }
-      out.set(pt.id, { angles, btAngle });
+      out.set(pt.id, { angles, deadEndAngles, btAngle });
     }
     return out;
   }, [points, spans, pointMap, proj]);
@@ -3621,6 +3645,34 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     setTimeout(() => setSnapshotStatus(''), 3000);
   };
 
+  const handleSnapPolesToStreet = async (onlySelectedPoleId?: string) => {
+    if (!onMovePoint) return;
+    const updates = computeSnapPolesToStreetUpdates(
+      points,
+      vectorDrawings,
+      cadData?.roads ?? [],
+      project.utmZone,
+      project.utmHemisphere,
+      onlySelectedPoleId ? { onlyPointIds: [onlySelectedPoleId] } : undefined,
+    );
+    if (updates.length === 0) {
+      setSnapshotStatus(
+        'Desenhe primeiro uma linha de Rua / Meio-Fio (ou ative Ruas OSM) para alinhar os postes.',
+      );
+      setTimeout(() => setSnapshotStatus(''), 3500);
+      return;
+    }
+    for (const upd of updates) {
+      await onMovePoint(upd.pointId, upd.lat, upd.lng);
+    }
+    setSnapshotStatus(
+      updates.length === 1
+        ? `Poste ${updates[0].code} encostado na rua (${updates[0].distanceM.toFixed(1)}m)!`
+        : `${updates.length} poste(s) alinhado(s) à linha da rua mais próxima!`,
+    );
+    setTimeout(() => setSnapshotStatus(''), 3500);
+  };
+
   const toggleLayerVisibility = (key: keyof CroquiLayerVisibility) => {
     const next: CroquiLayerVisibility = {
       ...layerVisibility,
@@ -3735,6 +3787,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
 
   const rotateSelectedItemBy = (deltaDeg: number): boolean => {
     if (selectedLabelKey && onUpdateProjectCroquiSettings) {
+      if (selectedLabelKey.startsWith('pole:') || selectedLabelKey.startsWith('ip:')) {
+        return false;
+      }
       const curRot = Math.round(getLabelStyle(selectedLabelKey).rotation ?? 0);
       const nextRot = ((curRot + deltaDeg + 180) % 360 + 360) % 360 - 180;
       updateLabelStyle(selectedLabelKey, { rotation: nextRot });
@@ -5440,6 +5495,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       void handleRedoCroqui();
     },
     autoOrganizeLabels: handleAutoOrganizeLabels,
+    snapPolesToStreet: () => {
+      void handleSnapPolesToStreet(
+        selectedBlock?.type === 'POLE' ? selectedBlock.id : undefined,
+      );
+    },
     resetAllLabelOffsets,
     openQuantitativeModal: () => setShowQuantitativeModal(true),
     toggleBlocksDrawer: () => setBlocksDrawerOpen((v) => !v),
@@ -6712,6 +6772,33 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       title="Apontar seta DESLOCAR para o destino / próximo ponto"
                     >
                       Apontar p/ Próximo Ponto
+                    </button>
+                  )}
+                  {polePt && onMovePoint && (
+                    <button
+                      type="button"
+                      onClick={() => void handleSnapPolesToStreet(polePt.id)}
+                      className="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/60 text-cyan-300 font-bold text-[10px]"
+                      title="Desloca perpendicularmente este poste até encostar na linha da rua / meio-fio desenhada mais próxima"
+                    >
+                      Encostar na Rua
+                    </button>
+                  )}
+                  {polePt && polePt.grounding && polePt.groundingMt && onUpdatePointBlockTransform && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void onUpdatePointBlockTransform(polePt.id, {
+                          groundingLayout:
+                            polePt.groundingLayout === 'SEPARADO'
+                              ? 'LADO_A_LADO'
+                              : 'SEPARADO',
+                        })
+                      }
+                      className="px-2 py-0.5 rounded bg-teal-500/20 border border-teal-400/60 text-teal-300 font-bold text-[10px]"
+                      title="Alternar posicionamento de AT-MT e AT-BT (lado a lado ou separados)"
+                    >
+                      AT MT/BT: {polePt.groundingLayout === 'SEPARADO' ? 'Separados' : 'Lado a Lado'}
                     </button>
                   )}
                   {polePt && polePt.hasSurgeArresterBt && onUpdatePointBlockTransform && (
@@ -9333,7 +9420,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         pt={
                           rotatingPreviewDeg?.id === pt.id
                             ? rotatingPreviewDeg.type === 'POLE'
-                              ? { ...pt, blockRotationDeg: rotatingPreviewDeg.deg }
+                              ? {
+                                  ...pt,
+                                  blockRotationDeg: rotatingPreviewDeg.deg,
+                                  rotationDeg: rotatingPreviewDeg.deg,
+                                }
                               : rotatingPreviewDeg.type === 'GUY'
                                 ? {
                                     ...pt,
@@ -9348,6 +9439,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         }
                         color={color}
                         spanAnglesDeg={poleSpanAnglesMap.get(pt.id)?.angles}
+                        deadEndAnglesDeg={poleSpanAnglesMap.get(pt.id)?.deadEndAngles}
                         btSectionSpanAngleDeg={poleSpanAnglesMap.get(pt.id)?.btAngle}
                       />
                     )}
@@ -9468,7 +9560,6 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                     {(() => {
                       const poleStyle = getLabelStyle(`pole:${pt.id}`);
                       const poleAlign: CroquiTextAlign = poleStyle.align ?? 'left';
-                      const poleRot = poleStyle.rotation ?? 0;
                       const isPoleLblSelected = selectedLabelKey === `pole:${pt.id}`;
                       const blockLines = buildCroquiPoleBlockLines(pt);
                       const longest = Math.max(10, ...blockLines.map((l) => l.text.length));
@@ -9488,7 +9579,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                             : 'start';
                       return (
                     <g
-                      transform={`translate(${lx},${ly}) rotate(${poleRot}, ${boxW / 2}, ${boxH / 2}) scale(${infoBlockScale})`}
+                      transform={`translate(${lx},${ly}) scale(${infoBlockScale})`}
                       pointerEvents={tool === 'SELECT' && onUpdateProjectCroquiSettings ? 'auto' : 'none'}
                       onPointerDown={(ev) =>
                         startLabelDrag(
@@ -9656,7 +9747,6 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                     const pillW = Math.max(48, Math.min(150, lumInfo.text.length * 5.0 + 10));
                     const ipStyle = getLabelStyle(`ip:${pt.id}`);
                     const ipAlign: CroquiTextAlign = ipStyle.align ?? 'center';
-                    const ipRot = ipStyle.rotation ?? 0;
                     const isIpSelected = selectedLabelKey === `ip:${pt.id}`;
                     const ipTx =
                       ipAlign === 'left'
@@ -9686,7 +9776,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           />
                         )}
                         <g
-                          transform={`translate(${ix},${iy}) rotate(${ipRot}, ${pillW / 2}, 7.5) scale(${infoBlockScale})`}
+                          transform={`translate(${ix},${iy}) scale(${infoBlockScale})`}
                           pointerEvents={tool === 'SELECT' && onUpdateProjectCroquiSettings ? 'auto' : 'none'}
                           onPointerDown={(ev) =>
                             startLabelDrag(ev, `ip:${pt.id}`, -32, -24, effE, effN)
@@ -9997,6 +10087,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       powerW={blk.powerW}
                       scale={blk.scale * visualZoomScale}
                       hideLabel={isFlyTap}
+                      parentRotationDeg={effRot}
                     />
                   </g>
                   {isBlkSel && (
@@ -11163,6 +11254,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                             pt={pt}
                             color={col}
                             spanAnglesDeg={poleSpanAnglesMap.get(pt.id)?.angles}
+                            deadEndAnglesDeg={poleSpanAnglesMap.get(pt.id)?.deadEndAngles}
                             btSectionSpanAngleDeg={poleSpanAnglesMap.get(pt.id)?.btAngle}
                           />
                         )}
@@ -11204,7 +11296,6 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           const mBoxH = 5.5 + mPoleLines.length * 8.8;
                           const mPoleStyle = getLabelStyle(`pole:${pt.id}`);
                           const mPoleAlign: CroquiTextAlign = mPoleStyle.align ?? 'left';
-                          const mPoleRot = mPoleStyle.rotation ?? 0;
                           const mTextX =
                             mPoleAlign === 'center'
                               ? mBoxW / 2
@@ -11219,7 +11310,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                                 : 'start';
                           return (
                         <g
-                          transform={`translate(${lx},${ly}) rotate(${mPoleRot}, ${mBoxW / 2}, ${mBoxH / 2}) scale(${infoBlockScale})`}
+                          transform={`translate(${lx},${ly}) scale(${infoBlockScale})`}
                           onPointerDown={(ev) =>
                             startLabelDrag(
                               ev,
@@ -11554,6 +11645,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         kva={blk.kva}
                         powerW={blk.powerW}
                         scale={blk.scale}
+                        parentRotationDeg={blk.rotationDeg}
                       />
                     </g>
                   );
