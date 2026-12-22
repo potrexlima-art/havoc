@@ -9402,8 +9402,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
 
                   {pt.poleType === 'PONTO_TOPOGRAFICO' ? (
                     <g data-drag-target={`label-pole:${pt.id}`}>
+                      {(() => {
+                        const topoRot = getLabelStyle(`pole:${pt.id}`).rotation ?? 0;
+                        return (
                       <g
-                        transform={`translate(${lx},${ly}) scale(${infoBlockScale})`}
+                        transform={`translate(${lx},${ly}) scale(${infoBlockScale})${topoRot ? ` rotate(${topoRot})` : ''}`}
                         pointerEvents={tool === 'SELECT' && onUpdateProjectCroquiSettings ? 'auto' : 'none'}
                         onPointerDown={(ev) =>
                           startLabelDrag(
@@ -9440,6 +9443,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                             : pt.code}
                         </text>
                       </g>
+                        );
+                      })()}
                     </g>
                   ) : (
                   <>
@@ -9459,6 +9464,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                     {(() => {
                       const poleStyle = getLabelStyle(`pole:${pt.id}`);
                       const poleAlign: CroquiTextAlign = poleStyle.align ?? 'left';
+                      const poleRot = poleStyle.rotation ?? 0;
                       const isPoleLblSelected = selectedLabelKey === `pole:${pt.id}`;
                       const blockLines = buildCroquiPoleBlockLines(pt);
                       const longest = Math.max(10, ...blockLines.map((l) => l.text.length));
@@ -9478,7 +9484,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                             : 'start';
                       return (
                     <g
-                      transform={`translate(${lx},${ly}) scale(${infoBlockScale})`}
+                      transform={`translate(${lx},${ly}) scale(${infoBlockScale}) rotate(${poleRot}, ${boxW / 2}, ${boxH / 2})`}
                       pointerEvents={tool === 'SELECT' && onUpdateProjectCroquiSettings ? 'auto' : 'none'}
                       onPointerDown={(ev) =>
                         startLabelDrag(
@@ -9646,6 +9652,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                     const pillW = Math.max(48, Math.min(150, lumInfo.text.length * 5.0 + 10));
                     const ipStyle = getLabelStyle(`ip:${pt.id}`);
                     const ipAlign: CroquiTextAlign = ipStyle.align ?? 'center';
+                    const ipRot = ipStyle.rotation ?? 0;
                     const isIpSelected = selectedLabelKey === `ip:${pt.id}`;
                     const ipTx =
                       ipAlign === 'left'
@@ -9675,7 +9682,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           />
                         )}
                         <g
-                          transform={`translate(${ix},${iy}) scale(${infoBlockScale})`}
+                          transform={`translate(${ix},${iy}) scale(${infoBlockScale}) rotate(${ipRot}, ${pillW / 2}, 7.5)`}
                           pointerEvents={tool === 'SELECT' && onUpdateProjectCroquiSettings ? 'auto' : 'none'}
                           onPointerDown={(ev) =>
                             startLabelDrag(ev, `ip:${pt.id}`, -32, -24, effE, effN)
@@ -11356,6 +11363,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           const mBoxH = 5.5 + mPoleLines.length * 8.8;
                           const mPoleStyle = getLabelStyle(`pole:${pt.id}`);
                           const mPoleAlign: CroquiTextAlign = mPoleStyle.align ?? 'left';
+                          const mPoleRot = mPoleStyle.rotation ?? 0;
                           const mTextX =
                             mPoleAlign === 'center'
                               ? mBoxW / 2
@@ -11370,7 +11378,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                                 : 'start';
                           return (
                         <g
-                          transform={`translate(${lx},${ly}) scale(${infoBlockScale})`}
+                          transform={`translate(${lx},${ly}) scale(${infoBlockScale}) rotate(${mPoleRot}, ${mBoxW / 2}, ${mBoxH / 2})`}
                           onPointerDown={(ev) =>
                             startLabelDrag(
                               ev,
@@ -11438,6 +11446,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                             ? '#2563EB'
                             : resolveCadStatusColor(lumInfo.status);
                         const mPillW = Math.max(48, Math.min(150, lumInfo.text.length * 5.0 + 10));
+                        const mIpStyle = getLabelStyle(`ip:${pt.id}`);
+                        const mIpRot = mIpStyle.rotation ?? 0;
                         return (
                           <g data-drag-target={`label-ip:${pt.id}`}>
                             {isNewIp && (
@@ -11453,7 +11463,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                               />
                             )}
                             <g
-                              transform={`translate(${lumLbl.dx},${lumLbl.dy}) scale(${infoBlockScale})`}
+                              transform={`translate(${lumLbl.dx},${lumLbl.dy}) scale(${infoBlockScale}) rotate(${mIpRot}, ${mPillW / 2}, 7.5)`}
                               onPointerDown={(ev) =>
                                 startLabelDrag(ev, `ip:${pt.id}`, -32, -24, pt.easting, pt.northing)
                               }
