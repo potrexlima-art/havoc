@@ -13,6 +13,7 @@ import {
 } from './driveAuth';
 import {
   DRIVE_AUTO_SYNC_DEBOUNCE_MS,
+  DRIVE_AUTO_SYNC_FIELD_KEY,
   DRIVE_DATA_FILENAME,
   DRIVE_INDEX_FILENAME,
   DRIVE_ROOT_FOLDER_NAME,
@@ -20,6 +21,7 @@ import {
   type DriveCatalogIndex,
   type DriveConflictInfo,
   type DriveExportQueueRecord,
+  type DriveOfflineQueueCounts,
   type DriveProjectSyncStatus,
   type DriveSyncMetaRecord,
   type DriveSyncOverviewState,
@@ -55,6 +57,54 @@ interface RemoteSurveyDataPayload {
     ownerId: string;
   }>;
   exportedAt: string;
+}
+
+export function getAutoSyncFieldEnabled(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return true;
+    const raw = localStorage.getItem(DRIVE_AUTO_SYNC_FIELD_KEY);
+    return raw === null ? true : raw === 'true';
+  } catch {
+    return true;
+  }
+}
+
+export function setAutoSyncFieldEnabled(enabled: boolean): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(DRIVE_AUTO_SYNC_FIELD_KEY, String(enabled));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getDriveOfflineQueueCounts(
+  state: DriveSyncOverviewState,
+  activeProjectId?: string,
+): DriveOfflineQueueCounts {
+  const metas = Object.values(state.metas);
+  const pendingProjectsCount = metas.filter(
+    (m) => m.localDirty && m.cachedLocally,
+  ).length;
+  const pendingPhotosTotal = metas.reduce(
+    (sum, m) => sum + (m.cachedLocally ? (m.pendingMediaNames?.length ?? 0) : 0),
+    0,
+  );
+  const activeMeta = activeProjectId ? state.metas[activeProjectId] : undefined;
+  const pendingPhotosActive = activeMeta?.cachedLocally
+    ? (activeMeta.pendingMediaNames?.length ?? 0)
+    : 0;
+  const pendingExportsCount = state.exportQueue.filter(
+    (q) => q.status === 'PENDING',
+  ).length;
+  return {
+    pendingProjectsCount,
+    pendingPhotosTotal,
+    pendingPhotosActive,
+    pendingExportsCount,
+    totalPendingItems:
+      pendingProjectsCount + pendingPhotosTotal + pendingExportsCount,
+  };
 }
 
 function readCachedCatalog(): DriveCatalogEntry[] {
@@ -320,6 +370,9 @@ export async function refreshDriveCatalog(
         driveExportacoesFolderId: prev?.driveExportacoesFolderId,
         driveFolderName: remote.folderName || prev?.driveFolderName,
         conflictInfo,
+        lastError: prev?.lastError,
+        uploadedMediaNames: prev?.uploadedMediaNames,
+        pendingMediaNames: prev?.pendingMediaNames,
         updatedAt: new Date().toISOString(),
       };
       updates.push(nextMeta);
@@ -372,6 +425,9 @@ export async function markProjectLocalEdit(
     driveExportacoesFolderId: existing?.driveExportacoesFolderId,
     driveFolderName: existing?.driveFolderName,
     conflictInfo: existing?.conflictInfo,
+    lastError: existing?.lastError,
+    uploadedMediaNames: existing?.uploadedMediaNames,
+    pendingMediaNames: existing?.pendingMediaNames,
     updatedAt: new Date().toISOString(),
   };
   await db.driveSyncMeta.put(nextMeta);
@@ -384,15 +440,76 @@ export async function markProjectLocalEdit(
   const prevTimer = debounceTimers.get(projectId);
   if (prevTimer) clearTimeout(prevTimer);
 
+  if (!getAutoSyncFieldEnabled()) {
+    debounceTimers.delete(projectId);
+    return;
+  }
+
   const timer = setTimeout(() => {
     debounceTimers.delete(projectId);
-    if (canCallDriveNow()) {
+    if (canCallDriveNow() && getAutoSyncFieldEnabled()) {
       void uploadProjectToDrive(projectId).catch(() => {
         // Error captured inside meta/overview
       });
     }
   }, DRIVE_AUTO_SYNC_DEBOUNCE_MS);
   debounceTimers.set(projectId, timer);
+}
+
+export async function markProjectPhotoAdded(
+  projectId: string,
+  fileNames: string | string[],
+  options?: { skipDebounce?: boolean },
+): Promise<void> {
+  if (!projectId) return;
+  const list = Array.isArray(fileNames) ? fileNames : [fileNames];
+  const normalized = list
+    .map((n) => (n || '').trim().replace(/[\\/]+/g, '_'))
+    .filter(Boolean);
+  if (normalized.length === 0) return;
+
+  const existing = await db.driveSyncMeta.get(projectId);
+  const uploadedSet = new Set(
+    (existing?.uploadedMediaNames ?? []).map((n) => n.toLowerCase()),
+  );
+  const pendingMap = new Map(
+    (existing?.pendingMediaNames ?? []).map((n) => [n.toLowerCase(), n]),
+  );
+
+  for (const name of normalized) {
+    const key = name.toLowerCase();
+    if (!uploadedSet.has(key)) {
+      pendingMap.set(key, name);
+    }
+  }
+
+  const nextMeta: DriveSyncMetaRecord = {
+    projectId,
+    baseVersion: existing?.baseVersion ?? 0,
+    remoteVersion: existing?.remoteVersion,
+    lastSyncedAt: existing?.lastSyncedAt,
+    lastRemoteUpdatedAt: existing?.lastRemoteUpdatedAt,
+    lastRemoteDevice: existing?.lastRemoteDevice,
+    lastSyncStatus: existing?.conflictInfo ? 'CONFLICT' : 'PENDING',
+    localDirty: true,
+    cachedLocally: true,
+    driveFolderId: existing?.driveFolderId,
+    driveDataFileId: existing?.driveDataFileId,
+    driveMidiasFolderId: existing?.driveMidiasFolderId,
+    driveExportacoesFolderId: existing?.driveExportacoesFolderId,
+    driveFolderName: existing?.driveFolderName,
+    conflictInfo: existing?.conflictInfo,
+    lastError: existing?.lastError,
+    uploadedMediaNames: existing?.uploadedMediaNames ?? [],
+    pendingMediaNames: Array.from(pendingMap.values()),
+    updatedAt: new Date().toISOString(),
+  };
+  await db.driveSyncMeta.put(nextMeta);
+  emitOverview({
+    metas: { ...overview.metas, [projectId]: nextMeta },
+  });
+
+  await markProjectLocalEdit(projectId, options);
 }
 
 export interface UploadProjectResult {
@@ -454,6 +571,8 @@ export async function uploadProjectToDrive(
           driveExportacoesFolderId: existingMeta?.driveExportacoesFolderId,
           driveFolderName: remoteEntry!.folderName || existingMeta?.driveFolderName,
           conflictInfo: conflict,
+          uploadedMediaNames: existingMeta?.uploadedMediaNames,
+          pendingMediaNames: existingMeta?.pendingMediaNames,
           updatedAt: new Date().toISOString(),
         };
         await db.driveSyncMeta.put(conflictMeta);
@@ -487,6 +606,9 @@ export async function uploadProjectToDrive(
     const existingMediaNames = new Set(
       existingMediaFiles.map((f) => f.name.toLowerCase()),
     );
+    const confirmedUploadedNames = new Set<string>(
+      (existingMeta?.uploadedMediaNames ?? []).map((n) => n.toLowerCase()),
+    );
 
     let totalMediaBytes = 0;
     const uploadPhotoIfMissing = async (
@@ -504,17 +626,19 @@ export async function uploadProjectToDrive(
         /[\\/]+/g,
         '_',
       );
+      const cleanKey = cleanName.toLowerCase();
       mediaManifest.push({
         photoId: photo.id,
         fileName: cleanName,
         kind,
         ownerId,
       });
-      if (existingMediaNames.has(cleanName.toLowerCase())) {
+      if (existingMediaNames.has(cleanKey) || confirmedUploadedNames.has(cleanKey)) {
         const hit = existingMediaFiles.find(
-          (f) => f.name.toLowerCase() === cleanName.toLowerCase(),
+          (f) => f.name.toLowerCase() === cleanKey,
         );
         totalMediaBytes += Number(hit?.size ?? 0);
+        confirmedUploadedNames.add(cleanKey);
         return;
       }
       const dataUrl =
@@ -532,7 +656,8 @@ export async function uploadProjectToDrive(
       const blob = dataUrlToBlob(dataUrl, 'image/jpeg');
       totalMediaBytes += blob.size;
       await upsertBinaryFile(cleanName, midiasFolderId, blob, blob.type, undefined, api);
-      existingMediaNames.add(cleanName.toLowerCase());
+      existingMediaNames.add(cleanKey);
+      confirmedUploadedNames.add(cleanKey);
     };
 
     for (const ph of data.photos) {
@@ -588,6 +713,10 @@ export async function uploadProjectToDrive(
     await upsertJsonFile(DRIVE_INDEX_FILENAME, projectsFolderId, nextIndex, indexFileId, api);
     writeCachedCatalog(nextProjects);
 
+    const remainingPendingMedia = (existingMeta?.pendingMediaNames ?? []).filter(
+      (n) => !confirmedUploadedNames.has(n.toLowerCase()),
+    );
+
     const syncedMeta: DriveSyncMetaRecord = {
       projectId,
       baseVersion: nextVersion,
@@ -605,6 +734,8 @@ export async function uploadProjectToDrive(
       driveFolderName: folderName,
       conflictInfo: undefined,
       lastError: undefined,
+      uploadedMediaNames: Array.from(confirmedUploadedNames),
+      pendingMediaNames: remainingPendingMedia,
       updatedAt: nowIso,
     };
     await db.driveSyncMeta.put(syncedMeta);
@@ -637,6 +768,8 @@ export async function uploadProjectToDrive(
       driveExportacoesFolderId: existingMeta?.driveExportacoesFolderId,
       driveFolderName: existingMeta?.driveFolderName,
       lastError: errMsg,
+      uploadedMediaNames: existingMeta?.uploadedMediaNames,
+      pendingMediaNames: existingMeta?.pendingMediaNames,
       updatedAt: new Date().toISOString(),
     };
     await db.driveSyncMeta.put(failedMeta);
@@ -761,6 +894,8 @@ export async function downloadProjectFromDrive(
       driveFolderName: folderName || buildSurveyDriveFolderName(project.id, project.name),
       conflictInfo: undefined,
       lastError: undefined,
+      uploadedMediaNames: mediaFiles.map((f) => f.name.toLowerCase()),
+      pendingMediaNames: [],
       updatedAt: nowIso,
     };
     await db.driveSyncMeta.put(syncedMeta);

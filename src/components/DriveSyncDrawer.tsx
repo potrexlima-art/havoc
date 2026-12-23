@@ -22,6 +22,7 @@ import {
   type DriveAuthState,
   type DriveSyncOverviewState,
 } from '../lib/driveSyncTypes';
+import { getDriveOfflineQueueCounts } from '../lib/driveSyncService';
 
 interface DriveSyncDrawerProps {
   isOpen: boolean;
@@ -30,12 +31,17 @@ interface DriveSyncDrawerProps {
   auth: DriveAuthState;
   overview: DriveSyncOverviewState;
   autoUploadExports: boolean;
+  autoSyncField: boolean;
+  activeProjectId?: string;
+  activeProjectName?: string;
   onClose: () => void;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onSyncNow: () => Promise<void>;
   onRefreshCatalog: () => Promise<void>;
   onToggleAutoUploadExports: (next: boolean) => void;
+  onToggleAutoSyncField: (next: boolean) => void;
+  onClearLocalCache?: (projectId: string) => Promise<void>;
 }
 
 export const DriveSyncDrawer: React.FC<DriveSyncDrawerProps> = ({
@@ -45,12 +51,15 @@ export const DriveSyncDrawer: React.FC<DriveSyncDrawerProps> = ({
   auth,
   overview,
   autoUploadExports,
+  autoSyncField,
+  activeProjectId,
   onClose,
   onSignIn,
   onSignOut,
   onSyncNow,
   onRefreshCatalog,
   onToggleAutoUploadExports,
+  onToggleAutoSyncField,
 }) => {
   const [webClientId, setWebClientId] = useState<string>(() =>
     getSavedDriveWebClientId(),
@@ -59,9 +68,7 @@ export const DriveSyncDrawer: React.FC<DriveSyncDrawerProps> = ({
 
   if (!isOpen) return null;
 
-  const pendingProjects = Object.values(overview.metas).filter(
-    (m) => m.localDirty && m.cachedLocally,
-  ).length;
+  const queueCounts = getDriveOfflineQueueCounts(overview, activeProjectId);
   const pendingExports = overview.exportQueue.filter(
     (q) => q.status === 'PENDING',
   );
@@ -236,6 +243,19 @@ export const DriveSyncDrawer: React.FC<DriveSyncDrawerProps> = ({
             </button>
           </div>
 
+          <label className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 cursor-pointer">
+            <span className="font-bold flex items-center gap-1.5 text-emerald-300">
+              <Cloud className="w-4 h-4 text-emerald-400" />
+              Sincronizar automaticamente em campo
+            </span>
+            <input
+              type="checkbox"
+              checked={autoSyncField}
+              onChange={(e) => onToggleAutoSyncField(e.target.checked)}
+              className="w-4 h-4 accent-emerald-400"
+            />
+          </label>
+
           <label className="flex items-center justify-between gap-2 rounded-xl border border-slate-700/70 bg-slate-950/35 px-3 py-2 cursor-pointer">
             <span className="font-bold flex items-center gap-1.5">
               <UploadCloud className="w-4 h-4 text-sky-400" />
@@ -256,17 +276,23 @@ export const DriveSyncDrawer: React.FC<DriveSyncDrawerProps> = ({
                 {overview.catalog.length} no catálogo
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-2 text-[11px]">
+            <div className="grid grid-cols-3 gap-2 text-[11px]">
               <div className="rounded-lg border border-slate-800 px-2.5 py-1.5">
-                <div className="opacity-70">Projetos pendentes</div>
+                <div className="opacity-70 text-[10px]">Projetos</div>
                 <div className="font-black text-amber-400 text-sm">
-                  {pendingProjects}
+                  {queueCounts.pendingProjectsCount}
                 </div>
               </div>
               <div className="rounded-lg border border-slate-800 px-2.5 py-1.5">
-                <div className="opacity-70">Exportações pendentes</div>
+                <div className="opacity-70 text-[10px]">Fotos na fila</div>
                 <div className="font-black text-amber-400 text-sm">
-                  {pendingExports.length}
+                  {queueCounts.pendingPhotosTotal}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-800 px-2.5 py-1.5">
+                <div className="opacity-70 text-[10px]">Exportações</div>
+                <div className="font-black text-amber-400 text-sm">
+                  {queueCounts.pendingExportsCount}
                 </div>
               </div>
             </div>

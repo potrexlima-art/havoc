@@ -33,6 +33,7 @@ interface TopTelemetryBarProps {
   driveEmail?: string;
   drivePendingCount?: number;
   driveHasConflict?: boolean;
+  driveHasError?: boolean;
   driveIsSyncing?: boolean;
   onOpenDriveSync?: () => void;
   onSelectProject: (projectId: string) => void;
@@ -135,6 +136,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
   driveEmail = '',
   drivePendingCount = 0,
   driveHasConflict = false,
+  driveHasError = false,
   driveIsSyncing = false,
   onOpenDriveSync,
   onSelectProject,
@@ -295,7 +297,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
         </div>
 
         {/* Status Pills com scroll horizontal suave em telas estreitas */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap flex-shrink-0 max-w-[48vw] sm:max-w-none">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap min-w-0 max-w-[36vw] sm:max-w-none">
           <button
             type="button"
             aria-pressed={gpsEnabled}
@@ -337,53 +339,70 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
             {isOnline ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
             <span className="hidden md:inline">{isOnline ? 'Online' : 'Offline'}</span>
           </span>
+        </div>
 
-          {onOpenDriveSync && (
-            <button
-              type="button"
-              onClick={onOpenDriveSync}
-              title={
-                driveHasConflict
-                  ? 'Google Drive: conflito detectado (clique para resolver)'
-                  : driveTokenExpired
-                    ? `Google Drive (${driveEmail || 'conectado'}): sessão expirada — clique para reconectar`
-                    : driveSignedIn
-                      ? `Google Drive: ${driveEmail || 'conectado'}${drivePendingCount > 0 ? ` (${drivePendingCount} pendente(s))` : ' (sincronizado)'}`
-                      : 'Conectar ao Google Drive'
-              }
-              className={`flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border text-[10px] font-bold flex-shrink-0 transition ${
-                driveHasConflict
-                  ? 'border-rose-500/70 bg-rose-500/20 text-rose-300'
-                  : driveTokenExpired
-                    ? 'border-amber-500/70 bg-amber-500/20 text-amber-300'
-                    : driveSignedIn
-                      ? drivePendingCount > 0
-                        ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
-                        : 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                      : 'border-slate-600/80 bg-slate-800/70 text-slate-300 hover:border-sky-400'
-              }`}
-            >
-              {driveSignedIn && !driveTokenExpired ? (
-                <Cloud className={`w-3 h-3 ${driveIsSyncing ? 'animate-pulse' : ''}`} />
-              ) : (
-                <CloudOff className="w-3 h-3" />
-              )}
-              <span className="hidden lg:inline max-w-[110px] truncate">
-                {driveHasConflict
-                  ? 'Conflito'
-                  : driveTokenExpired
-                    ? 'Reconectar'
-                    : driveSignedIn
-                      ? driveEmail.split('@')[0] || 'Drive'
-                      : 'Drive'}
-              </span>
-              {drivePendingCount > 0 && !driveHasConflict && (
-                <span className="px-1 rounded-full bg-amber-500 text-slate-950 font-black text-[9px] leading-tight">
-                  {drivePendingCount}
-                </span>
-              )}
-            </button>
-          )}
+        {/* Controles sempre visíveis à direita (Google Drive + Tema) */}
+        <div className="flex items-center gap-1.5 flex-shrink-0">
+          {onOpenDriveSync && (() => {
+            const driveRed = driveHasConflict || driveTokenExpired || driveHasError;
+            const driveAmber = !driveRed && driveSignedIn && (driveIsSyncing || drivePendingCount > 0);
+            const driveGreen = !driveRed && !driveAmber && driveSignedIn;
+            const dotClass = driveRed
+              ? 'bg-rose-500'
+              : driveAmber
+                ? 'bg-amber-400 animate-pulse'
+                : driveGreen
+                  ? 'bg-emerald-400'
+                  : 'bg-slate-400';
+            const btnClass = driveRed
+              ? 'border-rose-500/70 bg-rose-500/20 text-rose-300'
+              : driveAmber
+                ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                : driveGreen
+                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                  : 'border-slate-600/80 bg-slate-800/70 text-slate-300 hover:border-sky-400';
+            const label = driveHasConflict
+              ? 'Conflito'
+              : driveTokenExpired
+                ? 'Reconectar'
+                : driveHasError
+                  ? 'Erro'
+                  : driveSignedIn
+                    ? driveEmail.split('@')[0] || 'Drive'
+                    : 'Drive';
+            return (
+              <button
+                type="button"
+                onClick={onOpenDriveSync}
+                aria-label="Abrir painel do Google Drive"
+                title={
+                  driveHasConflict
+                    ? 'Google Drive: conflito detectado (clique para resolver)'
+                    : driveTokenExpired
+                      ? `Google Drive (${driveEmail || 'conectado'}): sessão expirada — clique para reconectar`
+                      : driveHasError
+                        ? 'Google Drive: erro de sincronização (clique para ver)'
+                        : driveSignedIn
+                          ? `Google Drive: ${driveEmail || 'conectado'}${drivePendingCount > 0 ? ` (${drivePendingCount} pendente(s))` : ' (sincronizado)'}`
+                          : 'Conectar ao Google Drive'
+                }
+                className={`flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-full border text-[10px] font-bold flex-shrink-0 transition ${btnClass}`}
+              >
+                <span className={`w-2 h-2 rounded-full flex-shrink-0 ${dotClass}`} />
+                {driveSignedIn && !driveTokenExpired ? (
+                  <Cloud className={`w-3.5 h-3.5 ${driveIsSyncing ? 'animate-pulse' : ''}`} />
+                ) : (
+                  <CloudOff className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline max-w-[96px] truncate">{label}</span>
+                {drivePendingCount > 0 && !driveRed && (
+                  <span className="px-1 rounded-full bg-amber-500 text-slate-950 font-black text-[9px] leading-tight">
+                    {drivePendingCount}
+                  </span>
+                )}
+              </button>
+            );
+          })()}
 
           <button
             type="button"

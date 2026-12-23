@@ -6,6 +6,7 @@ export const DRIVE_DATA_FILENAME = 'dados.json';
 export const DRIVE_MEDIA_SUBFOLDER = 'midias';
 export const DRIVE_EXPORTS_SUBFOLDER = 'exportacoes';
 export const DRIVE_AUTO_SYNC_DEBOUNCE_MS = 4000;
+export const DRIVE_AUTO_SYNC_FIELD_KEY = 'havoc_drive_auto_sync_field_v1';
 export const DRIVE_OAUTH_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 export const DRIVE_TEST_ACCOUNT_HINT = 'potrexlima@gmail.com';
 
@@ -67,7 +68,17 @@ export interface DriveSyncMetaRecord {
   driveFolderName?: string;
   conflictInfo?: DriveConflictInfo;
   lastError?: string;
+  uploadedMediaNames?: string[];
+  pendingMediaNames?: string[];
   updatedAt: string;
+}
+
+export interface DriveOfflineQueueCounts {
+  pendingProjectsCount: number;
+  pendingPhotosTotal: number;
+  pendingPhotosActive: number;
+  pendingExportsCount: number;
+  totalPendingItems: number;
 }
 
 export interface DriveExportQueueRecord {

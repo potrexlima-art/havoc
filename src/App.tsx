@@ -183,17 +183,23 @@ import {
 import {
   clearActiveDriveConflict,
   clearLocalProjectCache,
+  computeProjectDriveStatus,
   downloadProjectFromDrive,
   enqueueOrUploadExportToDrive,
   flushPendingDriveSyncNow,
+  getAutoSyncFieldEnabled,
+  getDriveOfflineQueueCounts,
   getDriveSyncOverview,
   loadDriveLocalState,
   markProjectLocalEdit,
+  markProjectPhotoAdded,
   refreshDriveCatalog,
   resolveConflictSaveAsSeparateCopy,
+  setAutoSyncFieldEnabled,
   subscribeDriveSyncOverview,
   uploadProjectToDrive,
 } from './lib/driveSyncService';
+import { getPruningPhotos } from './lib/photoAttachments';
 import {
   getAutoUploadExportsEnabled,
   setAutoUploadExportsEnabled,
@@ -284,6 +290,9 @@ export function App() {
   );
   const [driveAutoUploadExports, setDriveAutoUploadExports] = useState<boolean>(() =>
     getAutoUploadExportsEnabled(),
+  );
+  const [driveAutoSyncField, setDriveAutoSyncField] = useState<boolean>(() =>
+    getAutoSyncFieldEnabled(),
   );
   const [pendingExportArtifact, setPendingExportArtifact] =
     useState<DriveExportArtifact | null>(null);
@@ -2184,6 +2193,7 @@ export function App() {
     setFocusLatLng({ lat: proj.centerLat, lng: proj.centerLng });
     await loadProjectData(proj.id);
     await saveFullServiceSnapshotToDisk(proj.id);
+    void markProjectLocalEdit(proj.id).catch(() => {});
     if (syncRoleRef.current === 'HOST') {
       await broadcastHostServiceChanged(proj);
     }
@@ -2247,6 +2257,7 @@ export function App() {
     setFocusLatLng({ lat: proj.centerLat, lng: proj.centerLng });
     await loadProjectData(proj.id);
     await saveFullServiceSnapshotToDisk(proj.id);
+    void markProjectLocalEdit(proj.id).catch(() => {});
     if (syncRoleRef.current === 'HOST') {
       await broadcastHostServiceChanged(proj);
     }
@@ -2271,6 +2282,7 @@ export function App() {
       await db.projects.put(updated);
       setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
       await saveFullServiceSnapshotToDisk(updated.id);
+      void markProjectLocalEdit(updated.id).catch(() => {});
       setCompletedServicePrompt(updated);
       showToast(`Serviço "${updated.name}" salvo e marcado como Concluído!`);
     },
@@ -2319,6 +2331,7 @@ export function App() {
     await db.projects.put(updated);
     persistIsolatedServiceSnapshot(updated);
     setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    void markProjectLocalEdit(updated.id).catch(() => {});
     showToast(`Cabeçalho de "${updated.name}" atualizado!`);
   };
 
@@ -2450,6 +2463,7 @@ export function App() {
     };
     await db.projects.put(updated);
     setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    void markProjectLocalEdit(updated.id).catch(() => {});
     if (saveAsDefault) {
       await updateSettings({ defaultSurveyorProfile: profile });
     }
@@ -2526,6 +2540,7 @@ export function App() {
     };
     await db.projects.put(updated);
     setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    void markProjectLocalEdit(updated.id).catch(() => {});
   };
 
   const applyVoiceTextToWorkflow = async (transcript: string) => {
@@ -2847,6 +2862,14 @@ export function App() {
     await db.prunings.put(stamped);
     setPrunings((prev) => prev.map((p) => (p.id === stamped.id ? stamped : p)));
     syncPruningChange(stamped, 'upsert');
+    const pruningPhotoNames = getPruningPhotos(stamped).map(
+      (ph) => ph.fileName || `PRUNING_${ph.id}.jpg`,
+    );
+    if (pruningPhotoNames.length > 0) {
+      void markProjectPhotoAdded(stamped.projectId, pruningPhotoNames).catch(() => {});
+    } else {
+      void markProjectLocalEdit(stamped.projectId).catch(() => {});
+    }
     showToast(`Fotos/dados da poda ${stamped.code} salvos!`);
   };
 
@@ -2997,7 +3020,9 @@ export function App() {
     await db.points.put(finalPoint);
     if (finalPointPhotos.length > 0) {
       await db.photos.bulkPut(finalPointPhotos);
+      const photoNamesForDrive: string[] = [];
       for (const np of finalPointPhotos) {
+        photoNamesForDrive.push(np.fileName || `POINT_${np.id}.jpg`);
         if (np.fileName && np.relativePath) {
           enqueueMediaSync({
             serviceId: finalPoint.projectId,
@@ -3008,6 +3033,7 @@ export function App() {
           });
         }
       }
+      void markProjectPhotoAdded(finalPoint.projectId, photoNamesForDrive).catch(() => {});
     }
     if (deletedPhotoIds.length > 0) {
       await db.photos.bulkDelete(deletedPhotoIds);
@@ -3582,12 +3608,21 @@ export function App() {
           driveTokenExpired={driveAuth.tokenExpired}
           driveEmail={driveAuth.email}
           drivePendingCount={
-            Object.values(driveOverview.metas).filter(
-              (m) => m.localDirty && m.cachedLocally,
-            ).length +
-            driveOverview.exportQueue.filter((q) => q.status === 'PENDING').length
+            getDriveOfflineQueueCounts(driveOverview, activeProject?.id)
+              .totalPendingItems
           }
-          driveHasConflict={Boolean(driveOverview.activeConflict)}
+          driveHasConflict={Boolean(
+            driveOverview.activeConflict ||
+              Object.values(driveOverview.metas).some(
+                (m) => m.lastSyncStatus === 'CONFLICT',
+              ),
+          )}
+          driveHasError={Boolean(
+            driveAuth.lastError ||
+              Object.values(driveOverview.metas).some((m) =>
+                Boolean(m.lastError),
+              ),
+          )}
           driveIsSyncing={driveOverview.isSyncing || driveOverview.isRefreshingCatalog}
           onOpenDriveSync={() => setDriveSyncOpen(true)}
           onSelectProject={handleSelectProject}
@@ -4107,6 +4142,7 @@ export function App() {
               setProjects((prev) =>
                 prev.map((p) => (p.id === updated.id ? updated : p)),
               );
+              void markProjectLocalEdit(updated.id).catch(() => {});
               showToast('Clima e Região aplicados nos relatórios!');
             }}
             onSavePrordrRows={async (prordrRows, prordrFieldbooks) => {
@@ -4120,6 +4156,7 @@ export function App() {
               setProjects((prev) =>
                 prev.map((p) => (p.id === updated.id ? updated : p)),
               );
+              void markProjectLocalEdit(updated.id).catch(() => {});
               showToast(`Caderneta PRORDR salva (${prordrRows.length} visadas)!`);
             }}
             onSaveNetworkCrossings={async (networkCrossings) => {
@@ -4132,6 +4169,7 @@ export function App() {
               setProjects((prev) =>
                 prev.map((p) => (p.id === updated.id ? updated : p)),
               );
+              void markProjectLocalEdit(updated.id).catch(() => {});
               showToast(`Travessias MT/BT salvas (${networkCrossings.length})!`);
             }}
             onSaveRailwayCrossings={async (railwayCrossings) => {
@@ -4144,6 +4182,7 @@ export function App() {
               setProjects((prev) =>
                 prev.map((p) => (p.id === updated.id ? updated : p)),
               );
+              void markProjectLocalEdit(updated.id).catch(() => {});
               showToast(`Travessias Ferrovia salvas (${railwayCrossings.length})!`);
             }}
             onSaveLtParallelisms={async (ltParallelisms) => {
@@ -4156,6 +4195,7 @@ export function App() {
               setProjects((prev) =>
                 prev.map((p) => (p.id === updated.id ? updated : p)),
               );
+              void markProjectLocalEdit(updated.id).catch(() => {});
               showToast(`Paralelismos LT salvos (${ltParallelisms.length})!`);
             }}
             onAddPruning={async (pd) => {
@@ -4166,6 +4206,14 @@ export function App() {
               await db.prunings.put(stamped);
               setPrunings((prev) => [...prev, stamped]);
               syncPruningChange(stamped, 'upsert');
+              const pruningPhotoNames = getPruningPhotos(stamped).map(
+                (ph) => ph.fileName || `PRUNING_${ph.id}.jpg`,
+              );
+              if (pruningPhotoNames.length > 0) {
+                void markProjectPhotoAdded(stamped.projectId, pruningPhotoNames).catch(() => {});
+              } else {
+                void markProjectLocalEdit(stamped.projectId).catch(() => {});
+              }
               showToast(`${stamped.code} registrada!`);
             }}
             onUpdatePruning={handleUpdatePruning}
@@ -4175,11 +4223,13 @@ export function App() {
               setPrunings((prev) => prev.filter((p) => p.id !== id));
               if (existing) {
                 syncPruningChange(existing, 'delete');
+                void markProjectLocalEdit(existing.projectId).catch(() => {});
               }
             }}
             onAddServiceDrop={async (sd) => {
               await db.serviceDrops.put(sd);
               setServiceDrops((prev) => [...prev, sd]);
+              void markProjectLocalEdit(sd.projectId).catch(() => {});
               showToast('Ramal cadastrado!');
             }}
             onUpdateServiceDrop={async (sd) => {
@@ -4187,11 +4237,16 @@ export function App() {
               setServiceDrops((prev) =>
                 prev.map((d) => (d.id === sd.id ? sd : d)),
               );
+              void markProjectLocalEdit(sd.projectId).catch(() => {});
               showToast('Ramal atualizado!');
             }}
             onDeleteServiceDrop={async (id) => {
+              const existing = serviceDrops.find((d) => d.id === id);
               await db.serviceDrops.delete(id);
               setServiceDrops((prev) => prev.filter((d) => d.id !== id));
+              if (existing) {
+                void markProjectLocalEdit(existing.projectId).catch(() => {});
+              }
             }}
             onUpdatePoint={async (updated) => {
               const next: SurveyPoint = {
@@ -4212,11 +4267,16 @@ export function App() {
                   ? prev.map((c) => (c.id === cl.id ? cl : c))
                   : [cl, ...prev];
               });
+              void markProjectLocalEdit(cl.projectId).catch(() => {});
               showToast('Levantamento de afastamento salvo!');
             }}
             onDeleteClearance={async (id) => {
+              const existing = clearances.find((c) => c.id === id);
               await db.clearances.delete(id);
               setClearances((prev) => prev.filter((c) => c.id !== id));
+              if (existing) {
+                void markProjectLocalEdit(existing.projectId).catch(() => {});
+              }
             }}
             onSaveHighwayOccupation={async (rec) => {
               await db.highwayOccupations.put(rec);
@@ -4226,11 +4286,16 @@ export function App() {
                   ? prev.map((r) => (r.id === rec.id ? rec : r))
                   : [rec, ...prev];
               });
+              void markProjectLocalEdit(rec.projectId).catch(() => {});
               showToast(`Ocupação de faixa "${rec.highwayName}" salva!`);
             }}
             onDeleteHighwayOccupation={async (id) => {
+              const existing = highwayOccupations.find((r) => r.id === id);
               await db.highwayOccupations.delete(id);
               setHighwayOccupations((prev) => prev.filter((r) => r.id !== id));
+              if (existing) {
+                void markProjectLocalEdit(existing.projectId).catch(() => {});
+              }
             }}
             onSaveTransmissionCrossing={async (rec) => {
               await db.transmissionCrossings.put(rec);
@@ -4240,17 +4305,79 @@ export function App() {
                   ? prev.map((r) => (r.id === rec.id ? rec : r))
                   : [rec, ...prev];
               });
+              void markProjectLocalEdit(rec.projectId).catch(() => {});
               showToast(`Travessia "${rec.ltName}" salva!`);
             }}
             onDeleteTransmissionCrossing={async (id) => {
+              const existing = transmissionCrossings.find((r) => r.id === id);
               await db.transmissionCrossings.delete(id);
               setTransmissionCrossings((prev) => prev.filter((r) => r.id !== id));
+              if (existing) {
+                void markProjectLocalEdit(existing.projectId).catch(() => {});
+              }
             }}
             onSaveSurveyorProfile={handleSaveSurveyorProfile}
             onExportHavocPackage={() => handleExportHavocPackage(activeProject.id)}
             onImportHavocPackage={handleImportHavocPackage}
             onMergeHavocPackage={handleMergeHavocPackageFile}
             onOpenLocalSync={() => setLocalSyncOpen(true)}
+            isOnline={isOnline}
+            driveAuth={driveAuth}
+            driveOverview={driveOverview}
+            driveAutoSyncField={driveAutoSyncField}
+            onDriveSignIn={async () => {
+              await signInGoogleDrive();
+              await refreshDriveCatalog();
+              if (getAutoSyncFieldEnabled()) {
+                void flushPendingDriveSyncNow();
+              }
+              showToast('Google Drive conectado com sucesso!');
+            }}
+            onDriveSignOut={async () => {
+              await signOutGoogleDrive();
+              showToast('Conta Google desconectada. Dados locais preservados.');
+            }}
+            onDriveToggleAutoSyncField={(next) => {
+              setDriveAutoSyncField(next);
+              setAutoSyncFieldEnabled(next);
+              showToast(
+                next
+                  ? 'Sincronização automática em campo ativada.'
+                  : 'Sincronização automática em campo pausada (modo manual).',
+              );
+            }}
+            onDriveSyncNow={async () => {
+              const res = await flushPendingDriveSyncNow();
+              showToast(
+                res.conflicts > 0
+                  ? `Sincronização: ${res.conflicts} conflito(s) detectado(s).`
+                  : `Sincronizado: ${res.uploadedProjects} projeto(s), ${res.uploadedExports} exportação(ões).`,
+              );
+            }}
+            onDriveRefreshCatalog={async () => {
+              const list = await refreshDriveCatalog();
+              showToast(`Catálogo do Drive atualizado (${list.length} projeto(s)).`);
+            }}
+            onDriveClearLocalCache={async (projectId) => {
+              const meta = driveOverview.metas[projectId];
+              const remote = driveOverview.catalog.find((c) => c.id === projectId);
+              if (computeProjectDriveStatus(true, meta, remote) !== 'SYNCED') {
+                showToast('Sincronize o serviço antes de limpar o cache local.');
+                return;
+              }
+              await clearLocalProjectCache(projectId);
+              const all = await db.projects.toArray();
+              setProjects(all);
+              if (projectId === activeProject?.id) {
+                if (all.length > 0) {
+                  await handleSelectProject(all[0].id);
+                } else {
+                  setServicesModalOpen(true);
+                }
+              }
+              showToast('Cache local limpo! O serviço permanece seguro no Google Drive.');
+            }}
+            onOpenDriveSyncModal={() => setDriveSyncOpen(true)}
           />
         )}
       </main>
@@ -4574,6 +4701,10 @@ export function App() {
               fileName: photoRef.fileName,
               relativePath: photoRef.relativePath,
             });
+            void markProjectPhotoAdded(
+              savedPt.projectId,
+              photoRef.fileName || newPhoto.fileName || `POINT_${newPhoto.id}.jpg`,
+            ).catch(() => {});
             await saveFullServiceSnapshotToDisk(savedPt.projectId);
             await clearPreCameraCheckpoint();
             if (syncRoleRef.current === 'CLIENT' && clientConnectionRef.current) {
@@ -4739,10 +4870,16 @@ export function App() {
         auth={driveAuth}
         overview={driveOverview}
         autoUploadExports={driveAutoUploadExports}
+        autoSyncField={driveAutoSyncField}
+        activeProjectId={activeProject?.id}
+        activeProjectName={activeProject?.name}
         onClose={() => setDriveSyncOpen(false)}
         onSignIn={async () => {
           await signInGoogleDrive();
           await refreshDriveCatalog();
+          if (getAutoSyncFieldEnabled()) {
+            void flushPendingDriveSyncNow();
+          }
           showToast('Google Drive conectado com sucesso!');
         }}
         onSignOut={async () => {
@@ -4764,6 +4901,10 @@ export function App() {
         onToggleAutoUploadExports={(next) => {
           setDriveAutoUploadExports(next);
           setAutoUploadExportsEnabled(next);
+        }}
+        onToggleAutoSyncField={(next) => {
+          setDriveAutoSyncField(next);
+          setAutoSyncFieldEnabled(next);
         }}
       />
 

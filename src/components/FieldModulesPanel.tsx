@@ -9,12 +9,18 @@ import {
   Camera,
   CheckCircle,
   ClipboardList,
+  Cloud,
   CloudLightning,
+  CloudOff,
   Download,
   FileArchive,
   FileSpreadsheet,
   FileText,
+  FolderSync,
   Globe,
+  HardDrive,
+  LogIn,
+  LogOut,
   Pencil,
   Plug,
   Radio,
@@ -128,6 +134,20 @@ import {
   getAutoUploadExportsEnabled,
   setAutoUploadExportsEnabled,
 } from '../lib/driveExportBridge';
+import {
+  DRIVE_OAUTH_SCOPE,
+  DRIVE_ROOT_FOLDER_NAME,
+  type DriveAuthState,
+  type DriveSyncOverviewState,
+} from '../lib/driveSyncTypes';
+import {
+  computeProjectDriveStatus,
+  getDriveOfflineQueueCounts,
+} from '../lib/driveSyncService';
+import {
+  getSavedDriveWebClientId,
+  setSavedDriveWebClientId,
+} from '../lib/driveAuth';
 import { SurveyorProfileTab } from './SurveyorProfileTab';
 import { LicenseStatusCard } from './LicenseStatusCard';
 import { PhotoGalleryEditor } from './PhotoGalleryEditor';
@@ -234,6 +254,17 @@ interface FieldModulesPanelProps {
   onImportHavocPackage?: (file: File) => Promise<void>;
   onMergeHavocPackage?: (file: File) => Promise<void>;
   onOpenLocalSync?: () => void;
+  isOnline?: boolean;
+  driveAuth?: DriveAuthState;
+  driveOverview?: DriveSyncOverviewState;
+  driveAutoSyncField?: boolean;
+  onDriveSignIn?: () => Promise<void>;
+  onDriveSignOut?: () => Promise<void>;
+  onDriveToggleAutoSyncField?: (next: boolean) => void;
+  onDriveSyncNow?: () => Promise<void>;
+  onDriveRefreshCatalog?: () => Promise<void>;
+  onDriveClearLocalCache?: (projectId: string) => Promise<void>;
+  onOpenDriveSyncModal?: () => void;
 }
 
 const LiveWeatherCoordLabel = memo(() => {
@@ -440,8 +471,23 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
   onImportHavocPackage,
   onMergeHavocPackage,
   onOpenLocalSync,
+  isOnline = true,
+  driveAuth,
+  driveOverview,
+  driveAutoSyncField = true,
+  onDriveSignIn,
+  onDriveSignOut,
+  onDriveToggleAutoSyncField,
+  onDriveSyncNow,
+  onDriveRefreshCatalog,
+  onDriveClearLocalCache,
+  onOpenDriveSyncModal,
 }) => {
   const [subTab, setSubTab] = useState<FieldSubTab>(initialSubTab);
+  const [driveWebClientId, setDriveWebClientId] = useState<string>(() =>
+    getSavedDriveWebClientId(),
+  );
+  const [driveCardError, setDriveCardError] = useState<string>('');
   const [croquiFormat, setCroquiFormat] = useState<CroquiSheetFormat>('A4');
   const [croquiOrientation, setCroquiOrientation] = useState<'LANDSCAPE' | 'PORTRAIT'>('LANDSCAPE');
   const [croquiScalePct, setCroquiScalePct] = useState<number>(100);
@@ -2966,6 +3012,280 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                 )}
               </div>
             </div>
+
+            {driveAuth && driveOverview && (() => {
+              const currentMeta = driveOverview.metas[project.id];
+              const currentRemote = driveOverview.catalog.find(
+                (c) => c.id === project.id,
+              );
+              const currentStatus = computeProjectDriveStatus(
+                true,
+                currentMeta,
+                currentRemote,
+              );
+              const queueCounts = getDriveOfflineQueueCounts(
+                driveOverview,
+                project.id,
+              );
+              const statusMeta =
+                currentStatus === 'SYNCED'
+                  ? {
+                      label: 'Sincronizado',
+                      cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50',
+                    }
+                  : currentStatus === 'PENDING'
+                    ? {
+                        label: 'Pendente de envio',
+                        cls: 'bg-amber-500/20 text-amber-300 border-amber-500/50',
+                      }
+                    : currentStatus === 'UPDATE_AVAILABLE'
+                      ? {
+                          label: 'Atualização disponível',
+                          cls: 'bg-sky-500/20 text-sky-300 border-sky-500/50',
+                        }
+                      : currentStatus === 'CONFLICT'
+                        ? {
+                            label: 'Conflito',
+                            cls: 'bg-rose-500/20 text-rose-300 border-rose-500/50',
+                          }
+                        : {
+                            label: 'Apenas local',
+                            cls: 'bg-slate-700/60 text-slate-300 border-slate-600',
+                          };
+              const canClearCache = currentStatus === 'SYNCED';
+              const isConnected = driveAuth.signedIn && !driveAuth.tokenExpired;
+              return (
+                <div className={`rounded-2xl border p-4 space-y-3 ${cardBg}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-black flex items-center gap-1.5 text-sky-400">
+                      {isConnected ? (
+                        <Cloud className="w-4 h-4 text-emerald-400" />
+                      ) : (
+                        <CloudOff className="w-4 h-4 text-slate-400" />
+                      )}
+                      Google Drive — Sincronização em Campo
+                    </h3>
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-[10px] font-black border ${statusMeta.cls}`}
+                    >
+                      {statusMeta.label}
+                    </span>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-700/70 bg-slate-950/40 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-[11px]">
+                          {driveAuth.signedIn
+                            ? driveAuth.tokenExpired
+                              ? 'Sessão expirada — reconecte a conta Google'
+                              : 'Conta Google conectada'
+                            : 'Desconectado do Google Drive'}
+                        </div>
+                        {driveAuth.email && (
+                          <div className="text-[11px] font-mono text-sky-400 truncate">
+                            {driveAuth.email}
+                          </div>
+                        )}
+                        <div className="text-[10px] opacity-65 font-mono truncate">
+                          Pasta: {DRIVE_ROOT_FOLDER_NAME}/ • Escopo: {DRIVE_OAUTH_SCOPE}
+                        </div>
+                      </div>
+
+                      {driveAuth.signedIn && !driveAuth.tokenExpired ? (
+                        <button
+                          type="button"
+                          disabled={driveAuth.isBusy}
+                          onClick={() => void onDriveSignOut?.()}
+                          className="px-3 py-1.5 rounded-xl border border-rose-500/40 text-rose-300 font-bold flex items-center gap-1.5 disabled:opacity-40"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          Desconectar
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={driveAuth.isBusy || !isOnline}
+                          onClick={async () => {
+                            setDriveCardError('');
+                            try {
+                              if (driveAuth.mode === 'WEB_GIS') {
+                                setSavedDriveWebClientId(driveWebClientId);
+                              }
+                              await onDriveSignIn?.();
+                            } catch (e) {
+                              setDriveCardError(
+                                e instanceof Error ? e.message : String(e),
+                              );
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-500 text-slate-950 font-black flex items-center gap-1.5 disabled:opacity-40"
+                        >
+                          <LogIn className="w-3.5 h-3.5" />
+                          Conectar conta Google
+                        </button>
+                      )}
+                    </div>
+
+                    {driveAuth.mode === 'WEB_GIS' && !driveAuth.signedIn && (
+                      <div className="pt-2 border-t border-slate-800 space-y-1">
+                        <label className="text-[10px] font-bold opacity-80 block">
+                          Web Client ID OAuth (navegador/desktop; no Android é automático)
+                        </label>
+                        <input
+                          type="text"
+                          value={driveWebClientId}
+                          onChange={(e) => {
+                            setDriveWebClientId(e.target.value);
+                            setSavedDriveWebClientId(e.target.value);
+                          }}
+                          placeholder="xxxxx.apps.googleusercontent.com"
+                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-[11px] font-mono"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {(driveCardError || driveAuth.lastError || driveAuth.tokenExpired) && (
+                    <div className="rounded-xl border border-rose-500/50 bg-rose-500/15 px-3 py-2 text-[11px] text-rose-300">
+                      {driveCardError ||
+                        driveAuth.lastError ||
+                        'Token expirado no Google Drive. Seus dados locais estão preservados — toque em "Conectar conta Google" para reconectar.'}
+                    </div>
+                  )}
+
+                  <label className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2.5 cursor-pointer">
+                    <div className="space-y-0.5">
+                      <div className="font-black text-emerald-300">
+                        Sincronizar automaticamente em campo
+                      </div>
+                      <p className="text-[10px] opacity-80">
+                        Envia alterações de pontos, croqui, cadernetas e novas fotos com debounce de 4s quando houver internet.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={driveAutoSyncField}
+                      onChange={(e) =>
+                        onDriveToggleAutoSyncField?.(e.target.checked)
+                      }
+                      className="w-4 h-4 accent-emerald-400 shrink-0"
+                    />
+                  </label>
+
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <div className="rounded-xl border border-slate-700/70 bg-slate-950/35 px-3 py-2">
+                      <div className="opacity-70 text-[10px]">
+                        Fotos na fila offline
+                      </div>
+                      <div className="font-black text-amber-400 text-sm">
+                        {queueCounts.pendingPhotosActive}{' '}
+                        <span className="text-[10px] font-semibold opacity-75">
+                          neste serviço ({queueCounts.pendingPhotosTotal} total)
+                        </span>
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-slate-700/70 bg-slate-950/35 px-3 py-2">
+                      <div className="opacity-70 text-[10px]">
+                        Dados / projetos pendentes
+                      </div>
+                      <div className="font-black text-amber-400 text-sm">
+                        {queueCounts.pendingProjectsCount}{' '}
+                        <span className="text-[10px] font-semibold opacity-75">
+                          serviço(s) • {queueCounts.pendingExportsCount} exp.
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={
+                        !isConnected || !isOnline || driveOverview.isSyncing
+                      }
+                      onClick={() => void onDriveSyncNow?.()}
+                      className="px-3 py-2 rounded-xl bg-sky-500 text-slate-950 font-black flex items-center gap-1.5 disabled:opacity-40"
+                    >
+                      <FolderSync
+                        className={`w-3.5 h-3.5 ${
+                          driveOverview.isSyncing ? 'animate-spin' : ''
+                        }`}
+                      />
+                      {driveOverview.isSyncing
+                        ? 'Sincronizando...'
+                        : 'Sincronizar agora'}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={
+                        !isConnected ||
+                        !isOnline ||
+                        driveOverview.isRefreshingCatalog
+                      }
+                      onClick={() => void onDriveRefreshCatalog?.()}
+                      className="px-3 py-2 rounded-xl border border-slate-600 font-bold flex items-center gap-1.5 disabled:opacity-40"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${
+                          driveOverview.isRefreshingCatalog
+                            ? 'animate-spin'
+                            : ''
+                        }`}
+                      />
+                      Atualizar lista da nuvem (index.json)
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!canClearCache || !onDriveClearLocalCache}
+                      title={
+                        canClearCache
+                          ? 'Remove a cópia local deste serviço mantendo tudo seguro no Google Drive'
+                          : 'Disponível apenas para serviços já sincronizados'
+                      }
+                      onClick={() => {
+                        if (!canClearCache || !onDriveClearLocalCache) return;
+                        if (
+                          window.confirm(
+                            `Remover a cópia local de "${project.name}"? Todos os dados e fotos já estão sincronizados com segurança em ${DRIVE_ROOT_FOLDER_NAME}/ no Google Drive.`,
+                          )
+                        ) {
+                          void onDriveClearLocalCache(project.id);
+                        }
+                      }}
+                      className="px-3 py-2 rounded-xl border border-amber-500/40 text-amber-300 font-bold flex items-center gap-1.5 disabled:opacity-40"
+                    >
+                      <HardDrive className="w-3.5 h-3.5" />
+                      Limpar cache local
+                    </button>
+
+                    {onOpenDriveSyncModal && (
+                      <button
+                        type="button"
+                        onClick={onOpenDriveSyncModal}
+                        className="px-3 py-2 rounded-xl border border-slate-700 font-bold text-slate-300 hover:border-sky-400"
+                      >
+                        Abrir painel completo
+                      </button>
+                    )}
+                  </div>
+
+                  {!canClearCache && (
+                    <p className="text-[10px] opacity-60">
+                      "Limpar cache local" fica disponível após sincronizar o serviço atual com o Google Drive.
+                    </p>
+                  )}
+
+                  {driveOverview.lastSyncMessage && (
+                    <p className="text-[11px] text-sky-300">
+                      {driveOverview.lastSyncMessage}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
 
             <div className={`rounded-2xl border p-4 space-y-2.5 ${cardBg}`}>
               <div className="flex flex-wrap items-center justify-between gap-2">

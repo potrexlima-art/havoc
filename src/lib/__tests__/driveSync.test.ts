@@ -9,6 +9,9 @@ import {
 import {
   checkDriveVersionConflict,
   computeProjectDriveStatus,
+  getAutoSyncFieldEnabled,
+  getDriveOfflineQueueCounts,
+  setAutoSyncFieldEnabled,
 } from '../driveSyncService';
 import {
   buildSurveyDriveFolderName,
@@ -167,5 +170,105 @@ describe('Google Drive Sync (Havoc Teste)', () => {
     expect(created.find((c) => c.name === 'exportacoes')?.parents).toEqual([
       svc.folderId,
     ]);
+  });
+
+  it('defaults autoSyncFieldEnabled to true and persists toggle changes', () => {
+    const store = new Map<string, string>();
+    const prevLocalStorage = (globalThis as { localStorage?: Storage }).localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+      },
+    });
+    try {
+      expect(getAutoSyncFieldEnabled()).toBe(true);
+      setAutoSyncFieldEnabled(false);
+      expect(getAutoSyncFieldEnabled()).toBe(false);
+      setAutoSyncFieldEnabled(true);
+      expect(getAutoSyncFieldEnabled()).toBe(true);
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: prevLocalStorage,
+      });
+    }
+  });
+
+  it('counts pending projects, photos (active + total), and exports accurately', () => {
+    const now = '2026-12-23T20:00:00.000Z';
+    const counts = getDriveOfflineQueueCounts(
+      {
+        catalog: [],
+        metas: {
+          p1: {
+            projectId: 'p1',
+            baseVersion: 1,
+            lastSyncStatus: 'PENDING',
+            localDirty: true,
+            cachedLocally: true,
+            uploadedMediaNames: ['foto_confirmada.jpg'],
+            pendingMediaNames: ['foto_nova_1.jpg', 'foto_nova_2.jpg'],
+            updatedAt: now,
+          },
+          p2: {
+            projectId: 'p2',
+            baseVersion: 2,
+            lastSyncStatus: 'PENDING',
+            localDirty: true,
+            cachedLocally: true,
+            pendingMediaNames: ['foto_p2.jpg'],
+            updatedAt: now,
+          },
+          p3: {
+            projectId: 'p3',
+            baseVersion: 2,
+            lastSyncStatus: 'CLOUD_ONLY',
+            localDirty: true,
+            cachedLocally: false,
+            pendingMediaNames: ['ignored.jpg'],
+            updatedAt: now,
+          },
+        },
+        exportQueue: [
+          {
+            id: 'e1',
+            projectId: 'p1',
+            projectName: 'P1',
+            filename: 'relatorio.pdf',
+            mimeType: 'application/pdf',
+            sizeBytes: 100,
+            blob: new Blob([]),
+            status: 'PENDING',
+            createdAt: now,
+          },
+          {
+            id: 'e2',
+            projectId: 'p1',
+            projectName: 'P1',
+            filename: 'antigo.pdf',
+            mimeType: 'application/pdf',
+            sizeBytes: 100,
+            blob: new Blob([]),
+            status: 'UPLOADED',
+            createdAt: now,
+          },
+        ],
+        isRefreshingCatalog: false,
+        isSyncing: false,
+      },
+      'p1',
+    );
+    expect(counts.pendingProjectsCount).toBe(2);
+    expect(counts.pendingPhotosActive).toBe(2);
+    expect(counts.pendingPhotosTotal).toBe(3);
+    expect(counts.pendingExportsCount).toBe(1);
+    expect(counts.totalPendingItems).toBe(6);
   });
 });
