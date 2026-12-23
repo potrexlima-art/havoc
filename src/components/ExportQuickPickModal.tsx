@@ -24,6 +24,8 @@ export interface ExportQuickPickModalProps {
   options: QuickPickOption[];
   sunlightMode?: boolean;
   busyLabel?: string;
+  driveAutoSend?: boolean;
+  onToggleDriveAutoSend?: (next: boolean) => void;
   onClose: () => void;
 }
 
@@ -35,6 +37,8 @@ export const ExportQuickPickModal: React.FC<ExportQuickPickModalProps> = ({
   options,
   sunlightMode = false,
   busyLabel = '',
+  driveAutoSend,
+  onToggleDriveAutoSend,
   onClose,
 }) => {
   const [activeIndex, setActiveIndex] = useState(0);
@@ -215,6 +219,17 @@ export const ExportQuickPickModal: React.FC<ExportQuickPickModalProps> = ({
           <span>
             {shortcutHint || '1–9: dispara • ↑/↓ + Enter: seleciona • Esc / X: fecha'}
           </span>
+          {onToggleDriveAutoSend && (
+            <label className="flex items-center gap-1.5 font-bold text-sky-400 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(driveAutoSend)}
+                onChange={(e) => onToggleDriveAutoSend(e.target.checked)}
+                className="w-3.5 h-3.5 accent-sky-400"
+              />
+              Enviar também para o Drive
+            </label>
+          )}
         </div>
       </div>
     </div>,

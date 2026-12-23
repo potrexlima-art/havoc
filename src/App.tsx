@@ -170,6 +170,41 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExportQuickPickModal } from './components/ExportQuickPickModal';
 import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
+import { DriveSyncDrawer } from './components/DriveSyncDrawer';
+import { DriveConflictModal } from './components/DriveConflictModal';
+import { DriveExportBanner } from './components/DriveExportBanner';
+import {
+  getDriveAuthState,
+  restoreDriveSession,
+  signInGoogleDrive,
+  signOutGoogleDrive,
+  subscribeDriveAuth,
+} from './lib/driveAuth';
+import {
+  clearActiveDriveConflict,
+  clearLocalProjectCache,
+  downloadProjectFromDrive,
+  enqueueOrUploadExportToDrive,
+  flushPendingDriveSyncNow,
+  getDriveSyncOverview,
+  loadDriveLocalState,
+  markProjectLocalEdit,
+  refreshDriveCatalog,
+  resolveConflictSaveAsSeparateCopy,
+  subscribeDriveSyncOverview,
+  uploadProjectToDrive,
+} from './lib/driveSyncService';
+import {
+  getAutoUploadExportsEnabled,
+  setAutoUploadExportsEnabled,
+  setDriveActiveProjectContext,
+  subscribeExportedArtifact,
+} from './lib/driveExportBridge';
+import type {
+  DriveAuthState,
+  DriveExportArtifact,
+  DriveSyncOverviewState,
+} from './lib/driveSyncTypes';
 import {
   buildPdfQuickExportOptions,
   buildPhotoQuickExportOptions,
@@ -242,6 +277,18 @@ export function App() {
   });
   const [servicesModalOpen, setServicesModalOpen] = useState(false);
   const [localSyncOpen, setLocalSyncOpen] = useState(false);
+  const [driveSyncOpen, setDriveSyncOpen] = useState(false);
+  const [driveAuth, setDriveAuth] = useState<DriveAuthState>(() => getDriveAuthState());
+  const [driveOverview, setDriveOverview] = useState<DriveSyncOverviewState>(() =>
+    getDriveSyncOverview(),
+  );
+  const [driveAutoUploadExports, setDriveAutoUploadExports] = useState<boolean>(() =>
+    getAutoUploadExportsEnabled(),
+  );
+  const [pendingExportArtifact, setPendingExportArtifact] =
+    useState<DriveExportArtifact | null>(null);
+  const [sendingExportToDrive, setSendingExportToDrive] = useState(false);
+  const prevOnlineRef = useRef(isOnline);
   const [quickExportMenu, setQuickExportMenu] = useState<'PDF' | 'PHOTOS' | null>(null);
   const [quickExportBusyLabel, setQuickExportBusyLabel] = useState('');
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
@@ -530,6 +577,55 @@ export function App() {
       cancelled = true;
     };
   }, [loadProjectData]);
+
+  // Google Drive offline-first subscriptions & silent session restore
+  useEffect(() => {
+    const unsubAuth = subscribeDriveAuth(setDriveAuth);
+    const unsubOverview = subscribeDriveSyncOverview(setDriveOverview);
+    const unsubExport = subscribeExportedArtifact((artifact) => {
+      if (getAutoUploadExportsEnabled()) {
+        void enqueueOrUploadExportToDrive(artifact).then((res) => {
+          showToast(
+            res === 'UPLOADED'
+              ? `"${artifact.filename}" enviado automaticamente para o Drive!`
+              : `"${artifact.filename}" salvo na fila Pendente de envio.`,
+          );
+        });
+      } else {
+        setPendingExportArtifact(artifact);
+      }
+    });
+    void loadDriveLocalState();
+    void restoreDriveSession().then((st) => {
+      if (st.signedIn && !st.tokenExpired && typeof navigator !== 'undefined' && navigator.onLine !== false) {
+        void refreshDriveCatalog();
+      }
+    });
+    return () => {
+      unsubAuth();
+      unsubOverview();
+      unsubExport();
+    };
+  }, []);
+
+  // Keep active project context in sync for direct export -> Drive uploads
+  useEffect(() => {
+    if (activeProject?.id) {
+      setDriveActiveProjectContext(activeProject.id, activeProject.name);
+    }
+  }, [activeProject?.id, activeProject?.name]);
+
+  // Auto-flush offline queue when internet returns
+  useEffect(() => {
+    const wasOnline = prevOnlineRef.current;
+    prevOnlineRef.current = isOnline;
+    if (!wasOnline && isOnline) {
+      const auth = getDriveAuthState();
+      if (auth.signedIn && !auth.tokenExpired) {
+        void flushPendingDriveSyncNow();
+      }
+    }
+  }, [isOnline]);
 
   // Global modal focusin guard: smooth-scroll active input into center above virtual keyboard
   useEffect(() => {
@@ -843,6 +939,8 @@ export function App() {
 
       // Garante cópia de segurança redundante imediata em disco a cada alteração
       scheduleDiskBackup(targetServiceId);
+      // Agenda sincronização offline-first com Google Drive (debounce 4s / fila offline)
+      void markProjectLocalEdit(targetServiceId).catch(() => {});
 
       if (role === 'NONE') return;
 
@@ -3414,6 +3512,43 @@ export function App() {
           defaultSurveyor={settings.defaultSurveyorProfile}
           sunlightMode={settings.sunlightMode}
           isClientControlledByHost={syncRole === 'CLIENT'}
+          driveSignedIn={driveAuth.signedIn && !driveAuth.tokenExpired}
+          driveCatalog={driveOverview.catalog}
+          driveMetas={driveOverview.metas}
+          driveBusy={driveOverview.isSyncing || driveOverview.isRefreshingCatalog}
+          onRefreshDriveCatalog={async () => {
+            await refreshDriveCatalog();
+          }}
+          onSyncProjectToDrive={async (projectId) => {
+            const res = await uploadProjectToDrive(projectId);
+            if (res.status === 'SYNCED') {
+              showToast(`Projeto sincronizado no Drive (v${res.version})!`);
+            } else if (res.status === 'QUEUED_OFFLINE') {
+              showToast('Sem conexão: projeto marcado como Pendente de envio.');
+            } else if (res.status === 'ERROR') {
+              showToast(res.error || 'Erro ao sincronizar projeto.');
+            }
+          }}
+          onDownloadProjectFromDrive={async (projectId) => {
+            const proj = await downloadProjectFromDrive(projectId);
+            const all = await db.projects.toArray();
+            setProjects(all);
+            await handleSelectProject(proj.id);
+            showToast(`"${proj.name}" baixado do Google Drive!`);
+          }}
+          onClearLocalProjectCache={async (projectId) => {
+            await clearLocalProjectCache(projectId);
+            const all = await db.projects.toArray();
+            setProjects(all);
+            showToast('Cópia local removida. O serviço permanece seguro no Drive.');
+          }}
+          onOpenDriveConflict={(projectId) => {
+            const meta = driveOverview.metas[projectId];
+            if (meta?.conflictInfo) {
+              setDriveSyncOpen(false);
+              void refreshDriveCatalog();
+            }
+          }}
           onClose={() => setServicesModalOpen(false)}
           onSelectProject={handleSelectProject}
           onCreateService={handleCreateServiceFromModal}
@@ -3443,6 +3578,18 @@ export function App() {
           sunlightMode={settings.sunlightMode}
           gpsEnabled={gpsEnabled}
           syncRole={syncRole}
+          driveSignedIn={driveAuth.signedIn}
+          driveTokenExpired={driveAuth.tokenExpired}
+          driveEmail={driveAuth.email}
+          drivePendingCount={
+            Object.values(driveOverview.metas).filter(
+              (m) => m.localDirty && m.cachedLocally,
+            ).length +
+            driveOverview.exportQueue.filter((q) => q.status === 'PENDING').length
+          }
+          driveHasConflict={Boolean(driveOverview.activeConflict)}
+          driveIsSyncing={driveOverview.isSyncing || driveOverview.isRefreshingCatalog}
+          onOpenDriveSync={() => setDriveSyncOpen(true)}
           onSelectProject={handleSelectProject}
           onCreateProject={handleCreateProject}
           onOpenServicesManager={() => setServicesModalOpen(true)}
@@ -4233,6 +4380,39 @@ export function App() {
         defaultSurveyor={settings.defaultSurveyorProfile}
         sunlightMode={settings.sunlightMode}
         isClientControlledByHost={syncRole === 'CLIENT'}
+        driveSignedIn={driveAuth.signedIn && !driveAuth.tokenExpired}
+        driveCatalog={driveOverview.catalog}
+        driveMetas={driveOverview.metas}
+        driveBusy={driveOverview.isSyncing || driveOverview.isRefreshingCatalog}
+        onRefreshDriveCatalog={async () => {
+          await refreshDriveCatalog();
+        }}
+        onSyncProjectToDrive={async (projectId) => {
+          const res = await uploadProjectToDrive(projectId);
+          if (res.status === 'SYNCED') {
+            showToast(`Projeto sincronizado no Drive (v${res.version})!`);
+          } else if (res.status === 'QUEUED_OFFLINE') {
+            showToast('Sem conexão: projeto marcado como Pendente de envio.');
+          } else if (res.status === 'ERROR') {
+            showToast(res.error || 'Erro ao sincronizar projeto.');
+          }
+        }}
+        onDownloadProjectFromDrive={async (projectId) => {
+          const proj = await downloadProjectFromDrive(projectId);
+          const all = await db.projects.toArray();
+          setProjects(all);
+          await handleSelectProject(proj.id);
+          showToast(`"${proj.name}" baixado do Google Drive!`);
+        }}
+        onClearLocalProjectCache={async (projectId) => {
+          await clearLocalProjectCache(projectId);
+          const all = await db.projects.toArray();
+          setProjects(all);
+          showToast('Cópia local removida. O serviço permanece seguro no Drive.');
+        }}
+        onOpenDriveConflict={() => {
+          void refreshDriveCatalog();
+        }}
         onClose={() => setServicesModalOpen(false)}
         onSelectProject={handleSelectProject}
         onCreateService={handleCreateServiceFromModal}
@@ -4489,6 +4669,11 @@ export function App() {
           isOpen
           sunlightMode={settings.sunlightMode}
           busyLabel={quickExportBusyLabel}
+          driveAutoSend={driveAutoUploadExports}
+          onToggleDriveAutoSend={(next) => {
+            setDriveAutoUploadExports(next);
+            setAutoUploadExportsEnabled(next);
+          }}
           title={
             quickExportMenu === 'PDF'
               ? 'Exportação Rápida — PDFs'
@@ -4545,6 +4730,98 @@ export function App() {
         isOpen={shortcutsHelpOpen}
         sunlightMode={settings.sunlightMode}
         onClose={() => setShortcutsHelpOpen(false)}
+      />
+
+      <DriveSyncDrawer
+        isOpen={driveSyncOpen}
+        sunlightMode={settings.sunlightMode}
+        isOnline={isOnline}
+        auth={driveAuth}
+        overview={driveOverview}
+        autoUploadExports={driveAutoUploadExports}
+        onClose={() => setDriveSyncOpen(false)}
+        onSignIn={async () => {
+          await signInGoogleDrive();
+          await refreshDriveCatalog();
+          showToast('Google Drive conectado com sucesso!');
+        }}
+        onSignOut={async () => {
+          await signOutGoogleDrive();
+          showToast('Conta Google desconectada. Dados locais preservados.');
+        }}
+        onSyncNow={async () => {
+          const res = await flushPendingDriveSyncNow();
+          showToast(
+            res.conflicts > 0
+              ? `Sincronização: ${res.conflicts} conflito(s) detectado(s).`
+              : `Sincronizado: ${res.uploadedProjects} projeto(s), ${res.uploadedExports} exportação(ões).`,
+          );
+        }}
+        onRefreshCatalog={async () => {
+          const list = await refreshDriveCatalog();
+          showToast(`Catálogo do Drive atualizado (${list.length} projeto(s)).`);
+        }}
+        onToggleAutoUploadExports={(next) => {
+          setDriveAutoUploadExports(next);
+          setAutoUploadExportsEnabled(next);
+        }}
+      />
+
+      <DriveConflictModal
+        conflict={driveOverview.activeConflict}
+        sunlightMode={settings.sunlightMode}
+        isBusy={driveOverview.isSyncing}
+        onDownloadCloud={async (projectId) => {
+          const proj = await downloadProjectFromDrive(projectId);
+          const all = await db.projects.toArray();
+          setProjects(all);
+          if (proj.id === activeProject?.id) {
+            await loadProjectData(proj.id);
+          }
+          showToast(`Versão da nuvem baixada para "${proj.name}".`);
+        }}
+        onOverwriteCloud={async (projectId) => {
+          const res = await uploadProjectToDrive(projectId, { forceOverwrite: true });
+          showToast(
+            res.status === 'SYNCED'
+              ? `Nuvem atualizada com a versão local (v${res.version}).`
+              : res.error || 'Erro ao sobrescrever nuvem.',
+          );
+        }}
+        onSaveAsCopy={async (projectId) => {
+          const { copyProject } = await resolveConflictSaveAsSeparateCopy(projectId);
+          const all = await db.projects.toArray();
+          setProjects(all);
+          if (activeProject?.id === projectId) {
+            await loadProjectData(projectId);
+          }
+          showToast(
+            copyProject
+              ? `Cópia separada criada: "${copyProject.name}".`
+              : 'Conflito resolvido com cópia separada.',
+          );
+        }}
+        onDismiss={() => clearActiveDriveConflict()}
+      />
+
+      <DriveExportBanner
+        artifact={pendingExportArtifact}
+        sending={sendingExportToDrive}
+        onSendToDrive={async (artifact) => {
+          setSendingExportToDrive(true);
+          try {
+            const res = await enqueueOrUploadExportToDrive(artifact);
+            showToast(
+              res === 'UPLOADED'
+                ? `"${artifact.filename}" enviado para exportacoes/ no Drive!`
+                : `"${artifact.filename}" salvo na fila Pendente de envio.`,
+            );
+            setPendingExportArtifact(null);
+          } finally {
+            setSendingExportToDrive(false);
+          }
+        }}
+        onDismiss={() => setPendingExportArtifact(null)}
       />
     </div>
   );

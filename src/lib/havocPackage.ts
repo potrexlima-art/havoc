@@ -10,6 +10,7 @@ import {
   type IsolatedProjectData,
 } from '../db/projectService';
 import { buildServiceExportFilename } from './exporters/exportFileHelper';
+import { notifyExportedArtifact } from './driveExportBridge';
 import { getPruningPhotos } from './photoAttachments';
 import {
   buildStandardizedPhotoFileName,
@@ -1693,6 +1694,18 @@ export async function exportAndShareHavocArchive(projectId: string): Promise<{
   const { filename, bytes, manifest } = await exportProjectToHavocArchive(projectId);
   const safeFileName = (filename || 'servico.havoc').replace(/[\\/]+/g, '_');
 
+  const notifyArchiveExported = () => {
+    const copyForDrive = new Uint8Array(bytes.byteLength);
+    copyForDrive.set(bytes);
+    notifyExportedArtifact({
+      projectId,
+      projectName: manifest.serviceName,
+      filename: safeFileName,
+      blob: new Blob([copyForDrive], { type: 'application/octet-stream' }),
+      mimeType: 'application/octet-stream',
+    });
+  };
+
   if (Capacitor.isNativePlatform()) {
     await Filesystem.deleteFile({
       path: safeFileName,
@@ -1733,6 +1746,7 @@ export async function exportAndShareHavocArchive(projectId: string): Promise<{
       // Usuário cancelou ou fechou a folha de compartilhamento; arquivo já validado no Cache
     }
 
+    notifyArchiveExported();
     return {
       filename: safeFileName,
       manifest,
@@ -1749,6 +1763,7 @@ export async function exportAndShareHavocArchive(projectId: string): Promise<{
       filters: [{ name: 'Pacote Havoc (.havoc)', extensions: ['havoc'] }],
       revealInFolder: true,
     });
+    notifyArchiveExported();
     return {
       filename: safeFileName,
       manifest,

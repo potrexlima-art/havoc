@@ -2,6 +2,8 @@ import React, { memo, useEffect, useRef, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
+  Cloud,
+  CloudOff,
   Compass,
   Crosshair,
   FolderPlus,
@@ -26,6 +28,13 @@ interface TopTelemetryBarProps {
   sunlightMode: boolean;
   gpsEnabled: boolean;
   syncRole?: 'NONE' | 'HOST' | 'CLIENT';
+  driveSignedIn?: boolean;
+  driveTokenExpired?: boolean;
+  driveEmail?: string;
+  drivePendingCount?: number;
+  driveHasConflict?: boolean;
+  driveIsSyncing?: boolean;
+  onOpenDriveSync?: () => void;
   onSelectProject: (projectId: string) => void;
   onCreateProject: (name: string, municipality: string) => void;
   onOpenServicesManager: () => void;
@@ -121,6 +130,13 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
   sunlightMode,
   gpsEnabled,
   syncRole = 'NONE',
+  driveSignedIn = false,
+  driveTokenExpired = false,
+  driveEmail = '',
+  drivePendingCount = 0,
+  driveHasConflict = false,
+  driveIsSyncing = false,
+  onOpenDriveSync,
   onSelectProject,
   onCreateProject,
   onOpenServicesManager,
@@ -321,6 +337,53 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
             {isOnline ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
             <span className="hidden md:inline">{isOnline ? 'Online' : 'Offline'}</span>
           </span>
+
+          {onOpenDriveSync && (
+            <button
+              type="button"
+              onClick={onOpenDriveSync}
+              title={
+                driveHasConflict
+                  ? 'Google Drive: conflito detectado (clique para resolver)'
+                  : driveTokenExpired
+                    ? `Google Drive (${driveEmail || 'conectado'}): sessão expirada — clique para reconectar`
+                    : driveSignedIn
+                      ? `Google Drive: ${driveEmail || 'conectado'}${drivePendingCount > 0 ? ` (${drivePendingCount} pendente(s))` : ' (sincronizado)'}`
+                      : 'Conectar ao Google Drive'
+              }
+              className={`flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border text-[10px] font-bold flex-shrink-0 transition ${
+                driveHasConflict
+                  ? 'border-rose-500/70 bg-rose-500/20 text-rose-300'
+                  : driveTokenExpired
+                    ? 'border-amber-500/70 bg-amber-500/20 text-amber-300'
+                    : driveSignedIn
+                      ? drivePendingCount > 0
+                        ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                        : 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                      : 'border-slate-600/80 bg-slate-800/70 text-slate-300 hover:border-sky-400'
+              }`}
+            >
+              {driveSignedIn && !driveTokenExpired ? (
+                <Cloud className={`w-3 h-3 ${driveIsSyncing ? 'animate-pulse' : ''}`} />
+              ) : (
+                <CloudOff className="w-3 h-3" />
+              )}
+              <span className="hidden lg:inline max-w-[110px] truncate">
+                {driveHasConflict
+                  ? 'Conflito'
+                  : driveTokenExpired
+                    ? 'Reconectar'
+                    : driveSignedIn
+                      ? driveEmail.split('@')[0] || 'Drive'
+                      : 'Drive'}
+              </span>
+              {drivePendingCount > 0 && !driveHasConflict && (
+                <span className="px-1 rounded-full bg-amber-500 text-slate-950 font-black text-[9px] leading-tight">
+                  {drivePendingCount}
+                </span>
+              )}
+            </button>
+          )}
 
           <button
             type="button"

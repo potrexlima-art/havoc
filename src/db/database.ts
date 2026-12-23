@@ -1,5 +1,9 @@
 import Dexie, { type Table } from 'dexie';
 import type {
+  DriveExportQueueRecord,
+  DriveSyncMetaRecord,
+} from '../lib/driveSyncTypes';
+import type {
   AppSettings,
   ChatMessage,
   ClearanceRecord,
@@ -39,6 +43,8 @@ export class HavocDB extends Dexie {
   transmissionCrossings!: Table<TransmissionCrossingRecord, string>;
   cemigBlocks!: Table<PlacedCemigBlock, string>;
   settings!: Table<AppSettings, string>;
+  driveSyncMeta!: Table<DriveSyncMetaRecord, string>;
+  driveExportQueue!: Table<DriveExportQueueRecord, string>;
 
   constructor() {
     super('HavocTopografiaDB');
@@ -134,6 +140,28 @@ export class HavocDB extends Dexie {
       transmissionCrossings: 'id, projectId, updatedAt',
       cemigBlocks: 'id, projectId, kind, status',
       settings: 'id',
+    });
+    this.version(7).stores({
+      projects: 'id, name, updatedAt',
+      points: 'id, projectId, sequenceNumber, code, status, updatedAt',
+      spans: 'id, projectId, fromPointId, toPointId, status',
+      croquiAnnotations: 'id, projectId, type',
+      photos: 'id, projectId, pointId, createdAt',
+      tracks: 'id, projectId, startedAt',
+      prunings: 'id, projectId, pointId, pruningType',
+      serviceDrops: 'id, projectId, pointId, phase',
+      chatMessages: 'id, projectId, createdAt',
+      clearances: 'id, projectId, situationNumber, updatedAt',
+      fences: 'id, projectId, fromPointId, toPointId, fenceType, status',
+      manualSketches: 'id, projectId, linkedPointId, linkedSpanId, createdAt',
+      vectorDrawings: 'id, projectId, layer, createdAt',
+      technicalSections: 'id, projectId, createdAt',
+      highwayOccupations: 'id, projectId, updatedAt',
+      transmissionCrossings: 'id, projectId, updatedAt',
+      cemigBlocks: 'id, projectId, kind, status',
+      settings: 'id',
+      driveSyncMeta: 'projectId, lastSyncStatus, updatedAt',
+      driveExportQueue: 'id, projectId, status, createdAt',
     });
   }
 }

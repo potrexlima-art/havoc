@@ -124,6 +124,10 @@ import {
   exportFileNativeOrWeb,
   exportTextFileNativeOrWeb,
 } from '../lib/exporters/exportFileHelper';
+import {
+  getAutoUploadExportsEnabled,
+  setAutoUploadExportsEnabled,
+} from '../lib/driveExportBridge';
 import { SurveyorProfileTab } from './SurveyorProfileTab';
 import { LicenseStatusCard } from './LicenseStatusCard';
 import { PhotoGalleryEditor } from './PhotoGalleryEditor';
@@ -2491,6 +2495,25 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
         {/* ================= EXPORTERS ================= */}
         {subTab === 'EXPORT' && (
           <div className="space-y-3">
+            <div className="rounded-2xl border border-sky-500/40 bg-sky-500/10 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <div className="font-black text-sky-300">
+                  Google Drive — Exportação direta (exportacoes/)
+                </div>
+                <div className="text-[11px] opacity-80">
+                  Qualquer arquivo exportado abaixo pode ser enviado ao Drive (ou salvo na fila se estiver offline).
+                </div>
+              </div>
+              <label className="flex items-center gap-2 font-bold text-sky-200 cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  defaultChecked={getAutoUploadExportsEnabled()}
+                  onChange={(e) => setAutoUploadExportsEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-sky-400"
+                />
+                Enviar automaticamente para o Drive
+              </label>
+            </div>
             <div className={`rounded-2xl border p-4 space-y-2 ${cardBg}`}>
               <h3 className="text-sm font-black">
                 Exportação Completa do Projeto ({project.name})

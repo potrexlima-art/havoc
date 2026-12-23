@@ -4,17 +4,28 @@ import {
   Briefcase,
   Check,
   CheckCircle2,
+  Cloud,
+  CloudDownload,
+  CloudUpload,
   Copy,
   Crosshair,
   Download,
   Edit3,
   FolderPlus,
+  HardDrive,
   Loader2,
+  RefreshCw,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import type { Project, ServiceModality, SurveyorProfile } from '../types/models';
+import type {
+  DriveCatalogEntry,
+  DriveProjectSyncStatus,
+  DriveSyncMetaRecord,
+} from '../lib/driveSyncTypes';
+import { computeProjectDriveStatus } from '../lib/driveSyncService';
 import {
   getAllProjectSummaries,
   type ProjectSummary,
@@ -63,6 +74,15 @@ interface ServicesManagerModalProps {
   onCompleteService?: (projectId: string) => Promise<void>;
   onExportHavocPackage?: (projectId: string) => Promise<void>;
   onImportHavocPackage?: (file: File) => Promise<void>;
+  driveSignedIn?: boolean;
+  driveCatalog?: DriveCatalogEntry[];
+  driveMetas?: Record<string, DriveSyncMetaRecord>;
+  driveBusy?: boolean;
+  onRefreshDriveCatalog?: () => Promise<void>;
+  onSyncProjectToDrive?: (projectId: string) => Promise<void>;
+  onDownloadProjectFromDrive?: (projectId: string) => Promise<void>;
+  onClearLocalProjectCache?: (projectId: string) => Promise<void>;
+  onOpenDriveConflict?: (projectId: string) => void;
 }
 
 export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
@@ -80,6 +100,15 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
   onCompleteService,
   onExportHavocPackage,
   onImportHavocPackage,
+  driveSignedIn = false,
+  driveCatalog = [],
+  driveMetas = {},
+  driveBusy = false,
+  onRefreshDriveCatalog,
+  onSyncProjectToDrive,
+  onDownloadProjectFromDrive,
+  onClearLocalProjectCache,
+  onOpenDriveConflict,
 }) => {
   const [summaries, setSummaries] = useState<ProjectSummary[]>([]);
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -260,6 +289,18 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
               {summaries.length} serviço(s) cadastrado(s)
             </span>
             <div className="flex flex-wrap items-center gap-1.5">
+              {onRefreshDriveCatalog && driveSignedIn && (
+                <button
+                  type="button"
+                  disabled={driveBusy}
+                  onClick={() => void onRefreshDriveCatalog()}
+                  className="px-2.5 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 font-bold flex items-center gap-1.5 disabled:opacity-40"
+                  title="Baixa apenas o index.json leve do Google Drive"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${driveBusy ? 'animate-spin' : ''}`} />
+                  Atualizar Drive
+                </button>
+              )}
               {onImportHavocPackage && (
                 <>
                   <button
@@ -506,6 +547,35 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                 clearancesCount,
               }) => {
                 const isActive = project.id === activeProjectId;
+                const remoteEntry = driveCatalog.find((e) => e.id === project.id);
+                const meta = driveMetas[project.id];
+                const driveStatus: DriveProjectSyncStatus = computeProjectDriveStatus(
+                  true,
+                  meta,
+                  remoteEntry,
+                );
+                const statusBadge =
+                  driveStatus === 'SYNCED'
+                    ? {
+                        label: `Sincronizado v${remoteEntry?.version ?? meta?.baseVersion ?? 1}`,
+                        cls: 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300',
+                      }
+                    : driveStatus === 'PENDING'
+                      ? {
+                          label: 'Pendente de envio',
+                          cls: 'bg-amber-500/20 border-amber-500/60 text-amber-300',
+                        }
+                      : driveStatus === 'UPDATE_AVAILABLE'
+                        ? {
+                            label: `Atualização disponível (v${remoteEntry?.version ?? '?'})`,
+                            cls: 'bg-sky-500/20 border-sky-500/60 text-sky-300',
+                          }
+                        : driveStatus === 'CONFLICT'
+                          ? {
+                              label: 'Conflito',
+                              cls: 'bg-rose-500/20 border-rose-500/60 text-rose-300',
+                            }
+                          : null;
                 return (
                   <div
                     key={project.id}
@@ -537,6 +607,14 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                               ? 'Concluído'
                               : 'Em Andamento'}
                           </span>
+                          {statusBadge && (
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border flex items-center gap-1 ${statusBadge.cls}`}
+                            >
+                              <Cloud className="w-2.5 h-2.5" />
+                              {statusBadge.label}
+                            </span>
+                          )}
                         </div>
                         <p className="text-[11px] opacity-80 mt-0.5">
                           {project.municipality} • {project.concessionaire} • UTM{' '}
@@ -579,6 +657,59 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                           >
                             <Download className="w-3 h-3" />
                             .havoc
+                          </button>
+                        )}
+                        {driveSignedIn && onSyncProjectToDrive && driveStatus !== 'CONFLICT' && (
+                          <button
+                            type="button"
+                            disabled={driveBusy}
+                            onClick={async () => {
+                              await onSyncProjectToDrive(project.id);
+                              await reloadSummaries();
+                            }}
+                            className="px-2 py-1.5 rounded-lg border border-emerald-500/50 bg-emerald-500/10 text-emerald-300 text-[11px] font-bold flex items-center gap-1 disabled:opacity-40"
+                            title="Sincronizar este projeto com o Google Drive"
+                          >
+                            <CloudUpload className="w-3 h-3" />
+                            {driveStatus === 'PENDING' ? 'Sincronizar' : 'Drive'}
+                          </button>
+                        )}
+                        {driveSignedIn && driveStatus === 'UPDATE_AVAILABLE' && onDownloadProjectFromDrive && (
+                          <button
+                            type="button"
+                            disabled={driveBusy}
+                            onClick={async () => {
+                              await onDownloadProjectFromDrive(project.id);
+                              await reloadSummaries();
+                            }}
+                            className="px-2 py-1.5 rounded-lg bg-sky-500 text-slate-950 text-[11px] font-black flex items-center gap-1 disabled:opacity-40"
+                          >
+                            <CloudDownload className="w-3 h-3" />
+                            Baixar v{remoteEntry?.version}
+                          </button>
+                        )}
+                        {driveSignedIn && driveStatus === 'CONFLICT' && onOpenDriveConflict && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenDriveConflict(project.id)}
+                            className="px-2 py-1.5 rounded-lg bg-rose-500 text-white text-[11px] font-black"
+                          >
+                            Resolver Conflito
+                          </button>
+                        )}
+                        {driveStatus === 'SYNCED' && !isActive && onClearLocalProjectCache && (
+                          <button
+                            type="button"
+                            disabled={driveBusy}
+                            onClick={async () => {
+                              await onClearLocalProjectCache(project.id);
+                              await reloadSummaries();
+                            }}
+                            className="px-2 py-1.5 rounded-lg border border-slate-500/60 text-slate-300 text-[11px] font-semibold flex items-center gap-1"
+                            title="Remove apenas a cópia local para liberar espaço; tudo continua seguro no Drive"
+                          >
+                            <HardDrive className="w-3 h-3" />
+                            Limpar cache local
                           </button>
                         )}
                         <button
@@ -633,6 +764,46 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                 );
               },
             )}
+
+            {/* Projetos disponíveis apenas no Google Drive (download sob demanda) */}
+            {driveCatalog
+              .filter((e) => !summaries.some((s) => s.project.id === e.id))
+              .map((remote) => (
+                <div
+                  key={`cloud-${remote.id}`}
+                  className="rounded-2xl border border-dashed border-sky-500/50 bg-sky-500/5 p-3 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-black text-sm">{remote.nome}</span>
+                      <span className="px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-500/50 text-sky-300 text-[10px] font-bold flex items-center gap-1">
+                        <Cloud className="w-2.5 h-2.5" />
+                        Na nuvem • v{remote.version}
+                      </span>
+                    </div>
+                    <p className="text-[11px] opacity-75 mt-0.5 font-mono">
+                      {remote.quantidadePontos} pts • {(remote.tamanhoBytes / 1024).toFixed(0)} KB •{' '}
+                      {remote.lastDevice} • {new Date(remote.updatedAt).toLocaleString('pt-BR')}
+                      {remote.possuiMidia ? ' • c/ fotos' : ''}
+                    </p>
+                  </div>
+                  {onDownloadProjectFromDrive && (
+                    <button
+                      type="button"
+                      disabled={driveBusy || !driveSignedIn}
+                      onClick={async () => {
+                        await onDownloadProjectFromDrive(remote.id);
+                        await reloadSummaries();
+                        onClose();
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-sky-500 text-slate-950 font-black text-[11px] flex items-center gap-1 disabled:opacity-40"
+                    >
+                      <CloudDownload className="w-3.5 h-3.5" />
+                      Baixar do Drive
+                    </button>
+                  )}
+                </div>
+              ))}
           </div>
         </div>
       </div>

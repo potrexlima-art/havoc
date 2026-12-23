@@ -16,6 +16,7 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(LocalSyncPlugin.class);
         registerPlugin(DeviceLicensePlugin.class);
+        registerPlugin(GoogleDriveAuthPlugin.class);
         super.onCreate(savedInstanceState);
 
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(

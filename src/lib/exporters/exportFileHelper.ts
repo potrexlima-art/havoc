@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { sanitizeFilename } from './downloadHelper';
+import { notifyExportedArtifact } from '../driveExportBridge';
 import { readPhotoDataUrlFromDisk } from '../nativeCameraService';
 import {
   blobToCleanBase64,
@@ -59,6 +60,7 @@ export async function exportFileNativeOrWeb(opts: {
 }): Promise<NativeExportResult> {
   const { filename, blob, mimeType, dialogTitle } = opts;
 
+  const resolvedMime = mimeType || blob.type || 'application/octet-stream';
   if (isElectronDesktop()) {
     const base64Data = await blobToCleanBase64(blob);
     const res = await saveFileNativeDesktop({
@@ -72,6 +74,7 @@ export async function exportFileNativeOrWeb(opts: {
     if (res.canceled) {
       throw new Error('Salvamento cancelado pelo usuário.');
     }
+    notifyExportedArtifact({ filename, blob, mimeType: resolvedMime });
     return {
       mode: 'ELECTRON_DIALOG',
       filename,
@@ -79,13 +82,13 @@ export async function exportFileNativeOrWeb(opts: {
     };
   }
 
-  const resolvedMime = mimeType || blob.type || 'application/octet-stream';
   const res = await exportarArquivoUniversal(
     filename,
     blob,
     resolvedMime,
     dialogTitle ?? 'Exportar / Salvar Arquivo',
   );
+  notifyExportedArtifact({ filename: res.fileName, blob, mimeType: resolvedMime });
   return {
     mode: res.mode,
     filename: res.fileName,
@@ -112,6 +115,11 @@ export async function exportTextFileNativeOrWeb(
     if (res.canceled) {
       throw new Error('Salvamento cancelado pelo usuário.');
     }
+    notifyExportedArtifact({
+      filename,
+      blob: new Blob([content], { type: mimeType }),
+      mimeType,
+    });
     return {
       mode: 'ELECTRON_DIALOG',
       filename,
@@ -125,6 +133,11 @@ export async function exportTextFileNativeOrWeb(
     mimeType,
     dialogTitle ?? 'Exportar / Salvar Arquivo',
   );
+  notifyExportedArtifact({
+    filename: res.fileName,
+    blob: new Blob([content], { type: mimeType }),
+    mimeType,
+  });
   return {
     mode: res.mode,
     filename: res.fileName,
