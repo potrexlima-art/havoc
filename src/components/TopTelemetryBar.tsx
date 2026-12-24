@@ -76,7 +76,7 @@ const LiveGpsStatusPill = memo<{
     <button
       type="button"
       onClick={onOpenRtkConfig}
-      className={`flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border text-[10px] sm:text-[11px] font-bold flex-shrink-0 ${
+      className={`flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border text-[9.5px] sm:text-[11px] font-bold flex-shrink-0 ${
         !gpsEnabled
           ? 'bg-slate-800/80 text-slate-400 border-slate-700'
           : fixColor
@@ -84,14 +84,15 @@ const LiveGpsStatusPill = memo<{
       title="Configurar GNSS / RTK Bluetooth"
     >
       {telemetry.fixQuality === 'RTK_FIXED' ? (
-        <Radio className="w-3 h-3 animate-pulse" />
+        <Radio className="w-2.5 h-2.5 sm:w-3 sm:h-3 animate-pulse" />
       ) : (
-        <Satellite className="w-3 h-3" />
+        <Satellite className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
       )}
-      <span>{gpsEnabled ? fixLabel : 'ESCRITÓRIO'}</span>
+      <span className="hidden sm:inline">{gpsEnabled ? fixLabel : 'ESCRITÓRIO'}</span>
       {gpsEnabled && telemetry.fixQuality !== 'NONE' && (
-        <span className="font-mono">±{telemetry.accuracyM.toFixed(1)}m</span>
+        <span className="font-mono">±{telemetry.accuracyM.toFixed(0)}m</span>
       )}
+      {!gpsEnabled && <span className="sm:hidden">OFF</span>}
     </button>
   );
 });
@@ -183,13 +184,13 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
   const subBg = sunlightMode ? 'bg-slate-100 border-slate-300' : 'bg-slate-900 border-slate-800';
 
   return (
-    <header className={`shrink-0 border-b px-2 py-1 select-none z-30 ${bgClass}`}>
+    <header className={`shrink-0 border-b px-1.5 sm:px-2 py-1 select-none z-30 ${bgClass}`}>
       {/* Linha 1: Header Principal 100% responsivo em celulares < 480px */}
-      <div className="flex items-center justify-between gap-1.5 min-w-0">
+      <div className="flex items-center justify-between gap-1 sm:gap-1.5 min-w-0">
         {/* Brand + Project Selector */}
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+        <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-1">
           <div className="flex items-center gap-1.5 flex-shrink-0">
-            <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-amber-500 text-slate-950 font-black flex items-center justify-center text-xs sm:text-sm shadow flex-shrink-0">
+            <div className="w-5 h-5 sm:w-7 sm:h-7 rounded-lg bg-amber-500 text-slate-950 font-black flex items-center justify-center text-[11px] sm:text-sm shadow flex-shrink-0">
               H
             </div>
             <span className="font-black tracking-wider text-sm hidden sm:inline">
@@ -197,7 +198,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
             </span>
           </div>
 
-          <div className="relative min-w-0 flex-1 max-w-[165px] sm:max-w-[230px]">
+          <div className="relative min-w-0 flex-1 max-w-[96px] min-[400px]:max-w-[118px] sm:max-w-[230px]">
             <select
               aria-label="Projeto ativo"
               disabled={isClientControlledByHost}
@@ -208,7 +209,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
               }
               value={activeProject?.id ?? ''}
               onChange={(e) => onSelectProject(e.target.value)}
-              className={`w-full min-w-0 appearance-none text-[11px] sm:text-xs font-semibold rounded-lg border px-2 py-1 pr-6 truncate text-ellipsis focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:opacity-60 disabled:cursor-not-allowed ${subBg}`}
+              className={`w-full min-w-0 appearance-none text-[10px] sm:text-xs font-semibold rounded-lg border px-1.5 sm:px-2 py-0.5 sm:py-1 pr-5 sm:pr-6 truncate text-ellipsis focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:opacity-60 disabled:cursor-not-allowed ${subBg}`}
             >
               {projects.length === 0 ? (
                 <option value="">Serviços</option>
@@ -220,14 +221,14 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
                 ))
               )}
             </select>
-            <ChevronDown className="w-3.5 h-3.5 absolute right-1.5 top-1/2 -translate-y-1/2 pointer-events-none opacity-60" />
+            <ChevronDown className="w-3 h-3 sm:w-3.5 sm:h-3.5 absolute right-1 sm:right-1.5 top-1/2 -translate-y-1/2 pointer-events-none opacity-60" />
           </div>
 
           <button
             type="button"
             onClick={onOpenServicesManager}
             title="Gerenciar Meus Serviços / Obras"
-            className="px-2 py-1 sm:py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-400 text-[10px] sm:text-[11px] font-black flex-shrink-0 hover:bg-amber-500/25 transition whitespace-nowrap"
+            className="px-1.5 sm:px-2 py-0.5 sm:py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-400 text-[9.5px] sm:text-[11px] font-black flex-shrink-0 hover:bg-amber-500/25 transition whitespace-nowrap"
           >
             <span className="sm:hidden">Serviços</span>
             <span className="hidden sm:inline">Meus Serviços</span>
@@ -242,13 +243,13 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
                   ? 'Serviço marcado como Concluído (clique para gerenciar)'
                   : 'Salvar e marcar serviço como Concluído'
               }
-              className={`px-1.5 sm:px-2 py-1 sm:py-1.5 rounded-lg border text-[10px] sm:text-[11px] font-black flex-shrink-0 transition whitespace-nowrap flex items-center gap-1 ${
+              className={`p-1 sm:px-2 sm:py-1.5 rounded-lg border text-[10px] sm:text-[11px] font-black flex-shrink-0 transition whitespace-nowrap flex items-center gap-1 ${
                 activeProject.serviceStatus === 'concluido'
                   ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
                   : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
               }`}
             >
-              <CheckCircle2 className="w-3 h-3" />
+              <CheckCircle2 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
               <span className="hidden md:inline">
                 {activeProject.serviceStatus === 'concluido'
                   ? 'Concluído'
@@ -262,7 +263,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
               type="button"
               onClick={onOpenLocalSync}
               title="Sincronizar via Wi-Fi Local (Hotspot)"
-              className={`px-1.5 sm:px-2 py-1 sm:py-1.5 rounded-lg border text-[10px] sm:text-[11px] font-black flex-shrink-0 transition whitespace-nowrap flex items-center gap-1 ${
+              className={`p-1 sm:px-2 sm:py-1.5 rounded-lg border text-[10px] sm:text-[11px] font-black flex-shrink-0 transition whitespace-nowrap flex items-center gap-1 ${
                 syncRole === 'HOST'
                   ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
                   : syncRole === 'CLIENT'
@@ -270,7 +271,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
                     : 'border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25'
               }`}
             >
-              <Wifi className="w-3 h-3" />
+              <Wifi className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
               <span className="hidden sm:inline">
                 {syncRole === 'HOST'
                   ? 'Host Live'
@@ -292,17 +293,17 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
             }
             className={`p-1 sm:p-1.5 rounded-lg border flex-shrink-0 hover:border-amber-500 transition disabled:opacity-40 disabled:cursor-not-allowed ${subBg}`}
           >
-            <FolderPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-500" />
+            <FolderPlus className="w-3 h-3 sm:w-4 sm:h-4 text-amber-500" />
           </button>
         </div>
 
         {/* Status Pills com scroll horizontal suave em telas estreitas */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap min-w-0 max-w-[36vw] sm:max-w-none">
+        <div className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap min-w-0 max-w-[40vw] sm:max-w-none">
           <button
             type="button"
             aria-pressed={gpsEnabled}
             onClick={onToggleGpsEnabled}
-            className={`flex items-center gap-1 px-2 py-0.5 sm:py-1 rounded-full border text-[10px] sm:text-[11px] font-black flex-shrink-0 transition ${
+            className={`flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border text-[9.5px] sm:text-[11px] font-black flex-shrink-0 transition ${
               gpsEnabled
                 ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/60 hover:bg-emerald-500/30'
                 : 'bg-amber-500/25 text-amber-300 border-amber-400/70 hover:bg-amber-500/35'
@@ -314,11 +315,12 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
             }
           >
             {gpsEnabled ? (
-              <Navigation className="w-3 h-3" />
+              <Navigation className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
             ) : (
-              <Building2 className="w-3 h-3" />
+              <Building2 className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
             )}
-            <span>
+            <span className="sm:hidden">{gpsEnabled ? 'GPS' : 'Off'}</span>
+            <span className="hidden sm:inline">
               {gpsEnabled ? 'GPS: ATIVO' : 'GPS: INATIVO (Modo Escritório)'}
             </span>
           </button>
@@ -342,7 +344,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
         </div>
 
         {/* Controles sempre visíveis à direita (Google Drive + Tema) */}
-        <div className="flex items-center gap-1.5 flex-shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
           {onOpenDriveSync && (() => {
             const driveRed = driveHasConflict || driveTokenExpired || driveHasError;
             const driveAmber = !driveRed && driveSignedIn && (driveIsSyncing || drivePendingCount > 0);
@@ -386,7 +388,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
                           ? `Google Drive: ${driveEmail || 'conectado'}${drivePendingCount > 0 ? ` (${drivePendingCount} pendente(s))` : ' (sincronizado)'}`
                           : 'Conectar ao Google Drive'
                 }
-                className={`flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-full border text-[10px] font-bold flex-shrink-0 transition ${btnClass}`}
+                className={`flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border text-[9.5px] sm:text-[10px] font-bold flex-shrink-0 transition ${btnClass}`}
               >
                 <span className={`w-2 h-2 rounded-full flex-shrink-0 ${dotClass}`} />
                 {driveSignedIn && !driveTokenExpired ? (

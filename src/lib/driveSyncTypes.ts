@@ -1,4 +1,4 @@
-export const DRIVE_ROOT_FOLDER_NAME = 'Havoc_Teste';
+export const DRIVE_ROOT_FOLDER_NAME = 'Havoc';
 export const DRIVE_PROJECTS_SUBFOLDER = 'Havoc_Projetos';
 export const DRIVE_SURVEYS_SUBFOLDER = 'Havoc_Levantamentos';
 export const DRIVE_INDEX_FILENAME = 'index.json';

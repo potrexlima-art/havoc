@@ -4,10 +4,10 @@ android {
     namespace "com.havoc.topografia"
     compileSdk rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.havoc.topografia.teste"
+        applicationId "com.havoc.topografia"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 61
+        versionCode 62
         versionName "1.1.3"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {

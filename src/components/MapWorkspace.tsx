@@ -1707,9 +1707,9 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
         </div>
       )}
 
-      {/* Responsive Top Overlay Row: 100% rolável horizontalmente sem cortar em celulares < 480px */}
-      <div className="absolute top-2 inset-x-2 z-[450] flex items-start justify-between gap-1.5 pointer-events-none">
-        <div className="pointer-events-auto flex items-center gap-1.5 min-w-0 flex-1 overflow-x-auto no-scrollbar flex-nowrap">
+      {/* Responsive Top Overlay Row: compactado em celulares <= 480px sem cortar botões */}
+      <div className="absolute top-1.5 sm:top-2 inset-x-1.5 sm:inset-x-2 z-[450] flex items-start justify-between gap-1 sm:gap-1.5 pointer-events-none">
+        <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5 min-w-0 flex-1 overflow-x-auto no-scrollbar flex-nowrap">
           <div className="bg-slate-950/95 border border-slate-700 rounded-xl p-0.5 flex items-center gap-0.5 flex-shrink-0">
             <button
               type="button"
@@ -1719,7 +1719,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
                   setDragPolesEnabled(true);
                 }
               }}
-              className={`min-h-[36px] px-2.5 py-1 rounded-lg text-[10px] sm:text-[11px] font-black flex items-center gap-1 transition whitespace-nowrap flex-shrink-0 ${
+              className={`min-h-[30px] sm:min-h-[36px] px-1.5 sm:px-2.5 py-1 rounded-lg text-[9.5px] sm:text-[11px] font-black flex items-center gap-0.5 sm:gap-1 transition whitespace-nowrap flex-shrink-0 ${
                 captureMode === 'GPS_RTK' && gpsEnabled
                   ? 'bg-sky-500 text-slate-950'
                   : !gpsEnabled
@@ -1732,20 +1732,20 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
                   : 'GPS desligado (Modo Escritório — clique em Mira se quiser usar régua manual)'
               }
             >
-              <Crosshair className="w-3.5 h-3.5" />
-              <span>{gpsEnabled ? 'GPS' : 'GPS Off'}</span>
+              <Crosshair className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+              <span>{gpsEnabled ? 'GPS' : 'Off'}</span>
             </button>
             <button
               type="button"
               onClick={toggleManualCrosshair}
-              className={`min-h-[36px] px-2.5 py-1 rounded-lg text-[10px] sm:text-[11px] font-black flex items-center gap-1 transition whitespace-nowrap flex-shrink-0 ${
+              className={`min-h-[30px] sm:min-h-[36px] px-1.5 sm:px-2.5 py-1 rounded-lg text-[9.5px] sm:text-[11px] font-black flex items-center gap-0.5 sm:gap-1 transition whitespace-nowrap flex-shrink-0 ${
                 captureMode === 'MANUAL_CROSSHAIR'
                   ? 'bg-amber-500 text-slate-950'
                   : 'text-slate-300 hover:text-white'
               }`}
               title="Ativar/desativar Mira manual e régua de azimute/distância"
             >
-              <Satellite className="w-3.5 h-3.5" />
+              <Satellite className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
               <span>Mira</span>
             </button>
           </div>
@@ -1753,28 +1753,28 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
           <button
             type="button"
             onClick={() => setDragPolesEnabled((v) => !v)}
-            className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border text-[10px] sm:text-[11px] font-bold flex items-center gap-1 transition whitespace-nowrap flex-shrink-0 ${
+            className={`min-h-[30px] sm:min-h-[36px] px-1.5 sm:px-2.5 py-1 sm:py-1.5 rounded-xl border text-[9.5px] sm:text-[11px] font-bold flex items-center gap-0.5 sm:gap-1 transition whitespace-nowrap flex-shrink-0 ${
               dragPolesEnabled || captureMode === 'MANUAL_CROSSHAIR'
                 ? 'bg-amber-500/20 border-amber-400 text-amber-300'
                 : 'bg-slate-950/95 border-slate-700 text-slate-300'
             }`}
             title="Habilita arrastar postes sobre a imagem de satélite recalculando os vãos"
           >
-            <Move className="w-3.5 h-3.5" />
+            <Move className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
             <span>Mover</span>
           </button>
 
           <button
             type="button"
             onClick={() => setTextToolActive((v) => !v)}
-            className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border text-[10px] sm:text-[11px] font-bold flex items-center gap-1 transition whitespace-nowrap flex-shrink-0 ${
+            className={`min-h-[30px] sm:min-h-[36px] px-1.5 sm:px-2.5 py-1 sm:py-1.5 rounded-xl border text-[9.5px] sm:text-[11px] font-bold flex items-center gap-0.5 sm:gap-1 transition whitespace-nowrap flex-shrink-0 ${
               textToolActive
                 ? 'bg-emerald-500 text-slate-950 border-emerald-300'
                 : 'bg-slate-950/95 border-slate-700 text-slate-200'
             }`}
             title="Adicionar texto livre georreferenciado no mapa e croqui (T)"
           >
-            <Type className="w-3.5 h-3.5" />
+            <Type className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
             <span>Texto (T)</span>
           </button>
 
@@ -1791,14 +1791,14 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
                   return next;
                 });
               }}
-              className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border text-[10px] sm:text-[11px] font-black flex items-center gap-1 transition whitespace-nowrap flex-shrink-0 ${
+              className={`min-h-[30px] sm:min-h-[36px] px-1.5 sm:px-2.5 py-1 sm:py-1.5 rounded-xl border text-[9.5px] sm:text-[11px] font-black flex items-center gap-0.5 sm:gap-1 transition whitespace-nowrap flex-shrink-0 ${
                 pullNetworkActive
                   ? 'bg-rose-500 text-white border-rose-300'
                   : 'bg-slate-950/95 border-slate-700 text-sky-300'
               }`}
               title="Puxar Rede: toque em um poste e conecte vãos sequenciais ou em ponta aberta"
             >
-              <Link2 className="w-3.5 h-3.5" />
+              <Link2 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
               <span>Puxar Rede</span>
             </button>
           )}
@@ -1809,14 +1809,14 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
               onClick={() =>
                 onToggleRepeatLastPoleContinuous(!repeatLastPoleContinuous)
               }
-              className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border text-[10px] sm:text-[11px] font-black flex items-center gap-1 transition whitespace-nowrap flex-shrink-0 ${
+              className={`min-h-[30px] sm:min-h-[36px] px-1.5 sm:px-2.5 py-1 sm:py-1.5 rounded-xl border text-[9.5px] sm:text-[11px] font-black flex items-center gap-0.5 sm:gap-1 transition whitespace-nowrap flex-shrink-0 ${
                 repeatLastPoleContinuous
                   ? 'bg-emerald-500 text-slate-950 border-emerald-300'
                   : 'bg-slate-950/95 border-slate-700 text-slate-300'
               }`}
               title="Replicar características do último poste automaticamente ao coletar o próximo"
             >
-              <Repeat className="w-3.5 h-3.5" />
+              <Repeat className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
               <span>Repetir Poste: {repeatLastPoleContinuous ? 'ON' : 'OFF'}</span>
             </button>
           )}
@@ -1825,7 +1825,7 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
             <button
               type="button"
               onClick={() => void onToggleKmlVisibility?.()}
-              className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border text-[10px] sm:text-[11px] font-black flex items-center gap-1 transition whitespace-nowrap flex-shrink-0 ${
+              className={`min-h-[30px] sm:min-h-[36px] px-1.5 sm:px-2.5 py-1 sm:py-1.5 rounded-xl border text-[9.5px] sm:text-[11px] font-black flex items-center gap-0.5 sm:gap-1 transition whitespace-nowrap flex-shrink-0 ${
                 kmlOverlay.visible
                   ? 'bg-amber-500/25 border-amber-400 text-amber-300'
                   : 'bg-slate-950/95 border-slate-700 text-slate-400'

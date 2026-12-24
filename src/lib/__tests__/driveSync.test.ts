@@ -27,8 +27,8 @@ describe('Google Drive Sync (Havoc Teste)', () => {
     clearDriveFolderCache();
   });
 
-  it('uses isolated Havoc_Teste root folder constant', () => {
-    expect(DRIVE_ROOT_FOLDER_NAME).toBe('Havoc_Teste');
+  it('uses official Havoc root folder constant', () => {
+    expect(DRIVE_ROOT_FOLDER_NAME).toBe('Havoc');
     expect(DRIVE_PROJECTS_SUBFOLDER).toBe('Havoc_Projetos');
     expect(DRIVE_SURVEYS_SUBFOLDER).toBe('Havoc_Levantamentos');
     expect(DRIVE_MEDIA_SUBFOLDER).toBe('midias');
@@ -148,7 +148,7 @@ describe('Google Drive Sync (Havoc Teste)', () => {
 
     const ws = await ensureDriveWorkspaceStructure(api);
     expect(ws.rootId).toBe('folder-1');
-    expect(created[0].name).toBe('Havoc_Teste');
+    expect(created[0].name).toBe('Havoc');
     expect(created.find((c) => c.name === 'Havoc_Projetos')?.parents).toEqual([
       ws.rootId,
     ]);
