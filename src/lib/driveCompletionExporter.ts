@@ -7,6 +7,7 @@ import {
   enqueueOrUploadExportToDrive,
   uploadProjectToDrive,
 } from './driveSyncService';
+import type { DriveExportSubfolder } from './driveSyncTypes';
 import type { DriveApiOptions } from './googleDriveApi';
 import type { ExportBundle } from './exporters/types';
 import { sanitizeFilename } from './exporters/downloadHelper';
@@ -63,6 +64,7 @@ export interface CompletionExportTask {
   id: string;
   label: string;
   filename: string;
+  subfolder: DriveExportSubfolder;
   mimeType: string;
   generate: (ctx: CompletionRunContext) => Promise<Blob> | Blob;
 }
@@ -102,6 +104,23 @@ function safeSlug(raw: string | undefined, fallback: string): string {
 function makeCsvBlob(csv: string): Blob {
   const payload = csv.startsWith('\uFEFF') ? csv : `\uFEFF${csv}`;
   return new Blob([payload], { type: MIME_CSV });
+}
+
+function dataUrlToImageBlob(dataUrl: string, fallbackMime = 'image/jpeg'): Blob {
+  const commaIdx = dataUrl.indexOf(',');
+  const header = commaIdx >= 0 ? dataUrl.slice(0, commaIdx) : '';
+  const mimeMatch = header.match(/data:([^;]+);base64/i);
+  const mime = mimeMatch?.[1] || fallbackMime;
+  const b64 = (commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl).replace(
+    /\s+/g,
+    '',
+  );
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
 }
 
 function resolveGridStyle(project: Project) {
@@ -170,17 +189,19 @@ export function planCompletionExportTasks(
     hasRamais ||
     sectionList.length > 0;
 
-  // 1. Croqui Fundo Branco (PDF A4)
+  // 1. Croquis principais nas escalas 1:1000 e 1:500 (Fundo Branco e Satélite -> exportacoes/Croqui/)
   if (hasCroquiGeometry) {
     tasks.push({
-      id: 'croqui-white-a4',
-      label: 'Croqui Fundo Branco (PDF A4)',
-      filename: `01_Croqui_Fundo_Branco_A4_${safeName}.pdf`,
+      id: 'croqui-white-1000',
+      label: 'Croqui Fundo Branco 1:1000 (PDF)',
+      filename: 'Croqui_Fundo_Branco_1-1000.pdf',
+      subfolder: 'Croqui',
       mimeType: MIME_PDF,
       generate: async (ctx) => {
         const res = await generateCroquiMultipagePdf(bundle, {
           mode: 'WHITE_CAD',
           sheetFormat: 'A4',
+          scaleDenom: 1000,
           includeKmlInPdf: true,
           gridStyle,
         });
@@ -188,19 +209,17 @@ export function planCompletionExportTasks(
         return res.blob;
       },
     });
-  }
-
-  // 2. Croqui Satélite (PDF A4)
-  if (hasCroquiGeometry) {
     tasks.push({
-      id: 'croqui-sat-a4',
-      label: 'Croqui Satélite (PDF A4)',
-      filename: `02_Croqui_Satelite_A4_${safeName}.pdf`,
+      id: 'croqui-sat-1000',
+      label: 'Croqui Satélite 1:1000 (PDF)',
+      filename: 'Croqui_Satelite_1-1000.pdf',
+      subfolder: 'Croqui',
       mimeType: MIME_PDF,
       generate: async (ctx) => {
         const res = await generateCroquiMultipagePdf(bundle, {
           mode: 'SATELLITE',
           sheetFormat: 'A4',
+          scaleDenom: 1000,
           includeKmlInPdf: true,
           gridStyle,
           satelliteProvider: 'GOOGLE_HYBRID',
@@ -209,47 +228,86 @@ export function planCompletionExportTasks(
         return res.blob;
       },
     });
+    tasks.push({
+      id: 'croqui-white-500',
+      label: 'Croqui Fundo Branco 1:500 (PDF)',
+      filename: 'Croqui_Fundo_Branco_1-500.pdf',
+      subfolder: 'Croqui',
+      mimeType: MIME_PDF,
+      generate: async () => {
+        const res = await generateCroquiMultipagePdf(bundle, {
+          mode: 'WHITE_CAD',
+          sheetFormat: 'A4',
+          scaleDenom: 500,
+          includeKmlInPdf: true,
+          gridStyle,
+        });
+        return res.blob;
+      },
+    });
+    tasks.push({
+      id: 'croqui-sat-500',
+      label: 'Croqui Satélite 1:500 (PDF)',
+      filename: 'Croqui_Satelite_1-500.pdf',
+      subfolder: 'Croqui',
+      mimeType: MIME_PDF,
+      generate: async () => {
+        const res = await generateCroquiMultipagePdf(bundle, {
+          mode: 'SATELLITE',
+          sheetFormat: 'A4',
+          scaleDenom: 500,
+          includeKmlInPdf: true,
+          gridStyle,
+          satelliteProvider: 'GOOGLE_HYBRID',
+        });
+        return res.blob;
+      },
+    });
   }
 
-  // 3. Relatório Técnico e Quantitativo (PDF)
+  // 3. Relatório Técnico e Quantitativo (PDF -> Relatorios/)
   if (hasPointsOrSpans) {
     tasks.push({
       id: 'relatorio-quantitativo',
       label: 'Relatório Quantitativo (PDF)',
       filename: `03_Relatorio_Quantitativo_${safeName}.pdf`,
+      subfolder: 'Relatorios',
       mimeType: MIME_PDF,
       generate: () => generateTechnicalQuantitativePdfBlob(bundle),
     });
   }
 
-  // 4. Relatório Geral / Caracterização Viária (PDF)
+  // 4. Relatório Geral / Caracterização Viária (PDF -> Relatorios/)
   if (hasPointsOrSpans) {
     tasks.push({
       id: 'relatorio-geral',
       label: 'Relatório Geral (PDF)',
       filename: `04_Relatorio_Geral_${safeName}.pdf`,
+      subfolder: 'Relatorios',
       mimeType: MIME_PDF,
       generate: () => generatePdfBlob(bundle),
     });
   }
 
-  // 5. Planilha Coordenadas / Altimetria (CSV)
+  // 5. Planilha Coordenadas / Altimetria (CSV -> Relatorios/)
   if (bundle.points.length > 0) {
     tasks.push({
       id: 'planilha-csv',
       label: 'Planilha de Coordenadas (CSV)',
       filename: `05_Planilha_Coordenadas_${safeName}.csv`,
+      subfolder: 'Relatorios',
       mimeType: MIME_CSV,
       generate: () => makeCsvBlob(generateCsvString(bundle)),
     });
   }
 
-  // 6. Planilha Completa Excel (XLSX)
+  // 6. Planilha Completa Excel (XLSX -> Relatorios/)
   if (hasPointsOrSpans || hasPruningRecords || bundle.serviceDrops.length > 0) {
     tasks.push({
       id: 'planilha-xlsx',
       label: 'Planilha do Levantamento (XLSX)',
       filename: `06_Planilha_Levantamento_${safeName}.xlsx`,
+      subfolder: 'Relatorios',
       mimeType: MIME_XLSX,
       generate: () => {
         const bytes = generateXlsxUint8Array(bundle);
@@ -260,51 +318,55 @@ export function planCompletionExportTasks(
     });
   }
 
-  // 7. Memorial Descritivo Word (DOCX)
+  // 7. Memorial Descritivo Word (DOCX -> Relatorios/)
   if (hasPointsOrSpans) {
     tasks.push({
       id: 'memorial-docx',
       label: 'Memorial Descritivo (DOCX)',
       filename: `07_Memorial_Descritivo_${safeName}.docx`,
+      subfolder: 'Relatorios',
       mimeType: MIME_DOCX,
       generate: () => generateDocxBlob(bundle),
     });
   }
 
-  // 8. Desenho AutoCAD (DXF)
+  // 8. Desenho AutoCAD (DXF -> KMZ/)
   if (hasCroquiGeometry) {
     tasks.push({
       id: 'cad-dxf',
       label: 'Desenho AutoCAD (DXF)',
       filename: `08_Levantamento_${safeName}_UTM${bundle.project.utmZone}${bundle.project.utmHemisphere}.dxf`,
+      subfolder: 'KMZ',
       mimeType: MIME_DXF,
       generate: () => new Blob([generateDxfString(bundle)], { type: MIME_DXF }),
     });
   }
 
-  // 9. Mapa Vetorial (KML)
+  // 9. Mapa Vetorial (KML -> KMZ/)
   if (hasAnyGeo) {
     tasks.push({
       id: 'mapa-kml',
       label: 'Mapa Google Earth (KML)',
       filename: `09_Levantamento_${safeName}.kml`,
+      subfolder: 'KMZ',
       mimeType: MIME_KML,
       generate: () => new Blob([generateKmlString(bundle)], { type: MIME_KML }),
     });
   }
 
-  // 10. Google Earth com Fotos (KMZ)
+  // 10. Google Earth com Fotos (KMZ -> KMZ/)
   if (hasAnyGeo) {
     tasks.push({
       id: 'mapa-kmz',
       label: 'Google Earth com Fotos (KMZ)',
       filename: `10_Levantamento_${safeName}.kmz`,
+      subfolder: 'KMZ',
       mimeType: MIME_KMZ,
       generate: () => generateKmzBlob(bundle),
     });
   }
 
-  // 11. Caderneta PRORDR (PDF A3 + CSV)
+  // 11. Caderneta PRORDR (PDF A3 -> Croqui/, CSV -> Relatorios/)
   if (prordrFieldbooksWithRows.length > 0) {
     prordrFieldbooksWithRows.forEach((fb, i) => {
       const idx = i + 1;
@@ -313,6 +375,7 @@ export function planCompletionExportTasks(
         id: `prordr-pdf-${idx}`,
         label: `Caderneta PRORDR (${fb.name || idx}) PDF`,
         filename: `11_Caderneta_PRORDR_${idx}_${fbSlug}.pdf`,
+        subfolder: 'Croqui',
         mimeType: MIME_PDF,
         generate: () => generatePrordrA3PdfBlob(bundle, fb.rows, fb.name),
       });
@@ -320,6 +383,7 @@ export function planCompletionExportTasks(
         id: `prordr-csv-${idx}`,
         label: `Caderneta PRORDR (${fb.name || idx}) CSV`,
         filename: `11_Caderneta_PRORDR_${idx}_${fbSlug}.csv`,
+        subfolder: 'Relatorios',
         mimeType: MIME_CSV,
         generate: () => makeCsvBlob(generatePrordrCsvString(bundle, fb.rows)),
       });
@@ -329,6 +393,7 @@ export function planCompletionExportTasks(
       id: 'prordr-pdf',
       label: 'Caderneta PRORDR (PDF A3)',
       filename: `11_Caderneta_PRORDR_${safeName}.pdf`,
+      subfolder: 'Croqui',
       mimeType: MIME_PDF,
       generate: () => generatePrordrA3PdfBlob(bundle, standalonePrordrRows),
     });
@@ -336,13 +401,14 @@ export function planCompletionExportTasks(
       id: 'prordr-csv',
       label: 'Caderneta PRORDR (CSV)',
       filename: `11_Caderneta_PRORDR_${safeName}.csv`,
+      subfolder: 'Relatorios',
       mimeType: MIME_CSV,
       generate: () =>
         makeCsvBlob(generatePrordrCsvString(bundle, standalonePrordrRows)),
     });
   }
 
-  // 12. Travessia LT
+  // 12. Travessia LT (-> Croqui/)
   ltCrossingList.forEach((rec, i) => {
     const idx = i + 1;
     const slug = safeSlug(rec.ltName || rec.id, `LT_${idx}`);
@@ -350,6 +416,7 @@ export function planCompletionExportTasks(
       id: `travessia-lt-${idx}`,
       label: `Travessia LT (${rec.ltName || idx})`,
       filename: `12_Travessia_LT_${idx}_${slug}.pdf`,
+      subfolder: 'Croqui',
       mimeType: MIME_PDF,
       generate: () =>
         generateTransmissionCrossingPdfBlob(
@@ -361,7 +428,7 @@ export function planCompletionExportTasks(
     });
   });
 
-  // 13. Paralelismo LT
+  // 13. Paralelismo LT (-> Croqui/)
   ltParallelismList.forEach((rec, i) => {
     const idx = i + 1;
     const slug = safeSlug(rec.ltName || rec.id, `Paralelismo_${idx}`);
@@ -369,6 +436,7 @@ export function planCompletionExportTasks(
       id: `paralelismo-lt-${idx}`,
       label: `Paralelismo LT (${rec.ltName || idx})`,
       filename: `13_Paralelismo_LT_${idx}_${slug}.pdf`,
+      subfolder: 'Croqui',
       mimeType: MIME_PDF,
       generate: () =>
         generateLtParallelismPdfBlob(
@@ -380,7 +448,7 @@ export function planCompletionExportTasks(
     });
   });
 
-  // 14. Travessia MT × MT / BT
+  // 14. Travessia MT × MT / BT (inclui fly-tap -> Croqui/)
   networkCrossingList.forEach((rec, i) => {
     const idx = i + 1;
     const slug = safeSlug(rec.title || rec.id, `MT_BT_${idx}`);
@@ -388,6 +456,7 @@ export function planCompletionExportTasks(
       id: `travessia-mtbt-${idx}`,
       label: `Travessia MT × MT / BT (${rec.title || idx})`,
       filename: `14_Travessia_MT_BT_${idx}_${slug}.pdf`,
+      subfolder: 'Croqui',
       mimeType: MIME_PDF,
       generate: () =>
         generateNetworkCrossingPdfBlob(
@@ -399,7 +468,7 @@ export function planCompletionExportTasks(
     });
   });
 
-  // 15. Faixa DER/DNIT
+  // 15. Faixa DER/DNIT (travessia/faixa de rodovia -> Croqui/)
   highwayList.forEach((rec, i) => {
     const idx = i + 1;
     const slug = safeSlug(rec.highwayName || rec.id, `Rodovia_${idx}`);
@@ -407,6 +476,7 @@ export function planCompletionExportTasks(
       id: `faixa-der-dnit-${idx}`,
       label: `Faixa DER/DNIT (${rec.highwayName || idx})`,
       filename: `15_Faixa_DER_DNIT_${idx}_${slug}.pdf`,
+      subfolder: 'Croqui',
       mimeType: MIME_PDF,
       generate: () =>
         generateHighwayOccupationPdfBlob(
@@ -418,18 +488,19 @@ export function planCompletionExportTasks(
     });
   });
 
-  // 16. Dossiê Unificado de Travessias e Faixa
+  // 16. Dossiê Unificado de Travessias e Faixa (-> Croqui/)
   if (hasAnyCrossingDossierData(bundle)) {
     tasks.push({
       id: 'dossie-travessias',
       label: 'Dossiê Travessias / Faixa (PDF)',
       filename: `16_Dossie_Travessias_Faixa_${safeName}.pdf`,
+      subfolder: 'Croqui',
       mimeType: MIME_PDF,
       generate: () => generateCrossingDossierPdfBlob(bundle),
     });
   }
 
-  // 17. Ferrovia
+  // 17. Ferrovia (-> Croqui/)
   railwayList.forEach((rec, i) => {
     const idx = i + 1;
     const slug = safeSlug(rec.railwayName || rec.id, `Ferrovia_${idx}`);
@@ -437,6 +508,7 @@ export function planCompletionExportTasks(
       id: `ferrovia-${idx}`,
       label: `Ferrovia (${rec.railwayName || idx})`,
       filename: `17_Travessia_Ferrovia_${idx}_${slug}.pdf`,
+      subfolder: 'Croqui',
       mimeType: MIME_PDF,
       generate: () =>
         generateRailwayCrossingPdfBlob(
@@ -448,12 +520,13 @@ export function planCompletionExportTasks(
     });
   });
 
-  // 18. Afastamento Predial (PDF consolidado + pranchas)
+  // 18. Afastamento Predial (PDF consolidado + pranchas -> Croqui/)
   if (clearanceList.length > 0) {
     tasks.push({
       id: 'afastamento-predial-pdf',
       label: 'Afastamento Predial (PDF)',
       filename: `18_Afastamento_Predial_${safeName}.pdf`,
+      subfolder: 'Croqui',
       mimeType: MIME_PDF,
       generate: () => generateBuildingClearancePdfBlob(bundle),
     });
@@ -464,6 +537,7 @@ export function planCompletionExportTasks(
         id: `afastamento-prancha-${idx}`,
         label: `Prancha Afastamento Sit. ${sit} (#${idx})`,
         filename: `18_Prancha_Afastamento_${idx}_Sit${sit}.pdf`,
+        subfolder: 'Croqui',
         mimeType: MIME_PDF,
         generate: () =>
           generateClearancePranchaPdfBlob(bundle.project, rec, bundle.points),
@@ -471,7 +545,7 @@ export function planCompletionExportTasks(
     });
   }
 
-  // 19. Cortes Técnicos / Perfis Transversais
+  // 19. Cortes Técnicos / Perfis Transversais (-> Croqui/)
   sectionList.forEach((sec, i) => {
     const idx = i + 1;
     const slug = safeSlug(sec.label || sec.id, `Corte_${idx}`);
@@ -479,18 +553,20 @@ export function planCompletionExportTasks(
       id: `corte-tecnico-${idx}`,
       label: `Corte Técnico (${sec.label || idx})`,
       filename: `19_Corte_Tecnico_${idx}_${slug}.pdf`,
+      subfolder: 'Croqui',
       mimeType: MIME_PDF,
       generate: () =>
         generateTechnicalSectionPdfBlob(bundle.project, sec, bundle.weather),
     });
   });
 
-  // 20. Podas (Relatório/Caderno Fotográfico PDF + KML + Dossiê ZIP)
+  // 20. Podas (Relatório/Caderno Fotográfico PDF -> Relatorios/, KML -> KMZ/, Dossiê ZIP -> Relatorios/)
   if (hasPruningRecords) {
     tasks.push({
       id: 'podas-pdf',
       label: 'Podas — Relatório Fotográfico (PDF)',
       filename: `20_Relatorio_Fotografico_Podas_${safeName}.pdf`,
+      subfolder: 'Relatorios',
       mimeType: MIME_PDF,
       generate: () =>
         generatePruningsReportAndPhotoPdfBlob(bundle, { includeWatermark: true }),
@@ -499,6 +575,7 @@ export function planCompletionExportTasks(
       id: 'podas-kml',
       label: 'Podas — Mapa (KML)',
       filename: `20_Podas_${safeName}.kml`,
+      subfolder: 'KMZ',
       mimeType: MIME_KML,
       generate: () =>
         new Blob([generatePruningsOnlyKmlString(bundle)], { type: MIME_KML }),
@@ -507,29 +584,32 @@ export function planCompletionExportTasks(
       id: 'podas-zip',
       label: 'Podas — Dossiê Completo (ZIP)',
       filename: `20_Dossie_Podas_${safeName}.zip`,
+      subfolder: 'Relatorios',
       mimeType: MIME_ZIP,
       generate: () =>
         generatePruningsDossierZipBlob(bundle, { includeWatermark: true }),
     });
   }
 
-  // 21. Ramais
+  // 21. Ramais (-> Croqui/)
   if (hasRamais) {
     tasks.push({
       id: 'ramais-pdf',
       label: 'Relatório de Ramais (PDF)',
       filename: `21_Relatorio_Ramais_${safeName}.pdf`,
+      subfolder: 'Croqui',
       mimeType: MIME_PDF,
       generate: () => generateRamaisReportPdfBlob(bundle),
     });
   }
 
-  // 22. Cadernos Fotográficos (Postes) + Apenas Fotos (.ZIP)
+  // 22. Cadernos Fotográficos (Postes -> Relatorios/) + Fotos (.ZIP e espelhamento individual -> Fotos/)
   if (polePhotos.length > 0) {
     tasks.push({
       id: 'caderno-postes-pdf',
       label: 'Caderno Fotográfico de Postes (PDF)',
       filename: `22_Caderno_Fotografico_Postes_${safeName}.pdf`,
+      subfolder: 'Relatorios',
       mimeType: MIME_PDF,
       generate: () =>
         generatePolesPhotoBookPdfBlob(bundle, { includeWatermark: true }),
@@ -540,18 +620,76 @@ export function planCompletionExportTasks(
       id: 'fotos-zip',
       label: 'Fotos de Campo (.ZIP)',
       filename: `22_Fotos_${safeName}.zip`,
+      subfolder: 'Fotos',
       mimeType: MIME_ZIP,
       generate: () =>
         generatePhotosOnlyZipBlob(bundle, { includeWatermark: true }),
     });
   }
 
-  // 23. Pacote Completo (.ZIP)
+  // Espelhamento individual das fotos de midias/ para exportacoes/Fotos/ com os nomes originais
+  const seenPhotoNames = new Set<string>();
+  const targetProjectId = options?.projectId ?? bundle.project.id;
+  let mirroredPhotoIdx = 0;
+  const pushMirroredPhotoTask = (
+    ph: {
+      id: string;
+      fileName?: string;
+      dataUrl?: string;
+      relativePath?: string;
+      localFileUri?: string;
+    },
+    prefix: 'POINT' | 'PRUNING',
+  ) => {
+    const cleanName = (ph.fileName || `${prefix}_${ph.id}.jpg`).replace(
+      /[\\/]+/g,
+      '_',
+    );
+    const dedupeKey = cleanName.toLowerCase();
+    if (seenPhotoNames.has(dedupeKey)) return;
+    seenPhotoNames.add(dedupeKey);
+    mirroredPhotoIdx += 1;
+    tasks.push({
+      id: `foto-midia-${mirroredPhotoIdx}`,
+      label: `Foto ${cleanName}`,
+      filename: cleanName,
+      subfolder: 'Fotos',
+      mimeType: 'image/jpeg',
+      generate: async () => {
+        const dataUrl =
+          ph.dataUrl && ph.dataUrl.startsWith('data:image/')
+            ? ph.dataUrl
+            : await readPhotoDataUrlFromDisk({
+                id: ph.id,
+                dataUrl: ph.dataUrl,
+                relativePath: ph.relativePath,
+                localFileUri: ph.localFileUri,
+                fileName: cleanName,
+                projectId: targetProjectId,
+              }).catch(() => null);
+        if (!dataUrl) {
+          throw new Error(`Bytes locais indisponíveis para a foto ${cleanName}.`);
+        }
+        return dataUrlToImageBlob(dataUrl, 'image/jpeg');
+      },
+    });
+  };
+  for (const ph of bundle.photos) {
+    pushMirroredPhotoTask(ph, 'POINT');
+  }
+  for (const pd of bundle.prunings) {
+    for (const ph of getPruningPhotos(pd)) {
+      pushMirroredPhotoTask(ph, 'PRUNING');
+    }
+  }
+
+  // 23. Pacote Completo (.ZIP -> Relatorios/)
   if (hasPointsOrSpans || hasPruningRecords || clearanceList.length > 0) {
     tasks.push({
       id: 'pacote-completo-zip',
       label: 'Pacote Completo (.ZIP)',
       filename: `23_Pacote_Completo_${safeName}.zip`,
+      subfolder: 'Relatorios',
       mimeType: MIME_ZIP,
       generate: async (ctx) => {
         const blob = await generateCompleteProjectZipBlob(bundle, {
@@ -568,13 +706,14 @@ export function planCompletionExportTasks(
     });
   }
 
-  // 24. Pacote Portátil (.havoc)
+  // 24. Pacote Portátil (.havoc -> Relatorios/)
   if (hasAnyProjectData && options?.projectId) {
     const pid = options.projectId;
     tasks.push({
       id: 'backup-havoc',
       label: 'Pacote Portátil (.havoc)',
       filename: `24_Backup_Portatil_${safeName}.havoc`,
+      subfolder: 'Relatorios',
       mimeType: MIME_OCTET,
       generate: async () => {
         const archive = await exportProjectToHavocArchive(pid);
@@ -800,6 +939,7 @@ export async function runSurveyCompletionDriveExport(params: {
             filename: task.filename,
             blob,
             mimeType: task.mimeType,
+            subfolder: task.subfolder,
           },
           api,
         );

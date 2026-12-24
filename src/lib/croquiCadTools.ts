@@ -413,6 +413,25 @@ export interface SnapPoleToStreetUpdate {
   streetAngleDeg: number;
 }
 
+/** Folga visual extra (px) além do raio externo do poste ao encostar na borda da rua. */
+export const POLE_STREET_SNAP_EXTRA_CLEARANCE_PX = 6;
+/** Afastamento perpendicular mínimo em metros (UTM) da linha da rua/meio-fio ao centro do poste. */
+export const POLE_STREET_SNAP_MIN_OFFSET_M = 2.0;
+
+export function computePoleStreetSnapOffsetM(
+  baseRadiusPx: number,
+  effectiveSymbolScale: number,
+  safeScalePxPerM: number,
+): number {
+  const drawnOffsetM =
+    ((baseRadiusPx + POLE_STREET_SNAP_EXTRA_CLEARANCE_PX) *
+      effectiveSymbolScale) /
+    Math.max(0.05, safeScalePxPerM);
+  return Number(
+    Math.max(POLE_STREET_SNAP_MIN_OFFSET_M, drawnOffsetM).toFixed(3),
+  );
+}
+
 /**
  * Calcula as novas posições UTM e Lat/Lng para alinhar (encostar perpendicularmente)
  * postes selecionados (ou todos os postes do croqui) à linha de rua/meio-fio mais próxima.

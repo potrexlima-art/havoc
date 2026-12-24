@@ -27,6 +27,7 @@ import {
   type DriveCatalogIndex,
   type DriveConflictInfo,
   type DriveExportQueueRecord,
+  type DriveExportSubfolder,
   type DriveOfflineQueueCounts,
   type DriveProjectSyncStatus,
   type DriveSyncMetaRecord,
@@ -37,6 +38,7 @@ import {
   downloadBinaryFile,
   downloadJsonFile,
   ensureDriveWorkspaceStructure,
+  ensureFolder,
   ensureSurveyFolderStructure,
   findFileInFolder,
   listFilesInFolder,
@@ -1734,6 +1736,26 @@ export async function clearLocalProjectCache(
   return result;
 }
 
+export function resolveDriveExportSubfolder(
+  filename: string,
+  explicitSubfolder?: DriveExportSubfolder,
+): DriveExportSubfolder {
+  if (explicitSubfolder) return explicitSubfolder;
+  const f = (filename || '').toLowerCase();
+  if (/\.(kmz|kml|dxf)$/i.test(f)) return 'KMZ';
+  if (/\.(jpe?g|png|webp)$/i.test(f) || /^(22_)?fotos_/i.test(f)) return 'Fotos';
+  if (/\.(csv|xlsx|docx|havoc)$/i.test(f)) return 'Relatorios';
+  if (
+    /\.pdf$/i.test(f) &&
+    /(croqui|ramais|ramal|afastamento|prordr|ferrovia|der_dnit|der-dnit|travessia|paralelismo|fly_tap|fly-tap|corte_tecnico|corte-tecnico|dossie_travessias)/i.test(
+      f,
+    )
+  ) {
+    return 'Croqui';
+  }
+  return 'Relatorios';
+}
+
 export async function enqueueOrUploadExportToDrive(
   params: {
     projectId: string;
@@ -1741,11 +1763,13 @@ export async function enqueueOrUploadExportToDrive(
     filename: string;
     blob: Blob;
     mimeType: string;
+    subfolder?: DriveExportSubfolder;
   },
   api?: DriveApiOptions,
 ): Promise<'UPLOADED' | 'QUEUED_PENDING'> {
   const { projectId, projectName, filename, blob, mimeType } = params;
   const safeName = (filename || 'exportacao.bin').replace(/[\\/]+/g, '_');
+  const targetSubfolder = resolveDriveExportSubfolder(safeName, params.subfolder);
 
   let directUploadError = '';
   const tryDirectUpload = api?.fetchImpl || canCallDriveNow();
@@ -1764,9 +1788,14 @@ export async function enqueueOrUploadExportToDrive(
         remoteEntry?.driveFolderId ?? meta?.driveFolderId,
         api,
       );
+      const targetFolderId = await ensureFolder(
+        targetSubfolder,
+        exportacoesFolderId,
+        api,
+      );
       await upsertBinaryFile(
         safeName,
-        exportacoesFolderId,
+        targetFolderId,
         blob,
         mimeType || blob.type || 'application/octet-stream',
         undefined,
@@ -1791,6 +1820,7 @@ export async function enqueueOrUploadExportToDrive(
         projectId,
         projectName,
         filename: safeName,
+        subfolder: targetSubfolder,
         mimeType: mimeType || blob.type || 'application/octet-stream',
         sizeBytes: blob.size,
         blob: new Blob([]),
@@ -1801,7 +1831,7 @@ export async function enqueueOrUploadExportToDrive(
       await db.driveExportQueue.put(uploadedRec);
       await loadDriveLocalState();
       emitOverview({
-        lastSyncMessage: `"${safeName}" enviado para exportacoes/ no Google Drive!`,
+        lastSyncMessage: `"${safeName}" enviado para exportacoes/${targetSubfolder}/ no Google Drive!`,
         lastSyncError: '',
       });
       return 'UPLOADED';
@@ -1827,6 +1857,7 @@ export async function enqueueOrUploadExportToDrive(
         ...existingPending,
         projectName,
         filename: safeName,
+        subfolder: targetSubfolder,
         mimeType: resolvedMime,
         sizeBytes: blob.size,
         blob,
@@ -1839,6 +1870,7 @@ export async function enqueueOrUploadExportToDrive(
         projectId,
         projectName,
         filename: safeName,
+        subfolder: targetSubfolder,
         mimeType: resolvedMime,
         sizeBytes: blob.size,
         blob,
@@ -1946,9 +1978,18 @@ export async function flushPendingDriveSyncNow(api?: DriveApiOptions): Promise<{
           remoteEntry?.driveFolderId ?? meta?.driveFolderId,
           api,
         );
+        const targetSubfolder = resolveDriveExportSubfolder(
+          item.filename,
+          item.subfolder,
+        );
+        const targetFolderId = await ensureFolder(
+          targetSubfolder,
+          exportacoesFolderId,
+          api,
+        );
         await upsertBinaryFile(
           item.filename,
-          exportacoesFolderId,
+          targetFolderId,
           item.blob,
           item.mimeType,
           undefined,

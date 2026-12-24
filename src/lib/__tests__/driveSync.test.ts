@@ -11,6 +11,7 @@ import {
   computeProjectDriveStatus,
   getAutoSyncFieldEnabled,
   getDriveOfflineQueueCounts,
+  resolveDriveExportSubfolder,
   setAutoSyncFieldEnabled,
 } from '../driveSyncService';
 import {
@@ -486,34 +487,59 @@ describe('Google Drive Sync (Havoc Teste)', () => {
 
     const tasks = planCompletionExportTasks(populated, { projectId: 'proj-full' });
     const ids = tasks.map((t) => t.id);
+    const byId = new Map(tasks.map((t) => [t.id, t]));
 
-    expect(ids).toContain('croqui-white-a4');
-    expect(ids).toContain('croqui-sat-a4');
-    expect(ids).toContain('relatorio-quantitativo');
-    expect(ids).toContain('relatorio-geral');
-    expect(ids).toContain('planilha-csv');
-    expect(ids).toContain('planilha-xlsx');
-    expect(ids).toContain('memorial-docx');
-    expect(ids).toContain('cad-dxf');
-    expect(ids).toContain('mapa-kml');
-    expect(ids).toContain('mapa-kmz');
-    expect(ids).toContain('prordr-pdf');
-    expect(ids).toContain('prordr-csv');
-    expect(ids).toContain('travessia-lt-1');
-    expect(ids).toContain('paralelismo-lt-1');
-    expect(ids).toContain('travessia-mtbt-1');
-    expect(ids).toContain('faixa-der-dnit-1');
-    expect(ids).toContain('dossie-travessias');
-    expect(ids).toContain('ferrovia-1');
-    expect(ids).toContain('afastamento-predial-pdf');
-    expect(ids).toContain('afastamento-prancha-1');
-    expect(ids).toContain('podas-pdf');
-    expect(ids).toContain('podas-kml');
-    expect(ids).toContain('podas-zip');
-    expect(ids).toContain('caderno-postes-pdf');
-    expect(ids).toContain('fotos-zip');
-    expect(ids).toContain('pacote-completo-zip');
-    expect(ids).toContain('backup-havoc');
+    expect(ids).toContain('croqui-white-1000');
+    expect(ids).toContain('croqui-sat-1000');
+    expect(ids).toContain('croqui-white-500');
+    expect(ids).toContain('croqui-sat-500');
+    expect(byId.get('croqui-white-1000')?.filename).toBe('Croqui_Fundo_Branco_1-1000.pdf');
+    expect(byId.get('croqui-sat-1000')?.filename).toBe('Croqui_Satelite_1-1000.pdf');
+    expect(byId.get('croqui-white-500')?.filename).toBe('Croqui_Fundo_Branco_1-500.pdf');
+    expect(byId.get('croqui-sat-500')?.filename).toBe('Croqui_Satelite_1-500.pdf');
+    expect(byId.get('croqui-white-1000')?.subfolder).toBe('Croqui');
+    expect(byId.get('croqui-sat-1000')?.subfolder).toBe('Croqui');
+    expect(byId.get('croqui-white-500')?.subfolder).toBe('Croqui');
+    expect(byId.get('croqui-sat-500')?.subfolder).toBe('Croqui');
+
+    expect(byId.get('relatorio-quantitativo')?.subfolder).toBe('Relatorios');
+    expect(byId.get('relatorio-geral')?.subfolder).toBe('Relatorios');
+    expect(byId.get('planilha-csv')?.subfolder).toBe('Relatorios');
+    expect(byId.get('planilha-xlsx')?.subfolder).toBe('Relatorios');
+    expect(byId.get('memorial-docx')?.subfolder).toBe('Relatorios');
+    expect(byId.get('cad-dxf')?.subfolder).toBe('KMZ');
+    expect(byId.get('mapa-kml')?.subfolder).toBe('KMZ');
+    expect(byId.get('mapa-kmz')?.subfolder).toBe('KMZ');
+    expect(byId.get('prordr-pdf')?.subfolder).toBe('Croqui');
+    expect(byId.get('prordr-csv')?.subfolder).toBe('Relatorios');
+    expect(byId.get('travessia-lt-1')?.subfolder).toBe('Croqui');
+    expect(byId.get('paralelismo-lt-1')?.subfolder).toBe('Croqui');
+    expect(byId.get('travessia-mtbt-1')?.subfolder).toBe('Croqui');
+    expect(byId.get('faixa-der-dnit-1')?.subfolder).toBe('Croqui');
+    expect(byId.get('dossie-travessias')?.subfolder).toBe('Croqui');
+    expect(byId.get('ferrovia-1')?.subfolder).toBe('Croqui');
+    expect(byId.get('afastamento-predial-pdf')?.subfolder).toBe('Croqui');
+    expect(byId.get('afastamento-prancha-1')?.subfolder).toBe('Croqui');
+    expect(byId.get('podas-pdf')?.subfolder).toBe('Relatorios');
+    expect(byId.get('podas-kml')?.subfolder).toBe('KMZ');
+    expect(byId.get('podas-zip')?.subfolder).toBe('Relatorios');
+    expect(byId.get('caderno-postes-pdf')?.subfolder).toBe('Relatorios');
+    expect(byId.get('fotos-zip')?.subfolder).toBe('Fotos');
+    expect(byId.get('foto-midia-1')?.filename).toBe('PT-001_01.jpg');
+    expect(byId.get('foto-midia-1')?.subfolder).toBe('Fotos');
+    expect(byId.get('pacote-completo-zip')?.subfolder).toBe('Relatorios');
+    expect(byId.get('backup-havoc')?.subfolder).toBe('Relatorios');
+
+    expect(resolveDriveExportSubfolder('Croqui_Satelite_1-500.pdf')).toBe('Croqui');
+    expect(resolveDriveExportSubfolder('21_Relatorio_Ramais_Obra.pdf')).toBe('Croqui');
+    expect(resolveDriveExportSubfolder('14_Travessia_MT_BT_1_FlyTap.pdf')).toBe('Croqui');
+    expect(resolveDriveExportSubfolder('06_Planilha_Levantamento_Obra.xlsx')).toBe('Relatorios');
+    expect(resolveDriveExportSubfolder('07_Memorial_Descritivo_Obra.docx')).toBe('Relatorios');
+    expect(resolveDriveExportSubfolder('08_Levantamento_Obra_UTM23S.dxf')).toBe('KMZ');
+    expect(resolveDriveExportSubfolder('10_Levantamento_Obra.kmz')).toBe('KMZ');
+    expect(resolveDriveExportSubfolder('09_Levantamento_Obra.kml')).toBe('KMZ');
+    expect(resolveDriveExportSubfolder('PT-001_Geral.jpg')).toBe('Fotos');
+    expect(resolveDriveExportSubfolder('22_Fotos_Obra.zip')).toBe('Fotos');
 
     // Empty optional modules must NOT be scheduled
     expect(ids).not.toContain('corte-tecnico-1');

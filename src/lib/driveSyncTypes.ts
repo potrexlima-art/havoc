@@ -81,11 +81,20 @@ export interface DriveOfflineQueueCounts {
   totalPendingItems: number;
 }
 
+export type DriveExportSubfolder = 'Croqui' | 'Relatorios' | 'KMZ' | 'Fotos';
+export const DRIVE_EXPORT_SUBFOLDERS: readonly DriveExportSubfolder[] = [
+  'Croqui',
+  'Relatorios',
+  'KMZ',
+  'Fotos',
+] as const;
+
 export interface DriveExportQueueRecord {
   id: string;
   projectId: string;
   projectName: string;
   filename: string;
+  subfolder?: DriveExportSubfolder;
   mimeType: string;
   sizeBytes: number;
   blob: Blob;
@@ -111,6 +120,7 @@ export interface DriveExportArtifact {
   projectId: string;
   projectName: string;
   filename: string;
+  subfolder?: DriveExportSubfolder;
   blob: Blob;
   mimeType: string;
   sizeBytes: number;

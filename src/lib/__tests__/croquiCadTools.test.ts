@@ -4,10 +4,13 @@ import {
   computeCrosshairRulerTelemetry,
   computeNearestStreetAngleDeg,
   computeParallelPolylineUtm,
+  computePoleStreetSnapOffsetM,
   computeSnapPolesToStreetUpdates,
   CroquiHistoryManager,
   findMagneticSnapUtm,
   MAX_CROQUI_HISTORY,
+  POLE_STREET_SNAP_EXTRA_CLEARANCE_PX,
+  POLE_STREET_SNAP_MIN_OFFSET_M,
   projectPointToNearestStreetUtm,
 } from '../croquiCadTools';
 import {
@@ -610,5 +613,11 @@ describe('croquiCadTools: Parallel Curb, Snap, Street Alignment, Auto-Labels & H
     expect(all).toHaveLength(2);
     expect(all[1].easting).toBeCloseTo(600030, 2);
     expect(all[1].northing).toBeCloseTo(7790000, 2);
+
+    // Offset visual extra (+6 px) e mínimo em metros (2.0 m) para "Encostar na Rua"
+    expect(POLE_STREET_SNAP_EXTRA_CLEARANCE_PX).toBe(6);
+    expect(POLE_STREET_SNAP_MIN_OFFSET_M).toBe(2.0);
+    expect(computePoleStreetSnapOffsetM(9, 1, 20)).toBe(2.0);
+    expect(computePoleStreetSnapOffsetM(9, 1, 5)).toBeCloseTo(3.0, 3);
   });
 });

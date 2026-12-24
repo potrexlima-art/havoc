@@ -118,6 +118,7 @@ import {
   computeNearestStreetAngleDeg,
   computeParallelPolylineUtm,
   CroquiHistoryManager,
+  computePoleStreetSnapOffsetM,
   computeSnapPolesToStreetUpdates,
   findMagneticSnapUtm,
   type MagneticSnapResult,
@@ -3797,8 +3798,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     const resolvePoleRadiusM = (pt: SurveyPoint): number => {
       const baseRadiusPx =
         pt.poleType === 'MADEIRA' ? 8.5 : CALIBRATED_POLE_OUTER_RADIUS_PX;
-      const drawnRadiusPx = baseRadiusPx * effectiveSymbolScale;
-      return Number((drawnRadiusPx / safeScalePxPerM).toFixed(3));
+      return computePoleStreetSnapOffsetM(
+        baseRadiusPx,
+        effectiveSymbolScale,
+        safeScalePxPerM,
+      );
     };
     const updates = computeSnapPolesToStreetUpdates(
       points,
