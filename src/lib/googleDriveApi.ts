@@ -51,32 +51,83 @@ export function buildSurveyDriveFolderName(
   return `${safeName || 'servico'}__${safeId}`;
 }
 
+const DRIVE_METADATA_TIMEOUT_MS = 30_000;
+const DRIVE_TRANSFER_TIMEOUT_MS = 90_000;
+
+function resolveDriveFetch(opts?: DriveApiOptions): typeof fetch {
+  if (opts?.fetchImpl) return opts.fetchImpl;
+  if (typeof window !== 'undefined') {
+    const webFetch = (
+      window as unknown as { CapacitorWebFetch?: typeof fetch }
+    ).CapacitorWebFetch;
+    if (typeof webFetch === 'function') {
+      // Bypass CapacitorHttp proxy on Android so multipart/related Blob uploads work reliably.
+      return webFetch.bind(window);
+    }
+  }
+  return fetch;
+}
+
+async function fetchWithTimeout(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchFn(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (
+      (err instanceof DOMException && err.name === 'AbortError') ||
+      (err instanceof Error && err.name === 'AbortError')
+    ) {
+      throw new Error(
+        `Tempo esgotado (${Math.round(timeoutMs / 1000)}s) na comunicação com o Google Drive.`,
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function driveFetch(
   url: string,
   init: RequestInit,
   opts?: DriveApiOptions,
   allowRetry = true,
 ): Promise<Response> {
-  const fetchFn = opts?.fetchImpl ?? fetch;
+  const fetchFn = resolveDriveFetch(opts);
   const tokenFn = opts?.getToken ?? getValidDriveAccessToken;
+  const timeoutMs =
+    url.startsWith(DRIVE_UPLOAD_BASE) || url.includes('alt=media')
+      ? DRIVE_TRANSFER_TIMEOUT_MS
+      : DRIVE_METADATA_TIMEOUT_MS;
   const token = await tokenFn({ forceRefresh: false });
 
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${token}`);
 
-  const res = await fetchFn(url, { ...init, headers });
+  const res = await fetchWithTimeout(fetchFn, url, { ...init, headers }, timeoutMs);
   if (res.status === 401 && allowRetry) {
     try {
       const refreshed = await tokenFn({ forceRefresh: true });
       const retryHeaders = new Headers(init.headers);
       retryHeaders.set('Authorization', `Bearer ${refreshed}`);
-      const retryRes = await fetchFn(url, { ...init, headers: retryHeaders });
+      const retryRes = await fetchWithTimeout(
+        fetchFn,
+        url,
+        { ...init, headers: retryHeaders },
+        timeoutMs,
+      );
       if (retryRes.status === 401) {
-        markDriveTokenExpired();
+        markDriveTokenExpired('Token Google expirado (HTTP 401). Reconecte sua conta.');
       }
       return retryRes;
     } catch {
-      markDriveTokenExpired();
+      markDriveTokenExpired('Token Google expirado (HTTP 401). Reconecte sua conta.');
       return res;
     }
   }
@@ -87,11 +138,26 @@ async function throwDriveError(res: Response, action: string): Promise<never> {
   let detail = '';
   try {
     const txt = await res.text();
-    detail = txt ? ` — ${txt.slice(0, 220)}` : '';
+    if (txt) {
+      try {
+        const parsed = JSON.parse(txt) as {
+          error?: { message?: string; status?: string };
+        };
+        const apiMsg = parsed?.error?.message;
+        const apiStatus = parsed?.error?.status;
+        if (apiMsg) {
+          detail = ` — ${apiStatus ? `${apiStatus}: ` : ''}${apiMsg}`;
+        } else {
+          detail = ` — ${txt.slice(0, 260)}`;
+        }
+      } catch {
+        detail = ` — ${txt.slice(0, 260)}`;
+      }
+    }
   } catch {
     detail = '';
   }
-  throw new Error(`Google Drive (${action}) falhou [${res.status}]${detail}`);
+  throw new Error(`Google Drive (${action}) falhou [HTTP ${res.status}]${detail}`);
 }
 
 export async function findFileInFolder(

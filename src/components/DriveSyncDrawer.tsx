@@ -221,9 +221,9 @@ export const DriveSyncDrawer: React.FC<DriveSyncDrawerProps> = ({
             </div>
           </div>
 
-          {(errMsg || auth.lastError) && (
-            <div className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-[11px] text-rose-300">
-              {errMsg || auth.lastError}
+          {(errMsg || auth.lastError || overview.lastSyncError) && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-[11px] text-rose-300 break-words">
+              {errMsg || auth.lastError || overview.lastSyncError}
             </div>
           )}
 
@@ -327,12 +327,27 @@ export const DriveSyncDrawer: React.FC<DriveSyncDrawerProps> = ({
                 {pendingExports.map((q) => (
                   <div
                     key={q.id}
-                    className="flex items-center justify-between text-[10px] border border-amber-500/30 bg-amber-500/10 rounded px-2 py-1"
+                    className={`text-[10px] border rounded px-2 py-1 space-y-0.5 ${
+                      q.errorMessage
+                        ? 'border-rose-500/40 bg-rose-500/10'
+                        : 'border-amber-500/30 bg-amber-500/10'
+                    }`}
                   >
-                    <span className="truncate">{q.filename}</span>
-                    <span className="font-bold text-amber-300 shrink-0 ml-2">
-                      Pendente
-                    </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate">{q.filename}</span>
+                      <span
+                        className={`font-bold shrink-0 ${
+                          q.errorMessage ? 'text-rose-300' : 'text-amber-300'
+                        }`}
+                      >
+                        {q.errorMessage ? 'Erro' : 'Pendente'}
+                      </span>
+                    </div>
+                    {q.errorMessage && (
+                      <div className="text-[9.5px] text-rose-200 break-words">
+                        {q.errorMessage}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

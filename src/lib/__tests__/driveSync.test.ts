@@ -527,4 +527,30 @@ describe('Google Drive Sync (Havoc Teste)', () => {
       tasks.map((t) => t.filename),
     );
   });
+
+  it('prefers window.CapacitorWebFetch and surfaces structured Drive API HTTP errors', async () => {
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    let usedCapacitorWebFetch = false;
+    (globalThis as { window?: unknown }).window = {
+      CapacitorWebFetch: async () => {
+        usedCapacitorWebFetch = true;
+        return new Response(
+          JSON.stringify({
+            error: { status: 'PERMISSION_DENIED', message: 'Google Drive API disabled' },
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    };
+    try {
+      await expect(
+        ensureDriveWorkspaceStructure({
+          getToken: async () => 'fake-token',
+        }),
+      ).rejects.toThrow(/HTTP 403.*PERMISSION_DENIED.*Google Drive API disabled/);
+      expect(usedCapacitorWebFetch).toBe(true);
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  });
 });

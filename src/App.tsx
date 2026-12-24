@@ -3688,8 +3688,12 @@ export function App() {
           )}
           driveHasError={Boolean(
             driveAuth.lastError ||
+              driveOverview.lastSyncError ||
               Object.values(driveOverview.metas).some((m) =>
                 Boolean(m.lastError),
+              ) ||
+              driveOverview.exportQueue.some(
+                (q) => q.status === 'PENDING' && Boolean(q.errorMessage),
               ),
           )}
           driveIsSyncing={driveOverview.isSyncing || driveOverview.isRefreshingCatalog}
@@ -4417,11 +4421,21 @@ export function App() {
             }}
             onDriveSyncNow={async () => {
               const res = await flushPendingDriveSyncNow();
-              showToast(
-                res.conflicts > 0
-                  ? `Sincronização: ${res.conflicts} conflito(s) detectado(s).`
-                  : `Sincronizado: ${res.uploadedProjects} projeto(s), ${res.uploadedExports} exportação(ões).`,
-              );
+              if (res.skippedReason) {
+                showToast(res.skippedReason);
+              } else if (res.errors.length > 0) {
+                showToast(`Falha no Google Drive: ${res.errors[0]}`);
+              } else if (res.conflicts > 0) {
+                showToast(
+                  `Sincronização: ${res.conflicts} conflito(s) detectado(s).`,
+                );
+              } else if (res.uploadedProjects === 0 && res.uploadedExports === 0) {
+                showToast('Tudo já está sincronizado com o Google Drive.');
+              } else {
+                showToast(
+                  `Sincronizado: ${res.uploadedProjects} projeto(s), ${res.uploadedExports} exportação(ões).`,
+                );
+              }
             }}
             onDriveRefreshCatalog={async () => {
               const list = await refreshDriveCatalog();
@@ -4962,11 +4976,21 @@ export function App() {
         }}
         onSyncNow={async () => {
           const res = await flushPendingDriveSyncNow();
-          showToast(
-            res.conflicts > 0
-              ? `Sincronização: ${res.conflicts} conflito(s) detectado(s).`
-              : `Sincronizado: ${res.uploadedProjects} projeto(s), ${res.uploadedExports} exportação(ões).`,
-          );
+          if (res.skippedReason) {
+            showToast(res.skippedReason);
+          } else if (res.errors.length > 0) {
+            showToast(`Falha no Google Drive: ${res.errors[0]}`);
+          } else if (res.conflicts > 0) {
+            showToast(
+              `Sincronização: ${res.conflicts} conflito(s) detectado(s).`,
+            );
+          } else if (res.uploadedProjects === 0 && res.uploadedExports === 0) {
+            showToast('Tudo já está sincronizado com o Google Drive.');
+          } else {
+            showToast(
+              `Sincronizado: ${res.uploadedProjects} projeto(s), ${res.uploadedExports} exportação(ões).`,
+            );
+          }
         }}
         onRefreshCatalog={async () => {
           const list = await refreshDriveCatalog();

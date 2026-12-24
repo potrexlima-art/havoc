@@ -231,6 +231,7 @@ let overview: DriveSyncOverviewState = {
   isSyncing: false,
   activeConflict: null,
   lastSyncMessage: '',
+  lastSyncError: '',
 };
 
 const overviewListeners = new Set<(state: DriveSyncOverviewState) => void>();
@@ -319,12 +320,12 @@ async function loadOrInitRemoteIndex(
 }
 
 export async function refreshDriveCatalog(
-  opts?: DriveApiOptions,
+  opts?: DriveApiOptions & { throwOnError?: boolean },
 ): Promise<DriveCatalogEntry[]> {
   if (!opts?.fetchImpl && !canCallDriveNow()) {
     return overview.catalog;
   }
-  emitOverview({ isRefreshingCatalog: true, lastSyncMessage: '' });
+  emitOverview({ isRefreshingCatalog: true, lastSyncMessage: '', lastSyncError: '' });
   try {
     const { projectsFolderId } = await ensureDriveWorkspaceStructure(opts);
     const { index } = await loadOrInitRemoteIndex(projectsFolderId, opts);
@@ -390,16 +391,22 @@ export async function refreshDriveCatalog(
       metas: metasObj,
       isRefreshingCatalog: false,
       lastCatalogRefreshAt: new Date().toISOString(),
+      lastSyncError: '',
       ...(firstConflict ? { activeConflict: firstConflict } : {}),
     });
     return entries;
   } catch (err) {
+    const errMsg =
+      err instanceof Error ? err.message : 'Erro ao atualizar lista do Drive.';
     emitOverview({
       isRefreshingCatalog: false,
-      lastSyncMessage:
-        err instanceof Error ? err.message : 'Erro ao atualizar lista do Drive.',
+      lastSyncMessage: `Catálogo: ${errMsg}`,
+      lastSyncError: `Catálogo: ${errMsg}`,
     });
+    if (opts?.throwOnError) throw err;
     return overview.catalog;
+  } finally {
+    emitOverview({ isRefreshingCatalog: false });
   }
 }
 
@@ -521,9 +528,14 @@ export interface UploadProjectResult {
 
 export async function uploadProjectToDrive(
   projectId: string,
-  opts?: { forceOverwrite?: boolean; api?: DriveApiOptions },
+  opts?: {
+    forceOverwrite?: boolean;
+    api?: DriveApiOptions;
+    manageSyncingFlag?: boolean;
+  },
 ): Promise<UploadProjectResult> {
   const api = opts?.api;
+  const manageSyncingFlag = opts?.manageSyncingFlag !== false;
   if (!api?.fetchImpl && !canCallDriveNow()) {
     await markProjectLocalEdit(projectId, { skipDebounce: true });
     return { status: 'QUEUED_OFFLINE' };
@@ -536,7 +548,15 @@ export async function uploadProjectToDrive(
   const existingMeta = await db.driveSyncMeta.get(projectId);
   const localBaseVersion = existingMeta?.baseVersion ?? 0;
 
-  emitOverview({ isSyncing: true, lastSyncMessage: `Sincronizando "${project.name}"...` });
+  if (manageSyncingFlag) {
+    emitOverview({
+      isSyncing: true,
+      lastSyncMessage: `Sincronizando "${project.name}"...`,
+      lastSyncError: '',
+    });
+  } else {
+    emitOverview({ lastSyncMessage: `Sincronizando "${project.name}"...` });
+  }
 
   try {
     const { projectsFolderId, surveysFolderId } =
@@ -577,7 +597,7 @@ export async function uploadProjectToDrive(
         };
         await db.driveSyncMeta.put(conflictMeta);
         emitOverview({
-          isSyncing: false,
+          ...(manageSyncingFlag ? { isSyncing: false } : {}),
           metas: { ...overview.metas, [projectId]: conflictMeta },
           activeConflict: conflict,
           lastSyncMessage: `Conflito detectado em "${project.name}" (versão mais recente no Drive).`,
@@ -655,7 +675,12 @@ export async function uploadProjectToDrive(
       if (!dataUrl) return;
       const blob = dataUrlToBlob(dataUrl, 'image/jpeg');
       totalMediaBytes += blob.size;
-      await upsertBinaryFile(cleanName, midiasFolderId, blob, blob.type, undefined, api);
+      try {
+        await upsertBinaryFile(cleanName, midiasFolderId, blob, blob.type, undefined, api);
+      } catch (photoErr) {
+        const msg = photoErr instanceof Error ? photoErr.message : String(photoErr);
+        throw new Error(`Upload foto midias/${cleanName}: ${msg}`);
+      }
       existingMediaNames.add(cleanKey);
       confirmedUploadedNames.add(cleanKey);
     };
@@ -743,11 +768,12 @@ export async function uploadProjectToDrive(
     emitOverview({
       catalog: nextProjects,
       metas: { ...overview.metas, [projectId]: syncedMeta },
-      isSyncing: false,
+      ...(manageSyncingFlag ? { isSyncing: false } : {}),
       ...(overview.activeConflict?.projectId === projectId
         ? { activeConflict: null }
         : {}),
       lastSyncMessage: `"${project.name}" sincronizado (v${nextVersion})!`,
+      lastSyncError: '',
     });
     return { status: 'SYNCED', version: nextVersion };
   } catch (err) {
@@ -774,11 +800,16 @@ export async function uploadProjectToDrive(
     };
     await db.driveSyncMeta.put(failedMeta);
     emitOverview({
-      isSyncing: false,
+      ...(manageSyncingFlag ? { isSyncing: false } : {}),
       metas: { ...overview.metas, [projectId]: failedMeta },
       lastSyncMessage: `Falha ao sincronizar "${project.name}": ${errMsg}`,
+      lastSyncError: errMsg,
     });
     return { status: 'ERROR', error: errMsg };
+  } finally {
+    if (manageSyncingFlag) {
+      emitOverview({ isSyncing: false });
+    }
   }
 }
 
@@ -980,6 +1011,7 @@ export async function enqueueOrUploadExportToDrive(
   const { projectId, projectName, filename, blob, mimeType } = params;
   const safeName = (filename || 'exportacao.bin').replace(/[\\/]+/g, '_');
 
+  let directUploadError = '';
   const tryDirectUpload = api?.fetchImpl || canCallDriveNow();
   if (tryDirectUpload) {
     try {
@@ -1034,10 +1066,11 @@ export async function enqueueOrUploadExportToDrive(
       await loadDriveLocalState();
       emitOverview({
         lastSyncMessage: `"${safeName}" enviado para exportacoes/ no Google Drive!`,
+        lastSyncError: '',
       });
       return 'UPLOADED';
-    } catch {
-      // Fall through to offline queue
+    } catch (err) {
+      directUploadError = err instanceof Error ? err.message : String(err);
     }
   }
 
@@ -1062,7 +1095,7 @@ export async function enqueueOrUploadExportToDrive(
         sizeBytes: blob.size,
         blob,
         status: 'PENDING',
-        errorMessage: undefined,
+        errorMessage: directUploadError || undefined,
         createdAt: nowIso,
       }
     : {
@@ -1074,12 +1107,16 @@ export async function enqueueOrUploadExportToDrive(
         sizeBytes: blob.size,
         blob,
         status: 'PENDING',
+        errorMessage: directUploadError || undefined,
         createdAt: nowIso,
       };
   await db.driveExportQueue.put(queuedRec);
   await loadDriveLocalState();
   emitOverview({
-    lastSyncMessage: `"${safeName}" salvo na fila Pendente de envio para o Drive.`,
+    lastSyncMessage: directUploadError
+      ? `Falha ao enviar "${safeName}": ${directUploadError}`
+      : `"${safeName}" salvo na fila Pendente de envio para o Drive.`,
+    ...(directUploadError ? { lastSyncError: directUploadError } : {}),
   });
   return 'QUEUED_PENDING';
 }
@@ -1088,24 +1125,68 @@ export async function flushPendingDriveSyncNow(api?: DriveApiOptions): Promise<{
   uploadedProjects: number;
   conflicts: number;
   uploadedExports: number;
+  failedProjects: number;
+  failedExports: number;
+  errors: string[];
+  skippedReason?: string;
 }> {
   if (!api?.fetchImpl && !canCallDriveNow()) {
-    return { uploadedProjects: 0, conflicts: 0, uploadedExports: 0 };
+    const auth = getDriveAuthState();
+    const skippedReason = !isOnlineNow()
+      ? 'Sem internet — itens mantidos na fila offline.'
+      : !auth.signedIn
+        ? 'Google Drive desconectado — faça login para sincronizar.'
+        : 'Sessão Google expirada — toque em Conectar conta Google.';
+    emitOverview({
+      isSyncing: false,
+      lastSyncMessage: skippedReason,
+      ...(auth.tokenExpired ? { lastSyncError: skippedReason } : {}),
+    });
+    return {
+      uploadedProjects: 0,
+      conflicts: 0,
+      uploadedExports: 0,
+      failedProjects: 0,
+      failedExports: 0,
+      errors: [],
+      skippedReason,
+    };
   }
-  emitOverview({ isSyncing: true, lastSyncMessage: 'Sincronizando fila pendente...' });
+  emitOverview({
+    isSyncing: true,
+    lastSyncMessage: 'Sincronizando fila pendente...',
+    lastSyncError: '',
+  });
   let uploadedProjects = 0;
   let conflicts = 0;
   let uploadedExports = 0;
+  let failedProjects = 0;
+  let failedExports = 0;
+  const errors: string[] = [];
 
   try {
-    await refreshDriveCatalog(api);
+    try {
+      await refreshDriveCatalog({ ...api, throwOnError: true });
+    } catch (catErr) {
+      const catMsg = catErr instanceof Error ? catErr.message : String(catErr);
+      errors.push(`Catálogo: ${catMsg}`);
+    }
 
     const allMetas = await db.driveSyncMeta.toArray();
     for (const m of allMetas) {
       if (!m.localDirty || !m.cachedLocally) continue;
-      const res = await uploadProjectToDrive(m.projectId, { api });
-      if (res.status === 'SYNCED') uploadedProjects += 1;
-      else if (res.status === 'CONFLICT') conflicts += 1;
+      const res = await uploadProjectToDrive(m.projectId, {
+        api,
+        manageSyncingFlag: false,
+      });
+      if (res.status === 'SYNCED') {
+        uploadedProjects += 1;
+      } else if (res.status === 'CONFLICT') {
+        conflicts += 1;
+      } else if (res.status === 'ERROR') {
+        failedProjects += 1;
+        errors.push(res.error || `Erro ao enviar projeto ${m.projectId}.`);
+      }
     }
 
     const pendingExports = await db.driveExportQueue
@@ -1145,9 +1226,12 @@ export async function flushPendingDriveSyncNow(api?: DriveApiOptions): Promise<{
         });
         uploadedExports += 1;
       } catch (err) {
+        const expErr = err instanceof Error ? err.message : String(err);
+        failedExports += 1;
+        errors.push(`Exportação "${item.filename}": ${expErr}`);
         await db.driveExportQueue.update(item.id, {
           status: 'PENDING',
-          errorMessage: err instanceof Error ? err.message : String(err),
+          errorMessage: expErr,
         });
       }
     }
@@ -1155,14 +1239,34 @@ export async function flushPendingDriveSyncNow(api?: DriveApiOptions): Promise<{
     await loadDriveLocalState();
     emitOverview({
       isSyncing: false,
+      lastSyncError: errors.length > 0 ? errors.join(' | ') : '',
       lastSyncMessage:
-        conflicts > 0
-          ? `Sincronização concluída com ${conflicts} conflito(s) aguardando decisão.`
-          : `Sincronização concluída: ${uploadedProjects} projeto(s), ${uploadedExports} exportação(ões).`,
+        errors.length > 0
+          ? `Falha ao sincronizar: ${errors[0]}`
+          : conflicts > 0
+            ? `Sincronização concluída com ${conflicts} conflito(s) aguardando decisão.`
+            : uploadedProjects === 0 && uploadedExports === 0
+              ? 'Tudo já está sincronizado com o Google Drive.'
+              : `Sincronização concluída: ${uploadedProjects} projeto(s), ${uploadedExports} exportação(ões).`,
+    });
+  } catch (fatalErr) {
+    const msg = fatalErr instanceof Error ? fatalErr.message : String(fatalErr);
+    errors.push(msg);
+    emitOverview({
+      isSyncing: false,
+      lastSyncError: msg,
+      lastSyncMessage: `Falha ao sincronizar: ${msg}`,
     });
   } finally {
     emitOverview({ isSyncing: false });
   }
 
-  return { uploadedProjects, conflicts, uploadedExports };
+  return {
+    uploadedProjects,
+    conflicts,
+    uploadedExports,
+    failedProjects,
+    failedExports,
+    errors,
+  };
 }

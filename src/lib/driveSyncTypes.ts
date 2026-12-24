@@ -126,4 +126,5 @@ export interface DriveSyncOverviewState {
   lastCatalogRefreshAt?: string;
   activeConflict?: DriveConflictInfo | null;
   lastSyncMessage?: string;
+  lastSyncError?: string;
 }

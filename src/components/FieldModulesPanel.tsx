@@ -3148,13 +3148,24 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                     )}
                   </div>
 
-                  {(driveCardError || driveAuth.lastError || driveAuth.tokenExpired) && (
-                    <div className="rounded-xl border border-rose-500/50 bg-rose-500/15 px-3 py-2 text-[11px] text-rose-300">
-                      {driveCardError ||
-                        driveAuth.lastError ||
-                        'Token expirado no Google Drive. Seus dados locais estão preservados — toque em "Conectar conta Google" para reconectar.'}
-                    </div>
-                  )}
+                  {(() => {
+                    const driveVisibleError =
+                      driveCardError ||
+                      driveAuth.lastError ||
+                      driveOverview.lastSyncError ||
+                      currentMeta?.lastError ||
+                      driveOverview.exportQueue.find(
+                        (q) => q.status === 'PENDING' && Boolean(q.errorMessage),
+                      )?.errorMessage ||
+                      '';
+                    if (!driveVisibleError && !driveAuth.tokenExpired) return null;
+                    return (
+                      <div className="rounded-xl border border-rose-500/50 bg-rose-500/15 px-3 py-2 text-[11px] text-rose-300 break-words">
+                        {driveVisibleError ||
+                          'Token expirado no Google Drive. Seus dados locais estão preservados — toque em "Conectar conta Google" para reconectar.'}
+                      </div>
+                    );
+                  })()}
 
                   <label className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2.5 cursor-pointer">
                     <div className="space-y-0.5">
