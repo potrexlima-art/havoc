@@ -1,5 +1,6 @@
 import React, { memo, useEffect, useRef, useState } from 'react';
 import {
+  Briefcase,
   Building2,
   CheckCircle2,
   Cloud,
@@ -7,13 +8,12 @@ import {
   Compass,
   Crosshair,
   FolderPlus,
-  Navigation,
+  MapPin,
   Radio,
   Satellite,
   Sun,
   Moon,
   Wifi,
-  WifiOff,
   ChevronDown,
 } from 'lucide-react';
 import type { LiveTelemetry, Project } from '../types/models';
@@ -76,7 +76,7 @@ const LiveGpsStatusPill = memo<{
     <button
       type="button"
       onClick={onOpenRtkConfig}
-      className={`flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border text-[9.5px] sm:text-[11px] font-bold flex-shrink-0 ${
+      className={`inline-flex items-center gap-[4px] px-1.5 sm:px-2 py-1 rounded-full border text-[10px] sm:text-[11px] font-bold flex-shrink-0 whitespace-nowrap ${
         !gpsEnabled
           ? 'bg-slate-800/80 text-slate-400 border-slate-700'
           : fixColor
@@ -184,21 +184,24 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
   const subBg = sunlightMode ? 'bg-slate-100 border-slate-300' : 'bg-slate-900 border-slate-800';
 
   return (
-    <header className={`shrink-0 border-b px-1.5 sm:px-2 py-1 select-none z-30 ${bgClass}`}>
-      {/* Linha 1: Header Principal 100% responsivo em celulares < 480px */}
-      <div className="flex items-center justify-between gap-1 sm:gap-1.5 min-w-0">
-        {/* Brand + Project Selector */}
-        <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-1">
+    <header className={`shrink-0 border-b px-[10px] py-[6px] select-none z-30 ${bgClass}`}>
+      {/* Linha 1: Topbar compacta em linha única sem sobreposição (suporta até 320px) */}
+      <div
+        className="flex items-center justify-between flex-nowrap gap-[6px] overflow-x-auto no-scrollbar"
+        style={{ scrollbarWidth: 'none' }}
+      >
+        {/* Lado esquerdo: H + Serviços (ícone + seta no mobile <= 480px) */}
+        <div className="flex items-center flex-nowrap gap-[6px] flex-shrink-0">
           <div className="flex items-center gap-1.5 flex-shrink-0">
-            <div className="w-5 h-5 sm:w-7 sm:h-7 rounded-lg bg-amber-500 text-slate-950 font-black flex items-center justify-center text-[11px] sm:text-sm shadow flex-shrink-0">
+            <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-amber-500 text-slate-950 font-black flex items-center justify-center text-xs sm:text-sm shadow flex-shrink-0">
               H
             </div>
-            <span className="font-black tracking-wider text-sm hidden sm:inline">
+            <span className="font-black tracking-wider text-sm hidden sm:inline flex-shrink-0">
               HAVOC
             </span>
           </div>
 
-          <div className="relative min-w-0 flex-1 max-w-[96px] min-[400px]:max-w-[118px] sm:max-w-[230px]">
+          <div className="relative hidden min-[481px]:block min-w-0 max-w-[180px] sm:max-w-[230px] flex-shrink-0">
             <select
               aria-label="Projeto ativo"
               disabled={isClientControlledByHost}
@@ -209,7 +212,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
               }
               value={activeProject?.id ?? ''}
               onChange={(e) => onSelectProject(e.target.value)}
-              className={`w-full min-w-0 appearance-none text-[10px] sm:text-xs font-semibold rounded-lg border px-1.5 sm:px-2 py-0.5 sm:py-1 pr-5 sm:pr-6 truncate text-ellipsis focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:opacity-60 disabled:cursor-not-allowed ${subBg}`}
+              className={`w-full min-w-0 appearance-none text-xs font-semibold rounded-lg border px-2 py-1 pr-6 truncate text-ellipsis focus:outline-none focus:ring-2 focus:ring-amber-500 disabled:opacity-60 disabled:cursor-not-allowed ${subBg}`}
             >
               {projects.length === 0 ? (
                 <option value="">Serviços</option>
@@ -221,49 +224,27 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
                 ))
               )}
             </select>
-            <ChevronDown className="w-3 h-3 sm:w-3.5 sm:h-3.5 absolute right-1 sm:right-1.5 top-1/2 -translate-y-1/2 pointer-events-none opacity-60" />
+            <ChevronDown className="w-3.5 h-3.5 absolute right-1.5 top-1/2 -translate-y-1/2 pointer-events-none opacity-60" />
           </div>
 
           <button
             type="button"
             onClick={onOpenServicesManager}
+            aria-label="Serviços"
             title="Gerenciar Meus Serviços / Obras"
-            className="px-1.5 sm:px-2 py-0.5 sm:py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-400 text-[9.5px] sm:text-[11px] font-black flex-shrink-0 hover:bg-amber-500/25 transition whitespace-nowrap"
+            className="inline-flex items-center gap-1 px-2 py-1 sm:py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-400 text-[11px] font-black flex-shrink-0 hover:bg-amber-500/25 transition whitespace-nowrap"
           >
-            <span className="sm:hidden">Serviços</span>
-            <span className="hidden sm:inline">Meus Serviços</span>
+            <Briefcase className="w-3.5 h-3.5 flex-shrink-0" />
+            <span className="hidden min-[481px]:inline">Meus Serviços</span>
+            <ChevronDown className="w-3 h-3 flex-shrink-0 opacity-80" />
           </button>
-
-          {onCompleteService && activeProject && (
-            <button
-              type="button"
-              onClick={onCompleteService}
-              title={
-                activeProject.serviceStatus === 'concluido'
-                  ? 'Serviço marcado como Concluído (clique para gerenciar)'
-                  : 'Salvar e marcar serviço como Concluído'
-              }
-              className={`p-1 sm:px-2 sm:py-1.5 rounded-lg border text-[10px] sm:text-[11px] font-black flex-shrink-0 transition whitespace-nowrap flex items-center gap-1 ${
-                activeProject.serviceStatus === 'concluido'
-                  ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
-                  : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
-              }`}
-            >
-              <CheckCircle2 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
-              <span className="hidden md:inline">
-                {activeProject.serviceStatus === 'concluido'
-                  ? 'Concluído'
-                  : 'Concluir Serviço'}
-              </span>
-            </button>
-          )}
 
           {onOpenLocalSync && (
             <button
               type="button"
               onClick={onOpenLocalSync}
               title="Sincronizar via Wi-Fi Local (Hotspot)"
-              className={`p-1 sm:px-2 sm:py-1.5 rounded-lg border text-[10px] sm:text-[11px] font-black flex-shrink-0 transition whitespace-nowrap flex items-center gap-1 ${
+              className={`hidden sm:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-black flex-shrink-0 transition whitespace-nowrap ${
                 syncRole === 'HOST'
                   ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
                   : syncRole === 'CLIENT'
@@ -271,8 +252,8 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
                     : 'border-sky-500/40 bg-sky-500/15 text-sky-400 hover:bg-sky-500/25'
               }`}
             >
-              <Wifi className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
-              <span className="hidden sm:inline">
+              <Wifi className="w-3.5 h-3.5 flex-shrink-0" />
+              <span>
                 {syncRole === 'HOST'
                   ? 'Host Live'
                   : syncRole === 'CLIENT'
@@ -291,19 +272,44 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
                 ? 'Controlado pelo Host da sessão'
                 : 'Criação rápida de serviço'
             }
-            className={`p-1 sm:p-1.5 rounded-lg border flex-shrink-0 hover:border-amber-500 transition disabled:opacity-40 disabled:cursor-not-allowed ${subBg}`}
+            className={`hidden min-[481px]:inline-flex p-1.5 rounded-lg border flex-shrink-0 hover:border-amber-500 transition disabled:opacity-40 disabled:cursor-not-allowed ${subBg}`}
           >
-            <FolderPlus className="w-3 h-3 sm:w-4 sm:h-4 text-amber-500" />
+            <FolderPlus className="w-4 h-4 text-amber-500 flex-shrink-0" />
           </button>
         </div>
 
-        {/* Status Pills com scroll horizontal suave em telas estreitas */}
-        <div className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap min-w-0 max-w-[40vw] sm:max-w-none">
+        {/* Cápsula central de status: Check verde + GPS + Precisão + Nuvem/Pendências (sem Wi-Fi redundante) */}
+        <div className="flex items-center flex-nowrap gap-[6px] flex-shrink-0">
+          {onCompleteService && activeProject && (
+            <button
+              type="button"
+              onClick={onCompleteService}
+              aria-label="Concluir serviço"
+              title={
+                activeProject.serviceStatus === 'concluido'
+                  ? 'Serviço marcado como Concluído (clique para gerenciar)'
+                  : 'Salvar e marcar serviço como Concluído'
+              }
+              className={`inline-flex items-center gap-1 p-1 sm:px-2 sm:py-1 rounded-full border text-[10px] sm:text-[11px] font-black flex-shrink-0 transition whitespace-nowrap ${
+                activeProject.serviceStatus === 'concluido'
+                  ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
+                  : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20'
+              }`}
+            >
+              <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
+              <span className="hidden md:inline">
+                {activeProject.serviceStatus === 'concluido'
+                  ? 'Concluído'
+                  : 'Concluir'}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             aria-pressed={gpsEnabled}
             onClick={onToggleGpsEnabled}
-            className={`flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border text-[9.5px] sm:text-[11px] font-black flex-shrink-0 transition ${
+            className={`inline-flex items-center gap-[4px] px-2 py-1 rounded-full border text-[10px] sm:text-[11px] font-black flex-shrink-0 transition whitespace-nowrap ${
               gpsEnabled
                 ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/60 hover:bg-emerald-500/30'
                 : 'bg-amber-500/25 text-amber-300 border-amber-400/70 hover:bg-amber-500/35'
@@ -315,13 +321,13 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
             }
           >
             {gpsEnabled ? (
-              <Navigation className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+              <MapPin className="w-3 h-3 flex-shrink-0" />
             ) : (
-              <Building2 className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+              <Building2 className="w-3 h-3 flex-shrink-0" />
             )}
             <span className="sm:hidden">{gpsEnabled ? 'GPS' : 'Off'}</span>
             <span className="hidden sm:inline">
-              {gpsEnabled ? 'GPS: ATIVO' : 'GPS: INATIVO (Modo Escritório)'}
+              {gpsEnabled ? 'GPS: ATIVO' : 'GPS: INATIVO'}
             </span>
           </button>
 
@@ -330,21 +336,6 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
             onOpenRtkConfig={onOpenRtkConfig}
           />
 
-          <span
-            className={`flex items-center gap-1 px-1.5 py-0.5 sm:py-1 rounded-full border text-[10px] font-semibold flex-shrink-0 ${
-              isOnline
-                ? 'border-emerald-500/30 text-emerald-400 bg-emerald-500/10'
-                : 'border-amber-500/40 text-amber-400 bg-amber-500/15'
-            }`}
-            title={isOnline ? 'Conectado (Híbrido)' : 'Modo Offline-First'}
-          >
-            {isOnline ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
-            <span className="hidden md:inline">{isOnline ? 'Online' : 'Offline'}</span>
-          </span>
-        </div>
-
-        {/* Controles sempre visíveis à direita (Google Drive + Tema) */}
-        <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0">
           {onOpenDriveSync && (() => {
             const driveRed = driveHasConflict || driveTokenExpired || driveHasError;
             const driveAmber = !driveRed && driveSignedIn && (driveIsSyncing || drivePendingCount > 0);
@@ -388,37 +379,38 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = memo(({
                           ? `Google Drive: ${driveEmail || 'conectado'}${drivePendingCount > 0 ? ` (${drivePendingCount} pendente(s))` : ' (sincronizado)'}`
                           : 'Conectar ao Google Drive'
                 }
-                className={`flex items-center gap-1 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-full border text-[9.5px] sm:text-[10px] font-bold flex-shrink-0 transition ${btnClass}`}
+                className={`inline-flex items-center gap-[4px] px-1.5 sm:px-2 py-1 rounded-full border text-[10px] font-bold flex-shrink-0 transition whitespace-nowrap ${btnClass}`}
               >
                 <span className={`w-2 h-2 rounded-full flex-shrink-0 ${dotClass}`} />
                 {driveSignedIn && !driveTokenExpired ? (
-                  <Cloud className={`w-3.5 h-3.5 ${driveIsSyncing ? 'animate-pulse' : ''}`} />
+                  <Cloud className={`w-3.5 h-3.5 flex-shrink-0 ${driveIsSyncing ? 'animate-pulse' : ''}`} />
                 ) : (
-                  <CloudOff className="w-3.5 h-3.5" />
+                  <CloudOff className="w-3.5 h-3.5 flex-shrink-0" />
                 )}
                 <span className="hidden sm:inline max-w-[96px] truncate">{label}</span>
                 {drivePendingCount > 0 && !driveRed && (
-                  <span className="px-1 rounded-full bg-amber-500 text-slate-950 font-black text-[9px] leading-tight">
+                  <span className="px-1 rounded-full bg-amber-500 text-slate-950 font-black text-[9px] leading-tight flex-shrink-0">
                     {drivePendingCount}
                   </span>
                 )}
               </button>
             );
           })()}
-
-          <button
-            type="button"
-            onClick={onToggleSunlight}
-            title={sunlightMode ? 'Modo Noturno' : 'Modo Sol (Alto Contraste)'}
-            className={`p-1 sm:p-1.5 rounded-lg border flex-shrink-0 ${subBg}`}
-          >
-            {sunlightMode ? (
-              <Moon className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-700" />
-            ) : (
-              <Sun className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400" />
-            )}
-          </button>
         </div>
+
+        {/* Botão de tema fixo à direita */}
+        <button
+          type="button"
+          onClick={onToggleSunlight}
+          title={sunlightMode ? 'Modo Noturno' : 'Modo Sol (Alto Contraste)'}
+          className={`p-1.5 rounded-lg border flex-shrink-0 ${subBg}`}
+        >
+          {sunlightMode ? (
+            <Moon className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-700 flex-shrink-0" />
+          ) : (
+            <Sun className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400 flex-shrink-0" />
+          )}
+        </button>
       </div>
 
       {/* Linha 2: Coordenadas SIRGAS 23S + Z + Azimute isolado para não re-renderizar o app */}
