@@ -1,12 +1,14 @@
 import { Capacitor } from '@capacitor/core';
+import { Directory, Filesystem } from '@capacitor/filesystem';
 import { db } from '../db/database';
 import {
   deleteProjectCascade,
   duplicateProjectWithData,
   loadIsolatedProjectData,
+  persistIsolatedServiceSnapshot,
   type IsolatedProjectData,
 } from '../db/projectService';
-import type { FieldPhoto, Project } from '../types/models';
+import type { AttachedPhoto, FieldPhoto, Project, PruningRecord } from '../types/models';
 import {
   detectDriveDeviceKind,
   getDriveAuthState,
@@ -15,8 +17,12 @@ import {
   DRIVE_AUTO_SYNC_DEBOUNCE_MS,
   DRIVE_AUTO_SYNC_FIELD_KEY,
   DRIVE_DATA_FILENAME,
+  DRIVE_EXPORTS_SUBFOLDER,
   DRIVE_INDEX_FILENAME,
+  DRIVE_MEDIA_SUBFOLDER,
   DRIVE_ROOT_FOLDER_NAME,
+  type ClearLocalCacheEligibility,
+  type ClearLocalCacheResult,
   type DriveCatalogEntry,
   type DriveCatalogIndex,
   type DriveConflictInfo,
@@ -37,12 +43,13 @@ import {
   upsertBinaryFile,
   upsertJsonFile,
   type DriveApiOptions,
+  type DriveFileMeta,
 } from './googleDriveApi';
 import {
   persistPhotoBytesToMediaDir,
   readPhotoDataUrlFromDisk,
 } from './nativeCameraService';
-import { getPruningPhotos } from './photoAttachments';
+import { getPruningPhotos, normalizePruningPhotos } from './photoAttachments';
 
 const CATALOG_CACHE_KEY = 'havoc_drive_catalog_cache_v1';
 
@@ -813,48 +820,292 @@ export async function uploadProjectToDrive(
   }
 }
 
+const FOLDER_MIME = 'application/vnd.google-apps.folder';
+
+function sanitizeMediaSegment(raw: string, fallback = 'srv'): string {
+  const clean = (raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+  return clean || fallback;
+}
+
+function estimateStringBytes(str: string | undefined): number {
+  if (!str) return 0;
+  try {
+    return new TextEncoder().encode(str).byteLength;
+  } catch {
+    return str.length;
+  }
+}
+
+function sumInlineImagesBytes(value: unknown): number {
+  if (typeof value === 'string') {
+    if (value.startsWith('data:image/')) {
+      const commaIdx = value.indexOf(',');
+      const b64Len = commaIdx >= 0 ? value.length - commaIdx - 1 : value.length;
+      return Math.max(0, Math.floor((b64Len * 3) / 4));
+    }
+    return 0;
+  }
+  if (Array.isArray(value)) {
+    let total = 0;
+    for (const item of value) total += sumInlineImagesBytes(item);
+    return total;
+  }
+  if (value && typeof value === 'object') {
+    let total = 0;
+    for (const v of Object.values(value as Record<string, unknown>)) {
+      total += sumInlineImagesBytes(v);
+    }
+    return total;
+  }
+  return 0;
+}
+
+async function resolveRemoteSurveyFolderForDownload(
+  projectId: string,
+  entry: DriveCatalogEntry | undefined,
+  existingMeta: DriveSyncMetaRecord | undefined,
+  surveysFolderId: string,
+  api?: DriveApiOptions,
+): Promise<{
+  folderId: string;
+  folderName: string;
+  dataFile: DriveFileMeta;
+  midiasFolderId?: string;
+  exportacoesFolderId?: string;
+}> {
+  const candidateIds = Array.from(
+    new Set(
+      [entry?.driveFolderId, existingMeta?.driveFolderId].filter(
+        (v): v is string => Boolean(v && v.trim()),
+      ),
+    ),
+  );
+
+  let foundFolderId = '';
+  let foundFolderName =
+    entry?.folderName ||
+    existingMeta?.driveFolderName ||
+    buildSurveyDriveFolderName(projectId, entry?.nome || projectId);
+  let dataFile: DriveFileMeta | null = null;
+
+  for (const candId of candidateIds) {
+    try {
+      const hit = await findFileInFolder(DRIVE_DATA_FILENAME, candId, api);
+      if (hit?.id) {
+        foundFolderId = candId;
+        dataFile = hit;
+        break;
+      }
+    } catch {
+      // Try next candidate folder
+    }
+  }
+
+  if (!dataFile) {
+    const candidateNames = Array.from(
+      new Set(
+        [
+          entry?.folderName,
+          existingMeta?.driveFolderName,
+          buildSurveyDriveFolderName(projectId, entry?.nome || projectId),
+          projectId,
+          entry?.nome,
+        ].filter((v): v is string => Boolean(v && v.trim())),
+      ),
+    );
+
+    for (const candName of candidateNames) {
+      const folderMeta = await findFileInFolder(candName, surveysFolderId, {
+        ...api,
+        mimeType: FOLDER_MIME,
+      });
+      if (!folderMeta?.id) continue;
+      const hit = await findFileInFolder(DRIVE_DATA_FILENAME, folderMeta.id, api);
+      if (hit?.id) {
+        foundFolderId = folderMeta.id;
+        foundFolderName = folderMeta.name || candName;
+        dataFile = hit;
+        break;
+      }
+    }
+  }
+
+  if (!dataFile) {
+    const subfolders = await listFilesInFolder(surveysFolderId, api);
+    const idLower = projectId.toLowerCase();
+    const safeIdLower = sanitizeMediaSegment(projectId, '').toLowerCase();
+    const safeNameLower = sanitizeMediaSegment(entry?.nome || '', '').toLowerCase();
+    const matchedFolders = subfolders.filter((f) => {
+      if (f.mimeType !== FOLDER_MIME) return false;
+      const n = (f.name || '').toLowerCase();
+      return (
+        n === idLower ||
+        (safeIdLower.length > 0 && n.endsWith(`__${safeIdLower}`)) ||
+        n.endsWith(`__${idLower}`) ||
+        (safeNameLower.length > 0 && n === safeNameLower) ||
+        (safeNameLower.length > 0 && n.startsWith(`${safeNameLower}__`))
+      );
+    });
+    for (const folderMeta of matchedFolders) {
+      const hit = await findFileInFolder(DRIVE_DATA_FILENAME, folderMeta.id, api);
+      if (hit?.id) {
+        foundFolderId = folderMeta.id;
+        foundFolderName = folderMeta.name || foundFolderName;
+        dataFile = hit;
+        break;
+      }
+    }
+  }
+
+  if (!dataFile || !foundFolderId) {
+    throw new Error(
+      `Arquivo dados.json não encontrado no Google Drive para "${entry?.nome || projectId}".`,
+    );
+  }
+
+  const [midiasMeta, exportacoesMeta] = await Promise.all([
+    findFileInFolder(DRIVE_MEDIA_SUBFOLDER, foundFolderId, {
+      ...api,
+      mimeType: FOLDER_MIME,
+    }).catch(() => null),
+    findFileInFolder(DRIVE_EXPORTS_SUBFOLDER, foundFolderId, {
+      ...api,
+      mimeType: FOLDER_MIME,
+    }).catch(() => null),
+  ]);
+
+  return {
+    folderId: foundFolderId,
+    folderName: foundFolderName,
+    dataFile,
+    midiasFolderId: midiasMeta?.id,
+    exportacoesFolderId: exportacoesMeta?.id,
+  };
+}
+
 export async function downloadProjectFromDrive(
   projectId: string,
   api?: DriveApiOptions,
 ): Promise<Project> {
   const entry = overview.catalog.find((e) => e.id === projectId);
   const existingMeta = await db.driveSyncMeta.get(projectId);
-  const folderName = entry?.folderName || existingMeta?.driveFolderName;
-  if (!entry && !folderName) {
+  const folderNameHint = entry?.folderName || existingMeta?.driveFolderName;
+  if (!entry && !folderNameHint) {
     throw new Error('Projeto não encontrado no catálogo do Drive.');
   }
 
   emitOverview({
     isSyncing: true,
-    lastSyncMessage: `Baixando "${entry?.nome || projectId}" do Google Drive...`,
+    lastSyncMessage: 'Baixando dados do serviço...',
+    lastSyncError: '',
   });
 
   try {
     const { surveysFolderId } = await ensureDriveWorkspaceStructure(api);
-    const { folderId, midiasFolderId, exportacoesFolderId } =
-      await ensureSurveyFolderStructure(
-        folderName || buildSurveyDriveFolderName(projectId, entry?.nome || projectId),
-        surveysFolderId,
-        entry?.driveFolderId ?? existingMeta?.driveFolderId,
-        api,
-      );
+    const {
+      folderId,
+      folderName,
+      dataFile,
+      midiasFolderId,
+      exportacoesFolderId,
+    } = await resolveRemoteSurveyFolderForDownload(
+      projectId,
+      entry,
+      existingMeta,
+      surveysFolderId,
+      api,
+    );
 
-    const dataFile = await findFileInFolder(DRIVE_DATA_FILENAME, folderId, api);
-    if (!dataFile?.id) {
-      throw new Error('Arquivo dados.json não encontrado na pasta do projeto no Drive.');
+    let payload: RemoteSurveyDataPayload;
+    try {
+      payload = await downloadJsonFile<RemoteSurveyDataPayload>(dataFile.id, api);
+    } catch (jsonErr) {
+      const jsonMsg = jsonErr instanceof Error ? jsonErr.message : String(jsonErr);
+      if (/JSON|Unexpected end|empty|syntax/i.test(jsonMsg)) {
+        throw new Error(
+          'Arquivo dados.json está vazio ou corrompido no Google Drive.',
+        );
+      }
+      throw jsonErr;
     }
 
-    const payload = await downloadJsonFile<RemoteSurveyDataPayload>(dataFile.id, api);
-    const project = payload.project;
-    const data = payload.data;
+    if (
+      !payload ||
+      typeof payload !== 'object' ||
+      !payload.project ||
+      typeof payload.project !== 'object' ||
+      !payload.data ||
+      typeof payload.data !== 'object'
+    ) {
+      throw new Error(
+        'Arquivo dados.json está vazio ou incompleto no Google Drive.',
+      );
+    }
 
-    // Download media files on demand
-    const mediaFiles = await listFilesInFolder(midiasFolderId, api);
+    const rawProject = payload.project;
+    const rawData = payload.data;
+    const resolvedProjectId = rawProject.id || projectId;
+    const normalizedProject: Project = { ...rawProject, id: resolvedProjectId };
+
+    const withProjectId = <T extends { projectId?: string }>(
+      items: T[] | undefined,
+    ): T[] =>
+      Array.isArray(items)
+        ? items.map((item) => ({ ...item, projectId: resolvedProjectId }))
+        : [];
+
+    const rawAnnotations =
+      rawData.annotations ??
+      (rawData as unknown as { croquiAnnotations?: typeof rawData.annotations })
+        .croquiAnnotations ??
+      [];
+
+    const normalizedPoints = withProjectId(rawData.points);
+    const normalizedSpans = withProjectId(rawData.spans);
+    const normalizedFences = withProjectId(rawData.fences);
+    const normalizedAnnotations = withProjectId(rawAnnotations);
+    const normalizedTracks = withProjectId(rawData.tracks);
+    const normalizedServiceDrops = withProjectId(rawData.serviceDrops);
+    const normalizedClearances = withProjectId(rawData.clearances);
+    const normalizedChatMessages = withProjectId(rawData.chatMessages);
+    const normalizedManualSketches = withProjectId(rawData.manualSketches);
+    const normalizedVectorDrawings = withProjectId(rawData.vectorDrawings);
+    const normalizedTechnicalSections = withProjectId(rawData.technicalSections);
+    const normalizedHighwayOccupations = withProjectId(rawData.highwayOccupations);
+    const normalizedTransmissionCrossings = withProjectId(
+      rawData.transmissionCrossings,
+    );
+    const normalizedCemigBlocks = withProjectId(rawData.cemigBlocks);
+
+    // Download media files on demand (points & prunings)
+    const mediaFiles = midiasFolderId
+      ? await listFilesInFolder(midiasFolderId, api).catch(() => [])
+      : [];
     const mediaByName = new Map(mediaFiles.map((f) => [f.name.toLowerCase(), f]));
+    const manifestByPhotoId = new Map<string, string>();
+    for (const m of payload.mediaManifest ?? []) {
+      if (m?.photoId && m?.fileName) {
+        manifestByPhotoId.set(m.photoId, m.fileName);
+      }
+    }
+
+    const restoredPhotoRefById = new Map<
+      string,
+      { fileName: string; relativePath?: string; localFileUri?: string; displayUrl?: string }
+    >();
     const restoredPhotos: FieldPhoto[] = [];
 
-    for (const ph of data.photos ?? []) {
-      const targetName = (ph.fileName || `POINT_${ph.id}.jpg`).replace(/[\\/]+/g, '_');
+    for (const ph of withProjectId(rawData.photos)) {
+      const targetName = (
+        ph.fileName ||
+        manifestByPhotoId.get(ph.id) ||
+        `POINT_${ph.id}.jpg`
+      ).replace(/[\\/]+/g, '_');
       const remoteMedia = mediaByName.get(targetName.toLowerCase());
       if (remoteMedia?.id) {
         try {
@@ -862,54 +1113,237 @@ export async function downloadProjectFromDrive(
           const dataUrl = await blobToDataUrl(blob);
           if (Capacitor.isNativePlatform()) {
             const saved = await persistPhotoBytesToMediaDir(
-              project.id,
-              project.name,
+              resolvedProjectId,
+              normalizedProject.name,
               targetName,
               dataUrl,
               ph.id,
             );
+            const displayUrl = saved.localFileUri
+              ? Capacitor.convertFileSrc(saved.localFileUri)
+              : '';
             restoredPhotos.push({
               ...ph,
+              projectId: resolvedProjectId,
               fileName: saved.fileName,
               relativePath: saved.relativePath,
               localFileUri: saved.localFileUri,
               dataUrl: '',
+              thumbnailDataUrl: displayUrl,
+            });
+            restoredPhotoRefById.set(ph.id, {
+              fileName: saved.fileName,
+              relativePath: saved.relativePath,
+              localFileUri: saved.localFileUri,
+              displayUrl: displayUrl || undefined,
             });
           } else {
-            restoredPhotos.push({ ...ph, dataUrl });
+            restoredPhotos.push({
+              ...ph,
+              projectId: resolvedProjectId,
+              fileName: targetName,
+              dataUrl,
+              thumbnailDataUrl: dataUrl,
+              localFileUri: undefined,
+            });
+            restoredPhotoRefById.set(ph.id, {
+              fileName: targetName,
+              relativePath: ph.relativePath,
+              displayUrl: dataUrl,
+            });
           }
           continue;
         } catch {
           // Keep metadata even if single media fails
         }
       }
-      restoredPhotos.push(ph);
+      restoredPhotos.push({
+        ...ph,
+        projectId: resolvedProjectId,
+        fileName: ph.fileName || targetName,
+        ...(Capacitor.isNativePlatform() ? { localFileUri: undefined } : {}),
+      });
     }
 
+    // Update PointPhotoRef entries inside restored points with hydrated local paths/URLs
+    const hydratedPoints = normalizedPoints.map((pt) => {
+      if (!Array.isArray(pt.photos) || pt.photos.length === 0) return pt;
+      const updatedRefs = pt.photos.map((ref) => {
+        const restored = restoredPhotoRefById.get(ref.id);
+        if (!restored) return ref;
+        return {
+          ...ref,
+          fileName: restored.fileName || ref.fileName,
+          relativePath: restored.relativePath || ref.relativePath,
+          uri: restored.localFileUri ?? ref.uri,
+          displayUrl: restored.displayUrl ?? ref.displayUrl,
+        };
+      });
+      return { ...pt, photos: updatedRefs };
+    });
+
+    // Restore pruning photos from midias/
+    const restoredPrunings: PruningRecord[] = [];
+    for (const pd of withProjectId(rawData.prunings)) {
+      const pPhotos = getPruningPhotos(pd);
+      if (pPhotos.length === 0) {
+        restoredPrunings.push(pd);
+        continue;
+      }
+      const nextPruningPhotos: AttachedPhoto[] = [];
+      for (const ph of pPhotos) {
+        const targetName = (
+          ph.fileName ||
+          manifestByPhotoId.get(ph.id) ||
+          `PRUNING_${ph.id}.jpg`
+        ).replace(/[\\/]+/g, '_');
+        const remoteMedia = mediaByName.get(targetName.toLowerCase());
+        if (remoteMedia?.id) {
+          try {
+            const blob = await downloadBinaryFile(remoteMedia.id, api);
+            const dataUrl = await blobToDataUrl(blob);
+            if (Capacitor.isNativePlatform()) {
+              const saved = await persistPhotoBytesToMediaDir(
+                resolvedProjectId,
+                normalizedProject.name,
+                targetName,
+                dataUrl,
+                ph.id,
+              );
+              const displayUrl = saved.localFileUri
+                ? Capacitor.convertFileSrc(saved.localFileUri)
+                : '';
+              nextPruningPhotos.push({
+                ...ph,
+                projectId: resolvedProjectId,
+                fileName: saved.fileName,
+                relativePath: saved.relativePath,
+                localFileUri: saved.localFileUri,
+                dataUrl: '',
+                thumbnailDataUrl: displayUrl || undefined,
+                displayUrl: displayUrl || undefined,
+              });
+            } else {
+              nextPruningPhotos.push({
+                ...ph,
+                projectId: resolvedProjectId,
+                fileName: targetName,
+                dataUrl,
+                thumbnailDataUrl: dataUrl,
+                displayUrl: dataUrl,
+                localFileUri: undefined,
+              });
+            }
+            continue;
+          } catch {
+            // Keep metadata even if single media fails
+          }
+        }
+        nextPruningPhotos.push({
+          ...ph,
+          projectId: resolvedProjectId,
+          fileName: ph.fileName || targetName,
+          ...(Capacitor.isNativePlatform() ? { localFileUri: undefined } : {}),
+        });
+      }
+      restoredPrunings.push(
+        normalizePruningPhotos({
+          ...pd,
+          projectId: resolvedProjectId,
+          photos: nextPruningPhotos,
+        }),
+      );
+    }
+
+    const normalizedData: IsolatedProjectData = {
+      points: hydratedPoints,
+      spans: normalizedSpans,
+      fences: normalizedFences,
+      annotations: normalizedAnnotations,
+      photos: restoredPhotos,
+      tracks: normalizedTracks,
+      prunings: restoredPrunings,
+      serviceDrops: normalizedServiceDrops,
+      clearances: normalizedClearances,
+      chatMessages: normalizedChatMessages,
+      manualSketches: normalizedManualSketches,
+      vectorDrawings: normalizedVectorDrawings,
+      technicalSections: normalizedTechnicalSections,
+      highwayOccupations: normalizedHighwayOccupations,
+      transmissionCrossings: normalizedTransmissionCrossings,
+      cemigBlocks: normalizedCemigBlocks,
+    };
+
     // Replace local isolated project records atomically
-    await deleteProjectCascade(project.id).catch(() => {});
-    await db.projects.put(project);
-    if (data.points?.length) await db.points.bulkPut(data.points);
-    if (data.spans?.length) await db.spans.bulkPut(data.spans);
-    if (data.fences?.length) await db.fences.bulkPut(data.fences);
-    if (data.annotations?.length) await db.croquiAnnotations.bulkPut(data.annotations);
-    if (restoredPhotos.length) await db.photos.bulkPut(restoredPhotos);
-    if (data.tracks?.length) await db.tracks.bulkPut(data.tracks);
-    if (data.prunings?.length) await db.prunings.bulkPut(data.prunings);
-    if (data.serviceDrops?.length) await db.serviceDrops.bulkPut(data.serviceDrops);
-    if (data.clearances?.length) await db.clearances.bulkPut(data.clearances);
-    if (data.chatMessages?.length) await db.chatMessages.bulkPut(data.chatMessages);
-    if (data.manualSketches?.length) await db.manualSketches.bulkPut(data.manualSketches);
-    if (data.vectorDrawings?.length) await db.vectorDrawings.bulkPut(data.vectorDrawings);
-    if (data.technicalSections?.length) await db.technicalSections.bulkPut(data.technicalSections);
-    if (data.highwayOccupations?.length) await db.highwayOccupations.bulkPut(data.highwayOccupations);
-    if (data.transmissionCrossings?.length) await db.transmissionCrossings.bulkPut(data.transmissionCrossings);
-    if (data.cemigBlocks?.length) await db.cemigBlocks.bulkPut(data.cemigBlocks);
+    await deleteProjectCascade(resolvedProjectId).catch(() => {});
+    await db.transaction(
+      'rw',
+      [
+        db.projects,
+        db.points,
+        db.spans,
+        db.fences,
+        db.croquiAnnotations,
+        db.photos,
+        db.tracks,
+        db.prunings,
+        db.serviceDrops,
+        db.clearances,
+        db.chatMessages,
+        db.manualSketches,
+        db.vectorDrawings,
+        db.technicalSections,
+        db.highwayOccupations,
+        db.transmissionCrossings,
+        db.cemigBlocks,
+      ],
+      async () => {
+        await db.projects.put(normalizedProject);
+        if (hydratedPoints.length) await db.points.bulkPut(hydratedPoints);
+        if (normalizedSpans.length) await db.spans.bulkPut(normalizedSpans);
+        if (normalizedFences.length) await db.fences.bulkPut(normalizedFences);
+        if (normalizedAnnotations.length) {
+          await db.croquiAnnotations.bulkPut(normalizedAnnotations);
+        }
+        if (restoredPhotos.length) await db.photos.bulkPut(restoredPhotos);
+        if (normalizedTracks.length) await db.tracks.bulkPut(normalizedTracks);
+        if (restoredPrunings.length) await db.prunings.bulkPut(restoredPrunings);
+        if (normalizedServiceDrops.length) {
+          await db.serviceDrops.bulkPut(normalizedServiceDrops);
+        }
+        if (normalizedClearances.length) {
+          await db.clearances.bulkPut(normalizedClearances);
+        }
+        if (normalizedChatMessages.length) {
+          await db.chatMessages.bulkPut(normalizedChatMessages);
+        }
+        if (normalizedManualSketches.length) {
+          await db.manualSketches.bulkPut(normalizedManualSketches);
+        }
+        if (normalizedVectorDrawings.length) {
+          await db.vectorDrawings.bulkPut(normalizedVectorDrawings);
+        }
+        if (normalizedTechnicalSections.length) {
+          await db.technicalSections.bulkPut(normalizedTechnicalSections);
+        }
+        if (normalizedHighwayOccupations.length) {
+          await db.highwayOccupations.bulkPut(normalizedHighwayOccupations);
+        }
+        if (normalizedTransmissionCrossings.length) {
+          await db.transmissionCrossings.bulkPut(normalizedTransmissionCrossings);
+        }
+        if (normalizedCemigBlocks.length) {
+          await db.cemigBlocks.bulkPut(normalizedCemigBlocks);
+        }
+      },
+    );
+
+    persistIsolatedServiceSnapshot(normalizedProject, normalizedData);
 
     const nowIso = new Date().toISOString();
     const version = entry?.version ?? existingMeta?.remoteVersion ?? 1;
     const syncedMeta: DriveSyncMetaRecord = {
-      projectId: project.id,
+      projectId: resolvedProjectId,
       baseVersion: version,
       remoteVersion: version,
       lastSyncedAt: nowIso,
@@ -920,9 +1354,10 @@ export async function downloadProjectFromDrive(
       cachedLocally: true,
       driveFolderId: folderId,
       driveDataFileId: dataFile.id,
-      driveMidiasFolderId: midiasFolderId,
-      driveExportacoesFolderId: exportacoesFolderId,
-      driveFolderName: folderName || buildSurveyDriveFolderName(project.id, project.name),
+      driveMidiasFolderId: midiasFolderId ?? existingMeta?.driveMidiasFolderId,
+      driveExportacoesFolderId:
+        exportacoesFolderId ?? existingMeta?.driveExportacoesFolderId,
+      driveFolderName: folderName,
       conflictInfo: undefined,
       lastError: undefined,
       uploadedMediaNames: mediaFiles.map((f) => f.name.toLowerCase()),
@@ -933,17 +1368,19 @@ export async function downloadProjectFromDrive(
 
     emitOverview({
       isSyncing: false,
-      metas: { ...overview.metas, [project.id]: syncedMeta },
-      ...(overview.activeConflict?.projectId === project.id
+      metas: { ...overview.metas, [resolvedProjectId]: syncedMeta },
+      ...(overview.activeConflict?.projectId === resolvedProjectId
         ? { activeConflict: null }
         : {}),
-      lastSyncMessage: `"${project.name}" baixado do Drive (v${version})!`,
+      lastSyncMessage: `"${normalizedProject.name}" baixado do Drive (${hydratedPoints.length} ponto(s), v${version})!`,
+      lastSyncError: '',
     });
-    return project;
+    return normalizedProject;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     emitOverview({
       isSyncing: false,
+      lastSyncError: msg,
       lastSyncMessage: `Erro ao baixar do Drive: ${msg}`,
     });
     throw err;
@@ -978,24 +1415,323 @@ export async function resolveConflictSaveAsSeparateCopy(
   return { copyProject: copy, downloadedProject: downloaded };
 }
 
-export async function clearLocalProjectCache(projectId: string): Promise<void> {
-  const meta = await db.driveSyncMeta.get(projectId);
-  await deleteProjectCascade(projectId);
-  if (meta) {
-    const updatedMeta: DriveSyncMetaRecord = {
-      ...meta,
-      cachedLocally: false,
-      localDirty: false,
-      lastSyncStatus: 'CLOUD_ONLY',
-      conflictInfo: undefined,
-      updatedAt: new Date().toISOString(),
+export function getClearLocalCacheEligibility(
+  state: Pick<DriveSyncOverviewState, 'catalog' | 'metas' | 'exportQueue' | 'isSyncing'>,
+  projectId: string,
+  localExists = true,
+): ClearLocalCacheEligibility {
+  const meta = state.metas[projectId];
+  const remoteEntry = state.catalog.find((c) => c.id === projectId);
+  const status = computeProjectDriveStatus(localExists, meta, remoteEntry);
+  const pendingPhotos = meta?.pendingMediaNames?.length ?? 0;
+  const pendingExports = state.exportQueue.filter(
+    (q) =>
+      q.projectId === projectId &&
+      (q.status === 'PENDING' || q.status === 'UPLOADING' || q.status === 'FAILED'),
+  ).length;
+  const hasDirtyData = Boolean(meta?.localDirty) || status !== 'SYNCED';
+
+  if (state.isSyncing) {
+    return {
+      canClear: false,
+      reason: 'Aguarde a sincronização atual terminar antes de limpar o cache local.',
+      pendingPhotos,
+      pendingExports,
+      hasDirtyData,
     };
-    await db.driveSyncMeta.put(updatedMeta);
-    emitOverview({
-      metas: { ...overview.metas, [projectId]: updatedMeta },
-      lastSyncMessage: 'Cópia local removida. O projeto segue seguro no Google Drive.',
-    });
   }
+  if (!localExists) {
+    return {
+      canClear: false,
+      reason: 'Este serviço já está apenas na nuvem.',
+      pendingPhotos,
+      pendingExports,
+      hasDirtyData: false,
+    };
+  }
+  if (!remoteEntry || status === 'LOCAL_ONLY') {
+    return {
+      canClear: false,
+      reason: 'Envie o serviço para o Google Drive antes de limpar o cache local.',
+      pendingPhotos,
+      pendingExports,
+      hasDirtyData,
+    };
+  }
+  if (status === 'CONFLICT') {
+    return {
+      canClear: false,
+      reason: 'Resolva o conflito de versão com o Google Drive antes de limpar o cache local.',
+      pendingPhotos,
+      pendingExports,
+      hasDirtyData,
+    };
+  }
+  if (status === 'UPDATE_AVAILABLE') {
+    return {
+      canClear: false,
+      reason: 'Existe uma versão mais recente no Drive. Sincronize antes de limpar o cache local.',
+      pendingPhotos,
+      pendingExports,
+      hasDirtyData,
+    };
+  }
+  if (
+    status === 'PENDING' ||
+    meta?.localDirty ||
+    pendingPhotos > 0 ||
+    pendingExports > 0
+  ) {
+    const items: string[] = [];
+    if (status === 'PENDING' || meta?.localDirty) items.push('dados.json');
+    if (pendingPhotos > 0) items.push(`${pendingPhotos} foto(s)`);
+    if (pendingExports > 0) items.push(`${pendingExports} exportação(ões)`);
+    return {
+      canClear: false,
+      reason: `Existem pendências não sincronizadas (${items.join(', ')}). Sincronize antes de limpar o cache local.`,
+      pendingPhotos,
+      pendingExports,
+      hasDirtyData,
+    };
+  }
+
+  return {
+    canClear: true,
+    pendingPhotos: 0,
+    pendingExports: 0,
+    hasDirtyData: false,
+  };
+}
+
+export function formatClearLocalCacheSummary(res: ClearLocalCacheResult): string {
+  let sizeLabel = '';
+  if (res.freedBytes >= 1024 * 1024) {
+    sizeLabel = `${(res.freedBytes / (1024 * 1024)).toFixed(2).replace('.', ',')} MB`;
+  } else if (res.freedBytes >= 1024) {
+    sizeLabel = `${(res.freedBytes / 1024).toFixed(0)} KB`;
+  } else if (res.freedBytes > 0) {
+    sizeLabel = `${res.freedBytes} B`;
+  }
+
+  const fileText = `${res.freedFilesCount} arquivo(s)`;
+  if (sizeLabel) {
+    return `Cache local limpo: ${sizeLabel} liberados (${fileText}). O serviço permanece seguro no Google Drive.`;
+  }
+  return `Cache local limpo (${fileText} removido(s)). O serviço permanece seguro no Google Drive.`;
+}
+
+async function measureDirectoryRecursive(
+  dirPath: string,
+): Promise<{ bytes: number; files: number }> {
+  let bytes = 0;
+  let files = 0;
+  const entryList = await Filesystem.readdir({
+    path: dirPath,
+    directory: Directory.Data,
+  });
+  for (const item of entryList.files) {
+    const name = typeof item === 'string' ? item : item.name;
+    const itemType = typeof item === 'string' ? 'file' : item.type;
+    const childPath = `${dirPath}/${name}`;
+    if (itemType === 'directory') {
+      const sub = await measureDirectoryRecursive(childPath).catch(() => ({
+        bytes: 0,
+        files: 0,
+      }));
+      bytes += sub.bytes;
+      files += sub.files;
+    } else {
+      files += 1;
+      const itemSize =
+        typeof item === 'object' && typeof item.size === 'number'
+          ? item.size
+          : 0;
+      if (itemSize > 0) {
+        bytes += itemSize;
+      } else {
+        const st = await Filesystem.stat({
+          path: childPath,
+          directory: Directory.Data,
+        }).catch(() => null);
+        if (st && typeof st.size === 'number') bytes += st.size;
+      }
+    }
+  }
+  return { bytes, files };
+}
+
+/**
+ * Remove APENAS arquivos locais pesados deste serviço (IndexedDB, fotos em disco,
+ * miniaturas/dataURLs, backups locais e cópias de exportações já enviadas).
+ * NUNCA apaga nada no Google Drive e mantém o projeto no catálogo/index.json.
+ */
+export async function clearLocalProjectCache(
+  projectId: string,
+): Promise<ClearLocalCacheResult> {
+  const [meta, projectExports, localProject] = await Promise.all([
+    db.driveSyncMeta.get(projectId),
+    db.driveExportQueue.where('projectId').equals(projectId).toArray(),
+    db.projects.get(projectId),
+  ]);
+
+  const eligibility = getClearLocalCacheEligibility(
+    {
+      catalog: overview.catalog,
+      metas: meta ? { [projectId]: meta } : overview.metas,
+      exportQueue: projectExports,
+      isSyncing: overview.isSyncing,
+    },
+    projectId,
+    Boolean(localProject),
+  );
+  if (!eligibility.canClear) {
+    throw new Error(
+      eligibility.reason || 'Há pendências de sincronização para este serviço.',
+    );
+  }
+
+  const data = await loadIsolatedProjectData(projectId);
+  const removedPhotosCount =
+    data.photos.length +
+    data.prunings.reduce((acc, pd) => acc + getPruningPhotos(pd).length, 0);
+
+  let freedBytes = sumInlineImagesBytes(data);
+  try {
+    freedBytes += estimateStringBytes(
+      JSON.stringify({ project: localProject, data: stripInlineImagesDeep(data) }),
+    );
+  } catch {
+    // ignore estimate failure
+  }
+  let freedFilesCount = removedPhotosCount;
+
+  // Uploaded export queue records (temporary local copies)
+  const uploadedExports = projectExports.filter((q) => q.status === 'UPLOADED');
+  const removedExportsCount = uploadedExports.length;
+  for (const exp of uploadedExports) {
+    freedBytes += Number(exp.blob?.size ?? 0);
+    freedFilesCount += 1;
+  }
+
+  // LocalStorage service/backup keys
+  try {
+    if (typeof localStorage !== 'undefined') {
+      for (const key of [
+        `havoc_service_${projectId}`,
+        `havoc_backup_${projectId}`,
+      ]) {
+        const val = localStorage.getItem(key);
+        if (val) {
+          freedBytes += estimateStringBytes(val);
+          localStorage.removeItem(key);
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  // Native Capacitor local files under Directory.Data ONLY
+  if (Capacitor.isNativePlatform()) {
+    const safeServiceId = sanitizeMediaSegment(projectId, 'srv');
+    const serviceMediaDir = `havoc_media/${safeServiceId}`;
+    try {
+      const measured = await measureDirectoryRecursive(serviceMediaDir);
+      freedBytes += measured.bytes;
+      freedFilesCount += measured.files;
+      await Filesystem.rmdir({
+        path: serviceMediaDir,
+        directory: Directory.Data,
+        recursive: true,
+      });
+    } catch {
+      // Directory may not exist on device
+    }
+
+    const extraPaths = new Set<string>([
+      `servicos/service_${projectId}.json`,
+      `backups/backup_${projectId}.json`,
+      `backups/backup_${projectId}.json.bak`,
+    ]);
+    for (const ph of data.photos) {
+      extraPaths.add(`havoc_photos/${ph.id}.jpg`);
+      if (ph.relativePath && !ph.relativePath.startsWith(`${serviceMediaDir}/`)) {
+        extraPaths.add(ph.relativePath);
+      }
+    }
+    for (const pd of data.prunings) {
+      for (const ph of getPruningPhotos(pd)) {
+        extraPaths.add(`havoc_photos/${ph.id}.jpg`);
+        if (ph.relativePath && !ph.relativePath.startsWith(`${serviceMediaDir}/`)) {
+          extraPaths.add(ph.relativePath);
+        }
+      }
+    }
+
+    for (const filePath of extraPaths) {
+      try {
+        const st = await Filesystem.stat({
+          path: filePath,
+          directory: Directory.Data,
+        });
+        freedBytes += Number(st.size ?? 0);
+        freedFilesCount += 1;
+        await Filesystem.deleteFile({
+          path: filePath,
+          directory: Directory.Data,
+        });
+      } catch {
+        // File absent locally
+      }
+    }
+  }
+
+  await deleteProjectCascade(projectId);
+
+  if (uploadedExports.length > 0) {
+    await db.driveExportQueue.bulkDelete(uploadedExports.map((q) => q.id));
+  }
+
+  const nowIso = new Date().toISOString();
+  const updatedMeta: DriveSyncMetaRecord | undefined = meta
+    ? {
+        ...meta,
+        cachedLocally: false,
+        localDirty: false,
+        lastSyncStatus: 'CLOUD_ONLY',
+        conflictInfo: undefined,
+        pendingMediaNames: [],
+        updatedAt: nowIso,
+      }
+    : undefined;
+  if (updatedMeta) {
+    await db.driveSyncMeta.put(updatedMeta);
+  }
+
+  const remainingQueue = await db.driveExportQueue
+    .orderBy('createdAt')
+    .reverse()
+    .toArray()
+    .catch(() => overview.exportQueue.filter((q) => !uploadedExports.some((u) => u.id === q.id)));
+
+  const result: ClearLocalCacheResult = {
+    projectId,
+    freedBytes,
+    freedFilesCount,
+    removedPhotosCount,
+    removedExportsCount,
+  };
+
+  emitOverview({
+    metas: updatedMeta
+      ? { ...overview.metas, [projectId]: updatedMeta }
+      : overview.metas,
+    exportQueue: remainingQueue,
+    lastSyncMessage: formatClearLocalCacheSummary(result),
+    lastSyncError: '',
+  });
+
+  return result;
 }
 
 export async function enqueueOrUploadExportToDrive(

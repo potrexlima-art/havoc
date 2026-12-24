@@ -27,6 +27,7 @@ import {
   loadIsolatedProjectData,
   migrateOrphanRecordsToDefaultService,
   persistIsolatedServiceSnapshot,
+  type IsolatedProjectData,
 } from './db/projectService';
 import {
   createSyntheticMgDem,
@@ -193,7 +194,9 @@ import {
   downloadProjectFromDrive,
   enqueueOrUploadExportToDrive,
   flushPendingDriveSyncNow,
+  formatClearLocalCacheSummary,
   getAutoSyncFieldEnabled,
+  getClearLocalCacheEligibility,
   getDriveOfflineQueueCounts,
   getDriveSyncOverview,
   loadDriveLocalState,
@@ -460,9 +463,14 @@ export function App() {
   const gpsEnabledRef = useRef<boolean>(gpsEnabled);
   gpsEnabledRef.current = gpsEnabled;
 
-  const showToast = useCallback((msg: string) => {
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useCallback((msg: string, durationMs = 3500) => {
     setToast(msg);
-    setTimeout(() => setToast(''), 3500);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast('');
+    }, durationMs);
   }, []);
 
   /**
@@ -523,6 +531,7 @@ export function App() {
       if (proj) {
         persistIsolatedServiceSnapshot(proj, data);
       }
+      return data;
     },
     [resetActiveServiceState],
   );
@@ -2072,10 +2081,13 @@ export function App() {
     return false;
   }, globalShortcutsEnabled);
 
-  const handleSelectProject = async (projectId: string) => {
+  const handleSelectProject = async (
+    projectId: string,
+    projectOverride?: Project,
+  ): Promise<IsolatedProjectData | null> => {
     if (syncRoleRef.current === 'CLIENT') {
       showToast('Controlado pelo Host da sessão');
-      return;
+      return null;
     }
     if (activeProjectIdRef.current && activeProjectIdRef.current !== projectId) {
       await saveFullServiceSnapshotToDisk(activeProjectIdRef.current);
@@ -2083,15 +2095,81 @@ export function App() {
     resetActiveServiceState();
     activeProjectIdRef.current = projectId;
     await updateSettings({ activeProjectId: projectId });
-    const proj = projects.find((p) => p.id === projectId);
-    if (proj) {
-      setDem(createSyntheticMgDem(proj.centerLat, proj.centerLng));
-      setFocusLatLng({ lat: proj.centerLat, lng: proj.centerLng });
-      await loadProjectData(projectId);
-      triggerSafeMapInvalidate();
-      if (syncRoleRef.current === 'HOST') {
-        await broadcastHostServiceChanged(proj);
+    const proj =
+      projectOverride ??
+      projects.find((p) => p.id === projectId) ??
+      (await db.projects.get(projectId));
+    if (!proj) {
+      return null;
+    }
+    setProjects((prev) =>
+      prev.some((p) => p.id === proj.id)
+        ? prev.map((p) => (p.id === proj.id ? proj : p))
+        : [proj, ...prev],
+    );
+    const loaded = await loadProjectData(proj.id);
+    const firstValidPoint = loaded.points.find((pt) =>
+      isValidGpsCoord(pt.lat, pt.lng),
+    );
+    const focus = firstValidPoint
+      ? { lat: firstValidPoint.lat, lng: firstValidPoint.lng }
+      : { lat: proj.centerLat, lng: proj.centerLng };
+    setDem(createSyntheticMgDem(focus.lat, focus.lng));
+    setFocusLatLng(focus);
+    triggerSafeMapInvalidate();
+    if (syncRoleRef.current === 'HOST') {
+      await broadcastHostServiceChanged(proj);
+    }
+    return loaded;
+  };
+
+  const handleDownloadProjectFromDrive = async (
+    projectId: string,
+  ): Promise<boolean> => {
+    showToast('Baixando dados do serviço...', 10000);
+    try {
+      const proj = await downloadProjectFromDrive(projectId);
+      const all = await db.projects.toArray();
+      setProjects(all);
+      const loaded = await handleSelectProject(proj.id, proj);
+      const ptsCount = loaded?.points.length ?? 0;
+      showToast(`"${proj.name}" carregado da nuvem (${ptsCount} ponto(s))!`, 4000);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`Erro ao baixar serviço: ${msg}`, 5500);
+      return false;
+    }
+  };
+
+  const handleClearLocalProjectCache = async (
+    projectId: string,
+  ): Promise<void> => {
+    const eligibility = getClearLocalCacheEligibility(driveOverview, projectId, true);
+    if (!eligibility.canClear) {
+      showToast(
+        eligibility.reason || 'Sincronize o serviço antes de limpar o cache local.',
+        4500,
+      );
+      return;
+    }
+    try {
+      const res = await clearLocalProjectCache(projectId);
+      const all = await db.projects.toArray();
+      setProjects(all);
+      if (projectId === activeProjectIdRef.current) {
+        if (all.length > 0) {
+          await handleSelectProject(all[0].id, all[0]);
+        } else {
+          resetActiveServiceState();
+          activeProjectIdRef.current = '';
+          await updateSettings({ activeProjectId: '' });
+          setServicesModalOpen(true);
+        }
       }
+      showToast(formatClearLocalCacheSummary(res), 5500);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), 5000);
     }
   };
 
@@ -3601,6 +3679,12 @@ export function App() {
           <span className="text-amber-400">Brayan Silva e Neudson Miranda</span>
         </div>
 
+        {toast && (
+          <div className="fixed top-6 left-1/2 -translate-x-1/2 z-[1200] px-4 py-2 rounded-full bg-amber-500 text-slate-950 font-black text-xs shadow-lg max-w-[90vw] text-center">
+            {toast}
+          </div>
+        )}
+
         <ServicesManagerModal
           isOpen={servicesModalOpen}
           activeProjectId={settings.activeProjectId}
@@ -3610,6 +3694,7 @@ export function App() {
           driveSignedIn={driveAuth.signedIn && !driveAuth.tokenExpired}
           driveCatalog={driveOverview.catalog}
           driveMetas={driveOverview.metas}
+          driveExportQueue={driveOverview.exportQueue}
           driveBusy={driveOverview.isSyncing || driveOverview.isRefreshingCatalog}
           onRefreshDriveCatalog={async () => {
             await refreshDriveCatalog();
@@ -3624,19 +3709,8 @@ export function App() {
               showToast(res.error || 'Erro ao sincronizar projeto.');
             }
           }}
-          onDownloadProjectFromDrive={async (projectId) => {
-            const proj = await downloadProjectFromDrive(projectId);
-            const all = await db.projects.toArray();
-            setProjects(all);
-            await handleSelectProject(proj.id);
-            showToast(`"${proj.name}" baixado do Google Drive!`);
-          }}
-          onClearLocalProjectCache={async (projectId) => {
-            await clearLocalProjectCache(projectId);
-            const all = await db.projects.toArray();
-            setProjects(all);
-            showToast('Cópia local removida. O serviço permanece seguro no Drive.');
-          }}
+          onDownloadProjectFromDrive={handleDownloadProjectFromDrive}
+          onClearLocalProjectCache={handleClearLocalProjectCache}
           onOpenDriveConflict={(projectId) => {
             const meta = driveOverview.metas[projectId];
             if (meta?.conflictInfo) {
@@ -4441,25 +4515,7 @@ export function App() {
               const list = await refreshDriveCatalog();
               showToast(`Catálogo do Drive atualizado (${list.length} projeto(s)).`);
             }}
-            onDriveClearLocalCache={async (projectId) => {
-              const meta = driveOverview.metas[projectId];
-              const remote = driveOverview.catalog.find((c) => c.id === projectId);
-              if (computeProjectDriveStatus(true, meta, remote) !== 'SYNCED') {
-                showToast('Sincronize o serviço antes de limpar o cache local.');
-                return;
-              }
-              await clearLocalProjectCache(projectId);
-              const all = await db.projects.toArray();
-              setProjects(all);
-              if (projectId === activeProject?.id) {
-                if (all.length > 0) {
-                  await handleSelectProject(all[0].id);
-                } else {
-                  setServicesModalOpen(true);
-                }
-              }
-              showToast('Cache local limpo! O serviço permanece seguro no Google Drive.');
-            }}
+            onDriveClearLocalCache={handleClearLocalProjectCache}
             onOpenDriveSyncModal={() => setDriveSyncOpen(true)}
             onCompleteService={() => void handleCompleteService(activeProject.id)}
           />
@@ -4594,6 +4650,7 @@ export function App() {
         driveSignedIn={driveAuth.signedIn && !driveAuth.tokenExpired}
         driveCatalog={driveOverview.catalog}
         driveMetas={driveOverview.metas}
+        driveExportQueue={driveOverview.exportQueue}
         driveBusy={driveOverview.isSyncing || driveOverview.isRefreshingCatalog}
         onRefreshDriveCatalog={async () => {
           await refreshDriveCatalog();
@@ -4608,19 +4665,8 @@ export function App() {
             showToast(res.error || 'Erro ao sincronizar projeto.');
           }
         }}
-        onDownloadProjectFromDrive={async (projectId) => {
-          const proj = await downloadProjectFromDrive(projectId);
-          const all = await db.projects.toArray();
-          setProjects(all);
-          await handleSelectProject(proj.id);
-          showToast(`"${proj.name}" baixado do Google Drive!`);
-        }}
-        onClearLocalProjectCache={async (projectId) => {
-          await clearLocalProjectCache(projectId);
-          const all = await db.projects.toArray();
-          setProjects(all);
-          showToast('Cópia local removida. O serviço permanece seguro no Drive.');
-        }}
+        onDownloadProjectFromDrive={handleDownloadProjectFromDrive}
+        onClearLocalProjectCache={handleClearLocalProjectCache}
         onOpenDriveConflict={() => {
           void refreshDriveCatalog();
         }}
@@ -5011,13 +5057,7 @@ export function App() {
         sunlightMode={settings.sunlightMode}
         isBusy={driveOverview.isSyncing}
         onDownloadCloud={async (projectId) => {
-          const proj = await downloadProjectFromDrive(projectId);
-          const all = await db.projects.toArray();
-          setProjects(all);
-          if (proj.id === activeProject?.id) {
-            await loadProjectData(proj.id);
-          }
-          showToast(`Versão da nuvem baixada para "${proj.name}".`);
+          await handleDownloadProjectFromDrive(projectId);
         }}
         onOverwriteCloud={async (projectId) => {
           const res = await uploadProjectToDrive(projectId, { forceOverwrite: true });

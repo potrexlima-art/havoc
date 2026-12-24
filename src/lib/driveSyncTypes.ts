@@ -117,6 +117,22 @@ export interface DriveExportArtifact {
   exportedAt: string;
 }
 
+export interface ClearLocalCacheEligibility {
+  canClear: boolean;
+  reason?: string;
+  pendingPhotos: number;
+  pendingExports: number;
+  hasDirtyData: boolean;
+}
+
+export interface ClearLocalCacheResult {
+  projectId: string;
+  freedBytes: number;
+  freedFilesCount: number;
+  removedPhotosCount: number;
+  removedExportsCount: number;
+}
+
 export interface DriveSyncOverviewState {
   catalog: DriveCatalogEntry[];
   metas: Record<string, DriveSyncMetaRecord>;

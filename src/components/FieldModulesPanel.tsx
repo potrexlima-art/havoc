@@ -142,6 +142,7 @@ import {
 } from '../lib/driveSyncTypes';
 import {
   computeProjectDriveStatus,
+  getClearLocalCacheEligibility,
   getDriveOfflineQueueCounts,
 } from '../lib/driveSyncService';
 import {
@@ -3054,7 +3055,12 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                             label: 'Apenas local',
                             cls: 'bg-slate-700/60 text-slate-300 border-slate-600',
                           };
-              const canClearCache = currentStatus === 'SYNCED';
+              const clearCacheEligibility = getClearLocalCacheEligibility(
+                driveOverview,
+                project.id,
+                true,
+              );
+              const canClearCache = clearCacheEligibility.canClear;
               const isConnected = driveAuth.signedIn && !driveAuth.tokenExpired;
               return (
                 <div className={`rounded-2xl border p-4 space-y-3 ${cardBg}`}>
@@ -3255,14 +3261,15 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                       disabled={!canClearCache || !onDriveClearLocalCache}
                       title={
                         canClearCache
-                          ? 'Remove a cópia local deste serviço mantendo tudo seguro no Google Drive'
-                          : 'Disponível apenas para serviços já sincronizados'
+                          ? 'Remove apenas os arquivos locais pesados deste serviço; tudo continua seguro no Google Drive'
+                          : clearCacheEligibility.reason ||
+                            'Disponível apenas quando não houver pendências de sincronização'
                       }
                       onClick={() => {
                         if (!canClearCache || !onDriveClearLocalCache) return;
                         if (
                           window.confirm(
-                            `Remover a cópia local de "${project.name}"? Todos os dados e fotos já estão sincronizados com segurança em ${DRIVE_ROOT_FOLDER_NAME}/ no Google Drive.`,
+                            `Limpar cache local de "${project.name}"? Apenas fotos e dados locais deste aparelho serão removidos; nada será apagado em ${DRIVE_ROOT_FOLDER_NAME}/ no Google Drive.`,
                           )
                         ) {
                           void onDriveClearLocalCache(project.id);
@@ -3299,8 +3306,9 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                   </div>
 
                   {!canClearCache && (
-                    <p className="text-[10px] opacity-60">
-                      "Limpar cache local" fica disponível após sincronizar o serviço atual com o Google Drive.
+                    <p className="text-[10px] opacity-75 text-amber-300/90">
+                      {clearCacheEligibility.reason ||
+                        '"Limpar cache local" fica disponível após sincronizar todas as pendências do serviço atual com o Google Drive.'}
                     </p>
                   )}
 

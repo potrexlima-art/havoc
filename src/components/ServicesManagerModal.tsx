@@ -22,10 +22,14 @@ import {
 import type { Project, ServiceModality, SurveyorProfile } from '../types/models';
 import type {
   DriveCatalogEntry,
+  DriveExportQueueRecord,
   DriveProjectSyncStatus,
   DriveSyncMetaRecord,
 } from '../lib/driveSyncTypes';
-import { computeProjectDriveStatus } from '../lib/driveSyncService';
+import {
+  computeProjectDriveStatus,
+  getClearLocalCacheEligibility,
+} from '../lib/driveSyncService';
 import {
   getAllProjectSummaries,
   type ProjectSummary,
@@ -43,7 +47,7 @@ interface ServicesManagerModalProps {
   sunlightMode: boolean;
   isClientControlledByHost?: boolean;
   onClose: () => void;
-  onSelectProject: (projectId: string) => Promise<void>;
+  onSelectProject: (projectId: string) => Promise<unknown>;
   onCreateService: (input: {
     name: string;
     serviceOrder: string;
@@ -77,10 +81,11 @@ interface ServicesManagerModalProps {
   driveSignedIn?: boolean;
   driveCatalog?: DriveCatalogEntry[];
   driveMetas?: Record<string, DriveSyncMetaRecord>;
+  driveExportQueue?: DriveExportQueueRecord[];
   driveBusy?: boolean;
   onRefreshDriveCatalog?: () => Promise<void>;
   onSyncProjectToDrive?: (projectId: string) => Promise<void>;
-  onDownloadProjectFromDrive?: (projectId: string) => Promise<void>;
+  onDownloadProjectFromDrive?: (projectId: string) => Promise<boolean | void>;
   onClearLocalProjectCache?: (projectId: string) => Promise<void>;
   onOpenDriveConflict?: (projectId: string) => void;
 }
@@ -103,6 +108,7 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
   driveSignedIn = false,
   driveCatalog = [],
   driveMetas = {},
+  driveExportQueue = [],
   driveBusy = false,
   onRefreshDriveCatalog,
   onSyncProjectToDrive,
@@ -112,6 +118,7 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
 }) => {
   const [summaries, setSummaries] = useState<ProjectSummary[]>([]);
   const [showCreateForm, setShowCreateForm] = useState(false);
+  const [downloadingProjectId, setDownloadingProjectId] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const [editingProj, setEditingProj] = useState<Project | null>(null);
   const [confirmDeleteProj, setConfirmDeleteProj] = useState<Project | null>(null);
@@ -282,6 +289,12 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
           {isClientControlledByHost && (
             <div className="rounded-xl border border-amber-500/60 bg-amber-500/15 px-3 py-2 text-[11px] font-bold text-amber-300">
               Controlado pelo Host da sessão: criação ou troca manual de serviço está bloqueada neste aparelho enquanto conectado como Cliente.
+            </div>
+          )}
+          {downloadingProjectId && (
+            <div className="rounded-xl border border-sky-500/60 bg-sky-500/15 px-3 py-2 text-[11px] font-bold text-sky-300 flex items-center gap-2">
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+              Baixando dados do serviço...
             </div>
           )}
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -554,6 +567,16 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                   meta,
                   remoteEntry,
                 );
+                const clearEligibility = getClearLocalCacheEligibility(
+                  {
+                    catalog: driveCatalog,
+                    metas: driveMetas,
+                    exportQueue: driveExportQueue,
+                    isSyncing: driveBusy || downloadingProjectId !== null,
+                  },
+                  project.id,
+                  true,
+                );
                 const statusBadge =
                   driveStatus === 'SYNCED'
                     ? {
@@ -677,15 +700,27 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                         {driveSignedIn && driveStatus === 'UPDATE_AVAILABLE' && onDownloadProjectFromDrive && (
                           <button
                             type="button"
-                            disabled={driveBusy}
+                            disabled={driveBusy || downloadingProjectId !== null}
                             onClick={async () => {
-                              await onDownloadProjectFromDrive(project.id);
-                              await reloadSummaries();
+                              setDownloadingProjectId(project.id);
+                              try {
+                                const ok = await onDownloadProjectFromDrive(project.id);
+                                await reloadSummaries();
+                                if (ok !== false) onClose();
+                              } finally {
+                                setDownloadingProjectId(null);
+                              }
                             }}
                             className="px-2 py-1.5 rounded-lg bg-sky-500 text-slate-950 text-[11px] font-black flex items-center gap-1 disabled:opacity-40"
                           >
-                            <CloudDownload className="w-3 h-3" />
-                            Baixar v{remoteEntry?.version}
+                            {downloadingProjectId === project.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <CloudDownload className="w-3 h-3" />
+                            )}
+                            {downloadingProjectId === project.id
+                              ? 'Baixando...'
+                              : `Baixar v${remoteEntry?.version}`}
                           </button>
                         )}
                         {driveSignedIn && driveStatus === 'CONFLICT' && onOpenDriveConflict && (
@@ -697,16 +732,32 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                             Resolver Conflito
                           </button>
                         )}
-                        {driveStatus === 'SYNCED' && !isActive && onClearLocalProjectCache && (
+                        {remoteEntry && onClearLocalProjectCache && (
                           <button
                             type="button"
-                            disabled={driveBusy}
+                            disabled={
+                              !clearEligibility.canClear ||
+                              driveBusy ||
+                              downloadingProjectId !== null
+                            }
                             onClick={async () => {
+                              if (!clearEligibility.canClear) return;
+                              if (
+                                !window.confirm(
+                                  `Limpar cache local de "${project.name}"? Apenas fotos e dados locais deste aparelho serão removidos; o serviço permanecerá intacto no Google Drive.`,
+                                )
+                              ) {
+                                return;
+                              }
                               await onClearLocalProjectCache(project.id);
                               await reloadSummaries();
                             }}
-                            className="px-2 py-1.5 rounded-lg border border-slate-500/60 text-slate-300 text-[11px] font-semibold flex items-center gap-1"
-                            title="Remove apenas a cópia local para liberar espaço; tudo continua seguro no Drive"
+                            className="px-2 py-1.5 rounded-lg border border-slate-500/60 text-slate-300 text-[11px] font-semibold flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                            title={
+                              clearEligibility.canClear
+                                ? 'Remove apenas os arquivos locais pesados; tudo continua seguro no Google Drive'
+                                : clearEligibility.reason
+                            }
                           >
                             <HardDrive className="w-3 h-3" />
                             Limpar cache local
@@ -796,16 +847,29 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                   {onDownloadProjectFromDrive && (
                     <button
                       type="button"
-                      disabled={driveBusy || !driveSignedIn}
+                      disabled={
+                        driveBusy || !driveSignedIn || downloadingProjectId !== null
+                      }
                       onClick={async () => {
-                        await onDownloadProjectFromDrive(remote.id);
-                        await reloadSummaries();
-                        onClose();
+                        setDownloadingProjectId(remote.id);
+                        try {
+                          const ok = await onDownloadProjectFromDrive(remote.id);
+                          await reloadSummaries();
+                          if (ok !== false) onClose();
+                        } finally {
+                          setDownloadingProjectId(null);
+                        }
                       }}
                       className="px-3 py-1.5 rounded-lg bg-sky-500 text-slate-950 font-black text-[11px] flex items-center gap-1 disabled:opacity-40"
                     >
-                      <CloudDownload className="w-3.5 h-3.5" />
-                      Baixar do Drive
+                      {downloadingProjectId === remote.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CloudDownload className="w-3.5 h-3.5" />
+                      )}
+                      {downloadingProjectId === remote.id
+                        ? 'Baixando...'
+                        : 'Baixar do Drive'}
                     </button>
                   )}
                 </div>
