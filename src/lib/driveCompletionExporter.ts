@@ -106,23 +106,6 @@ function makeCsvBlob(csv: string): Blob {
   return new Blob([payload], { type: MIME_CSV });
 }
 
-function dataUrlToImageBlob(dataUrl: string, fallbackMime = 'image/jpeg'): Blob {
-  const commaIdx = dataUrl.indexOf(',');
-  const header = commaIdx >= 0 ? dataUrl.slice(0, commaIdx) : '';
-  const mimeMatch = header.match(/data:([^;]+);base64/i);
-  const mime = mimeMatch?.[1] || fallbackMime;
-  const b64 = (commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl).replace(
-    /\s+/g,
-    '',
-  );
-  const binary = atob(b64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return new Blob([bytes], { type: mime });
-}
-
 function resolveGridStyle(project: Project) {
   return (
     project.croquiSettings?.gridStyle ??
@@ -603,7 +586,8 @@ export function planCompletionExportTasks(
     });
   }
 
-  // 22. Cadernos Fotográficos (Postes -> Relatorios/) + Fotos (.ZIP e espelhamento individual -> Fotos/)
+  // 22. Cadernos Fotográficos (Postes -> Relatorios/) + Pacote consolidado de Fotos (.ZIP -> Fotos/)
+  // Fotos individuais já sobem em campo (uma única vez) para exportacoes/Fotos/ via uploadProjectToDrive.
   if (polePhotos.length > 0) {
     tasks.push({
       id: 'caderno-postes-pdf',
@@ -625,62 +609,6 @@ export function planCompletionExportTasks(
       generate: () =>
         generatePhotosOnlyZipBlob(bundle, { includeWatermark: true }),
     });
-  }
-
-  // Espelhamento individual das fotos de midias/ para exportacoes/Fotos/ com os nomes originais
-  const seenPhotoNames = new Set<string>();
-  const targetProjectId = options?.projectId ?? bundle.project.id;
-  let mirroredPhotoIdx = 0;
-  const pushMirroredPhotoTask = (
-    ph: {
-      id: string;
-      fileName?: string;
-      dataUrl?: string;
-      relativePath?: string;
-      localFileUri?: string;
-    },
-    prefix: 'POINT' | 'PRUNING',
-  ) => {
-    const cleanName = (ph.fileName || `${prefix}_${ph.id}.jpg`).replace(
-      /[\\/]+/g,
-      '_',
-    );
-    const dedupeKey = cleanName.toLowerCase();
-    if (seenPhotoNames.has(dedupeKey)) return;
-    seenPhotoNames.add(dedupeKey);
-    mirroredPhotoIdx += 1;
-    tasks.push({
-      id: `foto-midia-${mirroredPhotoIdx}`,
-      label: `Foto ${cleanName}`,
-      filename: cleanName,
-      subfolder: 'Fotos',
-      mimeType: 'image/jpeg',
-      generate: async () => {
-        const dataUrl =
-          ph.dataUrl && ph.dataUrl.startsWith('data:image/')
-            ? ph.dataUrl
-            : await readPhotoDataUrlFromDisk({
-                id: ph.id,
-                dataUrl: ph.dataUrl,
-                relativePath: ph.relativePath,
-                localFileUri: ph.localFileUri,
-                fileName: cleanName,
-                projectId: targetProjectId,
-              }).catch(() => null);
-        if (!dataUrl) {
-          throw new Error(`Bytes locais indisponíveis para a foto ${cleanName}.`);
-        }
-        return dataUrlToImageBlob(dataUrl, 'image/jpeg');
-      },
-    });
-  };
-  for (const ph of bundle.photos) {
-    pushMirroredPhotoTask(ph, 'POINT');
-  }
-  for (const pd of bundle.prunings) {
-    for (const ph of getPruningPhotos(pd)) {
-      pushMirroredPhotoTask(ph, 'PRUNING');
-    }
   }
 
   // 23. Pacote Completo (.ZIP -> Relatorios/)
@@ -852,7 +780,7 @@ export async function runSurveyCompletionDriveExport(params: {
     currentIndex: 0,
     totalCount: 0,
     currentLabel:
-      'Sincronizando dados.json, index.json e fotos pendentes (midias/)...',
+      'Sincronizando dados.json, index.json e fotos pendentes (exportacoes/Fotos/)...',
     uploadedCount: 0,
     queuedOfflineCount: 0,
     failedItems: [],

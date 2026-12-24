@@ -174,6 +174,7 @@ import {
   getDriveSyncOverview,
   loadDriveLocalState,
   refreshDriveCatalog,
+  uploadProjectToDrive,
 } from '../driveSyncService';
 import { clearDriveFolderCache } from '../googleDriveApi';
 
@@ -743,5 +744,153 @@ describe('Drive cloud hydration and safe local cache clearing', () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it('uploads each photo ONCE to exportacoes/Fotos/ and skips already-uploaded photos on re-sync', async () => {
+    const uploadedPhotos: Array<{ parentId: string; name: string }> = [];
+    const savedDadosPayloads: any[] = [];
+    let fileSeq = 1;
+    let indexState = {
+      schemaVersion: 1,
+      rootFolder: 'Havoc',
+      updatedAt: '2026-12-24T10:00:00.000Z',
+      projects: [] as any[],
+    };
+    const fotosFiles = new Map<string, { id: string; name: string; mimeType: string; size: string }>();
+
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = decodeURIComponent(String(input).replace(/\+/g, ' '));
+      const method = (init?.method || 'GET').toUpperCase();
+
+      if (method === 'GET' && url.includes('/files?')) {
+        if (url.includes("name = 'Havoc'")) {
+          return new Response(JSON.stringify({ files: [{ id: 'root-id', name: 'Havoc', mimeType: 'application/vnd.google-apps.folder' }] }), { status: 200 });
+        }
+        if (url.includes("name = 'Havoc_Projetos'")) {
+          return new Response(JSON.stringify({ files: [{ id: 'proj-dir', name: 'Havoc_Projetos', mimeType: 'application/vnd.google-apps.folder' }] }), { status: 200 });
+        }
+        if (url.includes("name = 'Havoc_Levantamentos'")) {
+          return new Response(JSON.stringify({ files: [{ id: 'surv-dir', name: 'Havoc_Levantamentos', mimeType: 'application/vnd.google-apps.folder' }] }), { status: 200 });
+        }
+        if (url.includes("name = 'index.json'")) {
+          return new Response(JSON.stringify({ files: [{ id: 'index-id', name: 'index.json', mimeType: 'application/json' }] }), { status: 200 });
+        }
+        if (url.includes("name = 'midias'") && url.includes("'svc-dir' in parents")) {
+          return new Response(JSON.stringify({ files: [{ id: 'midias-dir', name: 'midias', mimeType: 'application/vnd.google-apps.folder' }] }), { status: 200 });
+        }
+        if (url.includes("name = 'exportacoes'") && url.includes("'svc-dir' in parents")) {
+          return new Response(JSON.stringify({ files: [{ id: 'exp-dir', name: 'exportacoes', mimeType: 'application/vnd.google-apps.folder' }] }), { status: 200 });
+        }
+        if (url.includes("name = 'Fotos'") && url.includes("'exp-dir' in parents")) {
+          return new Response(JSON.stringify({ files: [{ id: 'fotos-dir', name: 'Fotos', mimeType: 'application/vnd.google-apps.folder' }] }), { status: 200 });
+        }
+        if (url.includes("'surv-dir' in parents")) {
+          return new Response(JSON.stringify({ files: [{ id: 'svc-dir', name: 'Obra_Unica__svc-uniq-1', mimeType: 'application/vnd.google-apps.folder' }] }), { status: 200 });
+        }
+        if (url.includes("'fotos-dir' in parents") && !url.includes("name = '")) {
+          return new Response(JSON.stringify({ files: Array.from(fotosFiles.values()) }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      }
+
+      if (method === 'GET' && url.includes('/files/index-id?alt=media')) {
+        return new Response(JSON.stringify(indexState), { status: 200 });
+      }
+
+      if ((method === 'POST' || method === 'PATCH') && url.includes('/upload/drive/v3/files')) {
+        const body = init?.body;
+        if (typeof body === 'string') {
+          const parsed = JSON.parse(body);
+          if (url.includes('/dados-id')) savedDadosPayloads.push(parsed);
+          else if (url.includes('/index-id')) indexState = parsed;
+          return new Response(JSON.stringify({ id: url.includes('/dados-id') ? 'dados-id' : 'index-id', name: 'file.json', mimeType: 'application/json' }), { status: 200 });
+        }
+        if (body instanceof Blob) {
+          const text = await body.text();
+          const nameMatch = text.match(/"name":"([^"]+)"/);
+          const parentMatch = text.match(/"parents":\["([^"]+)"\]/);
+          const name = nameMatch?.[1] || `file-${fileSeq}`;
+          const parentId = parentMatch?.[1] || '';
+          if (name === 'dados.json') {
+            const jsonStart = text.indexOf('{\n  "schemaVersion"');
+            const fallbackStart = text.indexOf('{"schemaVersion"');
+            const start = jsonStart >= 0 ? jsonStart : fallbackStart;
+            const jsonEnd = text.lastIndexOf('\r\n--');
+            if (start >= 0 && jsonEnd > start) {
+              savedDadosPayloads.push(JSON.parse(text.slice(start, jsonEnd)));
+            }
+            return new Response(JSON.stringify({ id: 'dados-id', name, mimeType: 'application/json' }), { status: 200 });
+          }
+          const id = `drive-ph-${fileSeq++}`;
+          uploadedPhotos.push({ parentId, name });
+          fotosFiles.set(name.toLowerCase(), { id, name, mimeType: 'image/jpeg', size: '4' });
+          return new Response(JSON.stringify({ id, name, mimeType: 'image/jpeg', size: '4' }), { status: 200 });
+        }
+      }
+
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    };
+
+    const api = { fetchImpl: fakeFetch, getToken: async () => 'fake-token' };
+
+    mockDbState.tables.projects.set('svc-uniq-1', {
+      id: 'svc-uniq-1',
+      name: 'Obra Unica',
+      municipality: 'BH',
+      concessionaire: 'CEMIG-D',
+      datum: 'SIRGAS 2000',
+      utmZone: 23,
+      utmHemisphere: 'S',
+      centerLat: -19.9,
+      centerLng: -43.9,
+      createdAt: '2026-12-24T09:00:00.000Z',
+      updatedAt: '2026-12-24T09:00:00.000Z',
+    });
+    mockDbState.tables.photos.set('ph-1', {
+      id: 'ph-1',
+      projectId: 'svc-uniq-1',
+      pointId: 'pt-1',
+      fileName: 'PT-001_Geral.jpg',
+      dataUrl: 'data:image/jpeg;base64,/9j/',
+      thumbnailDataUrl: '',
+      createdAt: '2026-12-24T09:05:00.000Z',
+    });
+
+    // First sync uploads PT-001_Geral.jpg ONCE to exportacoes/Fotos/ (parentId = fotos-dir)
+    const first = await uploadProjectToDrive('svc-uniq-1', { api });
+    expect(first.status).toBe('SYNCED');
+    expect(uploadedPhotos).toEqual([{ parentId: 'fotos-dir', name: 'PT-001_Geral.jpg' }]);
+    expect(mockDbState.tables.driveSyncMeta.get('svc-uniq-1')?.uploadedMediaFileIds?.['pt-001_geral.jpg']).toBe('drive-ph-1');
+    expect(savedDadosPayloads[0]?.mediaManifest[0]).toMatchObject({
+      photoId: 'ph-1',
+      fileName: 'PT-001_Geral.jpg',
+      driveFileId: 'drive-ph-1',
+      uploaded: true,
+    });
+
+    // Second sync with 1 already-uploaded photo + 1 new photo uploads ONLY the new photo
+    mockDbState.tables.photos.set('ph-2', {
+      id: 'ph-2',
+      projectId: 'svc-uniq-1',
+      pointId: 'pt-2',
+      fileName: 'PT-002_Geral.jpg',
+      dataUrl: 'data:image/jpeg;base64,/9j/',
+      thumbnailDataUrl: '',
+      createdAt: '2026-12-24T09:10:00.000Z',
+    });
+    const second = await uploadProjectToDrive('svc-uniq-1', { api });
+    expect(second.status).toBe('SYNCED');
+    expect(uploadedPhotos).toEqual([
+      { parentId: 'fotos-dir', name: 'PT-001_Geral.jpg' },
+      { parentId: 'fotos-dir', name: 'PT-002_Geral.jpg' },
+    ]);
+    expect(savedDadosPayloads[1]?.mediaManifest).toHaveLength(2);
+    expect(savedDadosPayloads[1]?.mediaManifest[0].uploaded).toBe(true);
+    expect(savedDadosPayloads[1]?.mediaManifest[1]).toMatchObject({
+      photoId: 'ph-2',
+      fileName: 'PT-002_Geral.jpg',
+      driveFileId: 'drive-ph-2',
+      uploaded: true,
+    });
   });
 });

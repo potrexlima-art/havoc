@@ -525,8 +525,8 @@ describe('Google Drive Sync (Havoc Teste)', () => {
     expect(byId.get('podas-zip')?.subfolder).toBe('Relatorios');
     expect(byId.get('caderno-postes-pdf')?.subfolder).toBe('Relatorios');
     expect(byId.get('fotos-zip')?.subfolder).toBe('Fotos');
-    expect(byId.get('foto-midia-1')?.filename).toBe('PT-001_01.jpg');
-    expect(byId.get('foto-midia-1')?.subfolder).toBe('Fotos');
+    // Fotos individuais NÃO devem ser reenviadas durante o fechamento (já sobem em campo para exportacoes/Fotos/)
+    expect(ids.some((id) => id.startsWith('foto-midia-'))).toBe(false);
     expect(byId.get('pacote-completo-zip')?.subfolder).toBe('Relatorios');
     expect(byId.get('backup-havoc')?.subfolder).toBe('Relatorios');
 

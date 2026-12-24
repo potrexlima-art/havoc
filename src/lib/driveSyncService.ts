@@ -64,6 +64,8 @@ interface RemoteSurveyDataPayload {
     fileName: string;
     kind: 'POINT' | 'PRUNING';
     ownerId: string;
+    driveFileId?: string;
+    uploaded?: boolean;
   }>;
   exportedAt: string;
 }
@@ -382,6 +384,7 @@ export async function refreshDriveCatalog(
         conflictInfo,
         lastError: prev?.lastError,
         uploadedMediaNames: prev?.uploadedMediaNames,
+        uploadedMediaFileIds: prev?.uploadedMediaFileIds,
         pendingMediaNames: prev?.pendingMediaNames,
         updatedAt: new Date().toISOString(),
       };
@@ -443,6 +446,7 @@ export async function markProjectLocalEdit(
     conflictInfo: existing?.conflictInfo,
     lastError: existing?.lastError,
     uploadedMediaNames: existing?.uploadedMediaNames,
+    uploadedMediaFileIds: existing?.uploadedMediaFileIds,
     pendingMediaNames: existing?.pendingMediaNames,
     updatedAt: new Date().toISOString(),
   };
@@ -517,6 +521,7 @@ export async function markProjectPhotoAdded(
     conflictInfo: existing?.conflictInfo,
     lastError: existing?.lastError,
     uploadedMediaNames: existing?.uploadedMediaNames ?? [],
+    uploadedMediaFileIds: existing?.uploadedMediaFileIds,
     pendingMediaNames: Array.from(pendingMap.values()),
     updatedAt: new Date().toISOString(),
   };
@@ -601,6 +606,7 @@ export async function uploadProjectToDrive(
           driveFolderName: remoteEntry!.folderName || existingMeta?.driveFolderName,
           conflictInfo: conflict,
           uploadedMediaNames: existingMeta?.uploadedMediaNames,
+          uploadedMediaFileIds: existingMeta?.uploadedMediaFileIds,
           pendingMediaNames: existingMeta?.pendingMediaNames,
           updatedAt: new Date().toISOString(),
         };
@@ -619,25 +625,31 @@ export async function uploadProjectToDrive(
       remoteEntry?.folderName ||
       existingMeta?.driveFolderName ||
       buildSurveyDriveFolderName(project.id, project.name);
-    const { folderId, midiasFolderId, exportacoesFolderId } =
+    const { folderId, exportacoesFolderId } =
       await ensureSurveyFolderStructure(
         folderName,
         surveysFolderId,
         remoteEntry?.driveFolderId ?? existingMeta?.driveFolderId,
         api,
       );
+    // Pasta única de destino das fotos individuais no Google Drive: exportacoes/Fotos/
+    const fotosFolderId = await ensureFolder('Fotos', exportacoesFolderId, api);
 
     const data = await loadIsolatedProjectData(projectId);
     const mediaManifest: RemoteSurveyDataPayload['mediaManifest'] = [];
 
-    // Incremental photo upload to midias/
-    const existingMediaFiles = await listFilesInFolder(midiasFolderId, api);
-    const existingMediaNames = new Set(
-      existingMediaFiles.map((f) => f.name.toLowerCase()),
+    // Incremental photo upload ONCE to exportacoes/Fotos/ (never duplicate in midias/)
+    const existingMediaFiles = await listFilesInFolder(fotosFolderId, api);
+    const existingMediaByName = new Map(
+      existingMediaFiles.map((f) => [f.name.toLowerCase(), f]),
     );
-    const confirmedUploadedNames = new Set<string>(
-      (existingMeta?.uploadedMediaNames ?? []).map((n) => n.toLowerCase()),
-    );
+    const uploadedFileIds: Record<string, string> = {
+      ...(existingMeta?.uploadedMediaFileIds ?? {}),
+    };
+    const confirmedUploadedNames = new Set<string>([
+      ...(existingMeta?.uploadedMediaNames ?? []).map((n) => n.toLowerCase()),
+      ...Object.keys(uploadedFileIds).map((k) => k.toLowerCase()),
+    ]);
 
     let totalMediaBytes = 0;
     const uploadPhotoIfMissing = async (
@@ -656,20 +668,24 @@ export async function uploadProjectToDrive(
         '_',
       );
       const cleanKey = cleanName.toLowerCase();
-      mediaManifest.push({
-        photoId: photo.id,
-        fileName: cleanName,
-        kind,
-        ownerId,
-      });
-      if (existingMediaNames.has(cleanKey) || confirmedUploadedNames.has(cleanKey)) {
-        const hit = existingMediaFiles.find(
-          (f) => f.name.toLowerCase() === cleanKey,
-        );
-        totalMediaBytes += Number(hit?.size ?? 0);
+      const remoteHit = existingMediaByName.get(cleanKey);
+      const knownFileId = remoteHit?.id || uploadedFileIds[cleanKey];
+
+      if (remoteHit || knownFileId || confirmedUploadedNames.has(cleanKey)) {
+        if (knownFileId) uploadedFileIds[cleanKey] = knownFileId;
         confirmedUploadedNames.add(cleanKey);
+        totalMediaBytes += Number(remoteHit?.size ?? 0);
+        mediaManifest.push({
+          photoId: photo.id,
+          fileName: cleanName,
+          kind,
+          ownerId,
+          ...(knownFileId ? { driveFileId: knownFileId } : {}),
+          uploaded: true,
+        });
         return;
       }
+
       const dataUrl =
         photo.dataUrl && photo.dataUrl.startsWith('data:image/')
           ? photo.dataUrl
@@ -681,17 +697,43 @@ export async function uploadProjectToDrive(
               fileName: cleanName,
               projectId,
             }).catch(() => null);
-      if (!dataUrl) return;
+      if (!dataUrl) {
+        mediaManifest.push({
+          photoId: photo.id,
+          fileName: cleanName,
+          kind,
+          ownerId,
+          uploaded: false,
+        });
+        return;
+      }
       const blob = dataUrlToBlob(dataUrl, 'image/jpeg');
       totalMediaBytes += blob.size;
+      let uploadedMeta: DriveFileMeta;
       try {
-        await upsertBinaryFile(cleanName, midiasFolderId, blob, blob.type, undefined, api);
+        uploadedMeta = await upsertBinaryFile(
+          cleanName,
+          fotosFolderId,
+          blob,
+          blob.type,
+          undefined,
+          api,
+        );
       } catch (photoErr) {
         const msg = photoErr instanceof Error ? photoErr.message : String(photoErr);
-        throw new Error(`Upload foto midias/${cleanName}: ${msg}`);
+        throw new Error(`Upload foto exportacoes/Fotos/${cleanName}: ${msg}`);
       }
-      existingMediaNames.add(cleanKey);
+      existingMediaByName.set(cleanKey, uploadedMeta);
+      uploadedFileIds[cleanKey] = uploadedMeta.id;
       confirmedUploadedNames.add(cleanKey);
+      mediaManifest.push({
+        photoId: photo.id,
+        fileName: cleanName,
+        kind,
+        ownerId,
+        driveFileId: uploadedMeta.id,
+        uploaded: true,
+      });
     };
 
     for (const ph of data.photos) {
@@ -763,12 +805,13 @@ export async function uploadProjectToDrive(
       cachedLocally: true,
       driveFolderId: folderId,
       driveDataFileId: uploadedDataMeta.id,
-      driveMidiasFolderId: midiasFolderId,
+      driveMidiasFolderId: fotosFolderId,
       driveExportacoesFolderId: exportacoesFolderId,
       driveFolderName: folderName,
       conflictInfo: undefined,
       lastError: undefined,
       uploadedMediaNames: Array.from(confirmedUploadedNames),
+      uploadedMediaFileIds: uploadedFileIds,
       pendingMediaNames: remainingPendingMedia,
       updatedAt: nowIso,
     };
@@ -804,6 +847,7 @@ export async function uploadProjectToDrive(
       driveFolderName: existingMeta?.driveFolderName,
       lastError: errMsg,
       uploadedMediaNames: existingMeta?.uploadedMediaNames,
+      uploadedMediaFileIds: existingMeta?.uploadedMediaFileIds,
       pendingMediaNames: existingMeta?.pendingMediaNames,
       updatedAt: new Date().toISOString(),
     };
@@ -878,7 +922,9 @@ async function resolveRemoteSurveyFolderForDownload(
   folderName: string;
   dataFile: DriveFileMeta;
   midiasFolderId?: string;
+  legacyMidiasFolderId?: string;
   exportacoesFolderId?: string;
+  fotosFolderId?: string;
 }> {
   const candidateIds = Array.from(
     new Set(
@@ -980,13 +1026,21 @@ async function resolveRemoteSurveyFolderForDownload(
       mimeType: FOLDER_MIME,
     }).catch(() => null),
   ]);
+  const fotosMeta = exportacoesMeta?.id
+    ? await findFileInFolder('Fotos', exportacoesMeta.id, {
+        ...api,
+        mimeType: FOLDER_MIME,
+      }).catch(() => null)
+    : null;
 
   return {
     folderId: foundFolderId,
     folderName: foundFolderName,
     dataFile,
-    midiasFolderId: midiasMeta?.id,
+    midiasFolderId: fotosMeta?.id ?? midiasMeta?.id,
+    legacyMidiasFolderId: midiasMeta?.id,
     exportacoesFolderId: exportacoesMeta?.id,
+    fotosFolderId: fotosMeta?.id,
   };
 }
 
@@ -1014,7 +1068,9 @@ export async function downloadProjectFromDrive(
       folderName,
       dataFile,
       midiasFolderId,
+      legacyMidiasFolderId,
       exportacoesFolderId,
+      fotosFolderId,
     } = await resolveRemoteSurveyFolderForDownload(
       projectId,
       entry,
@@ -1084,15 +1140,35 @@ export async function downloadProjectFromDrive(
     );
     const normalizedCemigBlocks = withProjectId(rawData.cemigBlocks);
 
-    // Download media files on demand (points & prunings)
-    const mediaFiles = midiasFolderId
-      ? await listFilesInFolder(midiasFolderId, api).catch(() => [])
-      : [];
-    const mediaByName = new Map(mediaFiles.map((f) => [f.name.toLowerCase(), f]));
+    // Download media files on demand (prioriza exportacoes/Fotos/, com fallback para midias/ legado)
+    const [fotosFiles, legacyMediaFiles] = await Promise.all([
+      fotosFolderId
+        ? listFilesInFolder(fotosFolderId, api).catch(() => [])
+        : Promise.resolve([]),
+      legacyMidiasFolderId && legacyMidiasFolderId !== fotosFolderId
+        ? listFilesInFolder(legacyMidiasFolderId, api).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+    const mediaByName = new Map<string, DriveFileMeta>();
+    for (const f of legacyMediaFiles) {
+      mediaByName.set(f.name.toLowerCase(), f);
+    }
+    for (const f of fotosFiles) {
+      mediaByName.set(f.name.toLowerCase(), f);
+    }
     const manifestByPhotoId = new Map<string, string>();
+    const manifestFileIdByPhotoId = new Map<string, string>();
+    const syncedFileIds: Record<string, string> = {};
+    for (const [k, v] of mediaByName.entries()) {
+      if (v.id) syncedFileIds[k] = v.id;
+    }
     for (const m of payload.mediaManifest ?? []) {
       if (m?.photoId && m?.fileName) {
         manifestByPhotoId.set(m.photoId, m.fileName);
+        if (m.driveFileId) {
+          manifestFileIdByPhotoId.set(m.photoId, m.driveFileId);
+          syncedFileIds[m.fileName.toLowerCase()] = m.driveFileId;
+        }
       }
     }
 
@@ -1108,10 +1184,12 @@ export async function downloadProjectFromDrive(
         manifestByPhotoId.get(ph.id) ||
         `POINT_${ph.id}.jpg`
       ).replace(/[\\/]+/g, '_');
-      const remoteMedia = mediaByName.get(targetName.toLowerCase());
-      if (remoteMedia?.id) {
+      const remoteMediaId =
+        mediaByName.get(targetName.toLowerCase())?.id ??
+        manifestFileIdByPhotoId.get(ph.id);
+      if (remoteMediaId) {
         try {
-          const blob = await downloadBinaryFile(remoteMedia.id, api);
+          const blob = await downloadBinaryFile(remoteMediaId, api);
           const dataUrl = await blobToDataUrl(blob);
           if (Capacitor.isNativePlatform()) {
             const saved = await persistPhotoBytesToMediaDir(
@@ -1199,10 +1277,12 @@ export async function downloadProjectFromDrive(
           manifestByPhotoId.get(ph.id) ||
           `PRUNING_${ph.id}.jpg`
         ).replace(/[\\/]+/g, '_');
-        const remoteMedia = mediaByName.get(targetName.toLowerCase());
-        if (remoteMedia?.id) {
+        const remoteMediaId =
+          mediaByName.get(targetName.toLowerCase())?.id ??
+          manifestFileIdByPhotoId.get(ph.id);
+        if (remoteMediaId) {
           try {
-            const blob = await downloadBinaryFile(remoteMedia.id, api);
+            const blob = await downloadBinaryFile(remoteMediaId, api);
             const dataUrl = await blobToDataUrl(blob);
             if (Capacitor.isNativePlatform()) {
               const saved = await persistPhotoBytesToMediaDir(
@@ -1362,7 +1442,13 @@ export async function downloadProjectFromDrive(
       driveFolderName: folderName,
       conflictInfo: undefined,
       lastError: undefined,
-      uploadedMediaNames: mediaFiles.map((f) => f.name.toLowerCase()),
+      uploadedMediaNames: Array.from(
+        new Set([
+          ...Array.from(mediaByName.keys()),
+          ...Object.keys(syncedFileIds),
+        ]),
+      ),
+      uploadedMediaFileIds: syncedFileIds,
       pendingMediaNames: [],
       updatedAt: nowIso,
     };

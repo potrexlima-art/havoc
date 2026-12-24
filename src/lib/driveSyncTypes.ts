@@ -69,6 +69,7 @@ export interface DriveSyncMetaRecord {
   conflictInfo?: DriveConflictInfo;
   lastError?: string;
   uploadedMediaNames?: string[];
+  uploadedMediaFileIds?: Record<string, string>;
   pendingMediaNames?: string[];
   updatedAt: string;
 }
