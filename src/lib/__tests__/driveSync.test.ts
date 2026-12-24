@@ -19,6 +19,8 @@ import {
   ensureDriveWorkspaceStructure,
   ensureSurveyFolderStructure,
 } from '../googleDriveApi';
+import { planCompletionExportTasks } from '../driveCompletionExporter';
+import type { ExportBundle } from '../exporters/types';
 
 describe('Google Drive Sync (Havoc Teste)', () => {
   beforeEach(() => {
@@ -270,5 +272,259 @@ describe('Google Drive Sync (Havoc Teste)', () => {
     expect(counts.pendingPhotosTotal).toBe(3);
     expect(counts.pendingExportsCount).toBe(1);
     expect(counts.totalPendingItems).toBe(6);
+  });
+
+  it('plans zero completion export tasks for an empty survey', () => {
+    const emptyBundle: ExportBundle = {
+      project: {
+        id: 'empty-1',
+        name: 'Vazio',
+        municipality: 'BH',
+        concessionaire: 'CEMIG-D',
+        datum: 'SIRGAS 2000',
+        utmZone: 23,
+        utmHemisphere: 'S',
+        centerLat: -19.9,
+        centerLng: -43.9,
+        createdAt: '2026-12-23T00:00:00.000Z',
+        updatedAt: '2026-12-23T00:00:00.000Z',
+      },
+      points: [],
+      spans: [],
+      annotations: [],
+      photos: [],
+      prunings: [],
+      serviceDrops: [],
+    };
+    const tasks = planCompletionExportTasks(emptyBundle, { projectId: 'empty-1' });
+    expect(tasks).toEqual([]);
+  });
+
+  it('plans deterministic completion export tasks only for populated modules', () => {
+    const now = '2026-12-23T00:00:00.000Z';
+    const populated: ExportBundle = {
+      project: {
+        id: 'proj-full',
+        name: 'Rede Teste',
+        municipality: 'BH',
+        concessionaire: 'CEMIG-D',
+        datum: 'SIRGAS 2000',
+        utmZone: 23,
+        utmHemisphere: 'S',
+        centerLat: -19.9,
+        centerLng: -43.9,
+        createdAt: now,
+        updatedAt: now,
+        prordrRows: [
+          {
+            id: 'r1',
+            stationCode: 'PT-001',
+            hiM: 1.5,
+            targetCode: 'PT-002',
+            sightKind: 'VANTE',
+            hzDeg: 0,
+            hzMin: 0,
+            zenithDeg: 90,
+            zenithMin: 0,
+            fmM: 1.5,
+            dhM: 25,
+            deltaZM: 0,
+            azimuthDeg: 0,
+            stationElevationM: 850,
+            targetElevationM: 850,
+          },
+        ],
+        ltParallelisms: [
+          {
+            id: 'ltp-1',
+            ltName: 'LT 138kV Norte',
+            stripWidthM: 20,
+            minRequiredDistM: 5,
+            poleNominalHeightM: 11,
+            inputMode: 'MANUAL_GPS',
+            points: [],
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        networkCrossings: [
+          {
+            id: 'nc-1',
+            title: 'Cruzamento Centro',
+            upperNetworkLevel: 'MT',
+            lowerNetworkLevel: 'BT',
+            hasFlyTap: false,
+            phases: [],
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        railwayCrossings: [
+          {
+            id: 'rw-1',
+            railwayName: 'MRS Logistica',
+            concessionaire: 'MRS',
+            kmLocation: '12+300',
+            domainStripWidthM: 30,
+            profiles: [],
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      } as unknown as ExportBundle['project'],
+      points: [
+        {
+          id: 'pt-1',
+          projectId: 'proj-full',
+          sequenceNumber: 1,
+          code: 'PT-001',
+          kind: 'POSTE',
+          status: 'IMPLANTAR',
+          poleMaterial: 'DT',
+          poleType: 'DT_11_300',
+          poleHeightM: 11,
+          poleEffortDan: 300,
+          lat: -19.9,
+          lng: -43.9,
+          easting: 610000,
+          northing: 7800000,
+          utmZone: 23,
+          utmHemisphere: 'S',
+          elevation: 850,
+          elevationSource: 'GNSS',
+          fixQuality: 'GNSS',
+          accuracyM: 0.5,
+          notes: '',
+          createdAt: now,
+          updatedAt: now,
+        } as unknown as ExportBundle['points'][number],
+      ],
+      spans: [],
+      annotations: [],
+      photos: [
+        {
+          id: 'ph-1',
+          projectId: 'proj-full',
+          pointId: 'pt-1',
+          fileName: 'PT-001_01.jpg',
+          dataUrl: 'data:image/jpeg;base64,/9j/',
+          createdAt: now,
+          watermark: {
+            projectName: 'Rede Teste',
+            pointCode: 'PT-001',
+            lat: -19.9,
+            lng: -43.9,
+            easting: 610000,
+            northing: 7800000,
+            utmZone: 23,
+            utmHemisphere: 'S',
+            elevation: 850,
+            capturedAt: now,
+          },
+        } as ExportBundle['photos'][number],
+      ],
+      prunings: [
+        {
+          id: 'pd-1',
+          projectId: 'proj-full',
+          code: 'PODA-01',
+          species: 'Ficus',
+          treeSize: 'MEDIO',
+          pruningType: 'LEVE',
+          distanceMtM: 1.5,
+          distanceBtM: 0.8,
+          lat: -19.9,
+          lng: -43.9,
+          easting: 610005,
+          northing: 7800005,
+          elevation: 850,
+          createdAt: now,
+          updatedAt: now,
+        } as ExportBundle['prunings'][number],
+      ],
+      serviceDrops: [],
+      clearances: [
+        {
+          id: 'cl-1',
+          projectId: 'proj-full',
+          code: 'AF-01',
+          situationNumber: 1,
+          title: 'Sacada',
+          dimensions: {},
+          photos: [],
+          createdAt: now,
+          updatedAt: now,
+        } as unknown as NonNullable<ExportBundle['clearances']>[number],
+      ],
+      highwayOccupations: [
+        {
+          id: 'hw-1',
+          projectId: 'proj-full',
+          highwayName: 'BR-040',
+          authority: 'DNIT',
+          kmStart: '10',
+          kmEnd: '11',
+          domainStripWidthM: 40,
+          createdAt: now,
+          updatedAt: now,
+        } as unknown as NonNullable<ExportBundle['highwayOccupations']>[number],
+      ],
+      transmissionCrossings: [
+        {
+          id: 'lt-1',
+          projectId: 'proj-full',
+          ltName: 'LT 230kV Sul',
+          ltVoltageKv: 230,
+          distNetworkType: 'MT',
+          crossingAngleDeg: 90,
+          createdAt: now,
+          updatedAt: now,
+        } as unknown as NonNullable<ExportBundle['transmissionCrossings']>[number],
+      ],
+      technicalSections: [],
+    };
+
+    const tasks = planCompletionExportTasks(populated, { projectId: 'proj-full' });
+    const ids = tasks.map((t) => t.id);
+
+    expect(ids).toContain('croqui-white-a4');
+    expect(ids).toContain('croqui-sat-a4');
+    expect(ids).toContain('relatorio-quantitativo');
+    expect(ids).toContain('relatorio-geral');
+    expect(ids).toContain('planilha-csv');
+    expect(ids).toContain('planilha-xlsx');
+    expect(ids).toContain('memorial-docx');
+    expect(ids).toContain('cad-dxf');
+    expect(ids).toContain('mapa-kml');
+    expect(ids).toContain('mapa-kmz');
+    expect(ids).toContain('prordr-pdf');
+    expect(ids).toContain('prordr-csv');
+    expect(ids).toContain('travessia-lt-1');
+    expect(ids).toContain('paralelismo-lt-1');
+    expect(ids).toContain('travessia-mtbt-1');
+    expect(ids).toContain('faixa-der-dnit-1');
+    expect(ids).toContain('dossie-travessias');
+    expect(ids).toContain('ferrovia-1');
+    expect(ids).toContain('afastamento-predial-pdf');
+    expect(ids).toContain('afastamento-prancha-1');
+    expect(ids).toContain('podas-pdf');
+    expect(ids).toContain('podas-kml');
+    expect(ids).toContain('podas-zip');
+    expect(ids).toContain('caderno-postes-pdf');
+    expect(ids).toContain('fotos-zip');
+    expect(ids).toContain('pacote-completo-zip');
+    expect(ids).toContain('backup-havoc');
+
+    // Empty optional modules must NOT be scheduled
+    expect(ids).not.toContain('corte-tecnico-1');
+    expect(ids).not.toContain('ramais-pdf');
+
+    // Filenames must be deterministic (same across repeated calls)
+    const tasksAgain = planCompletionExportTasks(populated, {
+      projectId: 'proj-full',
+    });
+    expect(tasksAgain.map((t) => t.filename)).toEqual(
+      tasks.map((t) => t.filename),
+    );
   });
 });

@@ -34,6 +34,7 @@ interface DriveSyncDrawerProps {
   autoSyncField: boolean;
   activeProjectId?: string;
   activeProjectName?: string;
+  activeProjectStatus?: 'em_andamento' | 'concluido';
   onClose: () => void;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -42,6 +43,7 @@ interface DriveSyncDrawerProps {
   onToggleAutoUploadExports: (next: boolean) => void;
   onToggleAutoSyncField: (next: boolean) => void;
   onClearLocalCache?: (projectId: string) => Promise<void>;
+  onCompleteActiveProject?: () => void;
 }
 
 export const DriveSyncDrawer: React.FC<DriveSyncDrawerProps> = ({
@@ -53,6 +55,8 @@ export const DriveSyncDrawer: React.FC<DriveSyncDrawerProps> = ({
   autoUploadExports,
   autoSyncField,
   activeProjectId,
+  activeProjectName,
+  activeProjectStatus,
   onClose,
   onSignIn,
   onSignOut,
@@ -60,6 +64,7 @@ export const DriveSyncDrawer: React.FC<DriveSyncDrawerProps> = ({
   onRefreshCatalog,
   onToggleAutoUploadExports,
   onToggleAutoSyncField,
+  onCompleteActiveProject,
 }) => {
   const [webClientId, setWebClientId] = useState<string>(() =>
     getSavedDriveWebClientId(),
@@ -242,6 +247,22 @@ export const DriveSyncDrawer: React.FC<DriveSyncDrawerProps> = ({
               Atualizar catálogo
             </button>
           </div>
+
+          {onCompleteActiveProject && activeProjectId && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onCompleteActiveProject();
+              }}
+              className="w-full px-3 py-2 rounded-xl bg-emerald-500 text-slate-950 font-black flex items-center justify-center gap-1.5"
+            >
+              <UploadCloud className="w-4 h-4" />
+              {activeProjectStatus === 'concluido'
+                ? `Reenviar fechamento completo (${activeProjectName || 'Serviço'})`
+                : 'Marcar como concluído (Exportar tudo ao Drive)'}
+            </button>
+          )}
 
           <label className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 cursor-pointer">
             <span className="font-bold flex items-center gap-1.5 text-emerald-300">

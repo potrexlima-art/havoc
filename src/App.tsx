@@ -173,6 +173,12 @@ import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
 import { DriveSyncDrawer } from './components/DriveSyncDrawer';
 import { DriveConflictModal } from './components/DriveConflictModal';
 import { DriveExportBanner } from './components/DriveExportBanner';
+import { DriveCompletionModal } from './components/DriveCompletionModal';
+import {
+  previewCompletionExportSummary,
+  runSurveyCompletionDriveExport,
+  type CompletionExportProgress,
+} from './lib/driveCompletionExporter';
 import {
   getDriveAuthState,
   restoreDriveSession,
@@ -297,6 +303,12 @@ export function App() {
   const [pendingExportArtifact, setPendingExportArtifact] =
     useState<DriveExportArtifact | null>(null);
   const [sendingExportToDrive, setSendingExportToDrive] = useState(false);
+  const [completionConfirmProject, setCompletionConfirmProject] =
+    useState<Project | null>(null);
+  const [completionPreviewLabels, setCompletionPreviewLabels] = useState<string[]>([]);
+  const [completionProgress, setCompletionProgress] =
+    useState<CompletionExportProgress | null>(null);
+  const completionAbortRef = useRef<AbortController | null>(null);
   const prevOnlineRef = useRef(isOnline);
   const [quickExportMenu, setQuickExportMenu] = useState<'PDF' | 'PHOTOS' | null>(null);
   const [quickExportBusyLabel, setQuickExportBusyLabel] = useState('');
@@ -2272,8 +2284,22 @@ export function App() {
 
   const handleCompleteService = useCallback(
     async (projectId: string) => {
-      const target = projects.find((p) => p.id === projectId) ?? (await db.projects.get(projectId));
+      const target =
+        projects.find((p) => p.id === projectId) ??
+        (await db.projects.get(projectId));
       if (!target) return;
+      setCompletionPreviewLabels([]);
+      setCompletionConfirmProject(target);
+      void previewCompletionExportSummary(target.id)
+        .then((res) => setCompletionPreviewLabels(res.taskLabels))
+        .catch(() => setCompletionPreviewLabels([]));
+    },
+    [projects],
+  );
+
+  const handleConfirmMarkCompletedOnly = useCallback(
+    async (target: Project) => {
+      setCompletionConfirmProject(null);
       const updated: Project = {
         ...target,
         serviceStatus: 'concluido',
@@ -2286,7 +2312,50 @@ export function App() {
       setCompletedServicePrompt(updated);
       showToast(`Serviço "${updated.name}" salvo e marcado como Concluído!`);
     },
-    [projects, showToast],
+    [showToast],
+  );
+
+  const handleConfirmCompleteAndExportDrive = useCallback(
+    async (target: Project) => {
+      setCompletionConfirmProject(null);
+      const updated: Project = {
+        ...target,
+        serviceStatus: 'concluido',
+        updatedAt: new Date().toISOString(),
+      };
+      await db.projects.put(updated);
+      setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      await saveFullServiceSnapshotToDisk(updated.id);
+
+      const controller = new AbortController();
+      completionAbortRef.current = controller;
+      setCompletionProgress({
+        phase: 'SYNCING_DATA',
+        currentIndex: 0,
+        totalCount: completionPreviewLabels.length,
+        currentLabel:
+          'Sincronizando dados.json, index.json e fotos pendentes (midias/)...',
+        uploadedCount: 0,
+        queuedOfflineCount: 0,
+        failedItems: [],
+        completedItems: [],
+      });
+
+      const finalProgress = await runSurveyCompletionDriveExport({
+        projectId: updated.id,
+        signal: controller.signal,
+        onProgress: setCompletionProgress,
+      });
+      completionAbortRef.current = null;
+      if (finalProgress.phase === 'CANCELLED') {
+        showToast('Exportação de fechamento cancelada (arquivos já enviados preservados).');
+      } else {
+        showToast(
+          `Fechamento concluído: ${finalProgress.uploadedCount} enviado(s) ao Drive, ${finalProgress.queuedOfflineCount} na fila offline.`,
+        );
+      }
+    },
+    [completionPreviewLabels.length, showToast],
   );
 
   const handleUpdateServiceHeader = async (
@@ -4378,6 +4447,7 @@ export function App() {
               showToast('Cache local limpo! O serviço permanece seguro no Google Drive.');
             }}
             onOpenDriveSyncModal={() => setDriveSyncOpen(true)}
+            onCompleteService={() => void handleCompleteService(activeProject.id)}
           />
         )}
       </main>
@@ -4873,7 +4943,11 @@ export function App() {
         autoSyncField={driveAutoSyncField}
         activeProjectId={activeProject?.id}
         activeProjectName={activeProject?.name}
+        activeProjectStatus={activeProject?.serviceStatus}
         onClose={() => setDriveSyncOpen(false)}
+        onCompleteActiveProject={() => {
+          if (activeProject) void handleCompleteService(activeProject.id);
+        }}
         onSignIn={async () => {
           await signInGoogleDrive();
           await refreshDriveCatalog();
@@ -4963,6 +5037,20 @@ export function App() {
           }
         }}
         onDismiss={() => setPendingExportArtifact(null)}
+      />
+
+      <DriveCompletionModal
+        confirmProject={completionConfirmProject}
+        previewLabels={completionPreviewLabels}
+        progress={completionProgress}
+        isOnline={isOnline}
+        driveConnected={driveAuth.signedIn && !driveAuth.tokenExpired}
+        sunlightMode={settings.sunlightMode}
+        onConfirmExportAll={(proj) => void handleConfirmCompleteAndExportDrive(proj)}
+        onConfirmMarkOnly={(proj) => void handleConfirmMarkCompletedOnly(proj)}
+        onCancelConfirm={() => setCompletionConfirmProject(null)}
+        onCancelRunning={() => completionAbortRef.current?.abort()}
+        onCloseFinished={() => setCompletionProgress(null)}
       />
     </div>
   );

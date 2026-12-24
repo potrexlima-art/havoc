@@ -1004,6 +1004,20 @@ export async function enqueueOrUploadExportToDrive(
         undefined,
         api,
       );
+      const stalePending = await db.driveExportQueue
+        .where('projectId')
+        .equals(projectId)
+        .toArray();
+      const staleIds = stalePending
+        .filter(
+          (r) =>
+            r.status === 'PENDING' &&
+            r.filename.toLowerCase() === safeName.toLowerCase(),
+        )
+        .map((r) => r.id);
+      if (staleIds.length > 0) {
+        await db.driveExportQueue.bulkDelete(staleIds);
+      }
       const uploadedRec: DriveExportQueueRecord = {
         id: `dexp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         projectId,
@@ -1027,17 +1041,41 @@ export async function enqueueOrUploadExportToDrive(
     }
   }
 
-  const queuedRec: DriveExportQueueRecord = {
-    id: `dexp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    projectId,
-    projectName,
-    filename: safeName,
-    mimeType: mimeType || blob.type || 'application/octet-stream',
-    sizeBytes: blob.size,
-    blob,
-    status: 'PENDING',
-    createdAt: new Date().toISOString(),
-  };
+  const existingProjectQueue = await db.driveExportQueue
+    .where('projectId')
+    .equals(projectId)
+    .toArray();
+  const existingPending = existingProjectQueue.find(
+    (r) =>
+      r.status === 'PENDING' &&
+      r.filename.toLowerCase() === safeName.toLowerCase(),
+  );
+
+  const nowIso = new Date().toISOString();
+  const resolvedMime = mimeType || blob.type || 'application/octet-stream';
+  const queuedRec: DriveExportQueueRecord = existingPending
+    ? {
+        ...existingPending,
+        projectName,
+        filename: safeName,
+        mimeType: resolvedMime,
+        sizeBytes: blob.size,
+        blob,
+        status: 'PENDING',
+        errorMessage: undefined,
+        createdAt: nowIso,
+      }
+    : {
+        id: `dexp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        projectId,
+        projectName,
+        filename: safeName,
+        mimeType: resolvedMime,
+        sizeBytes: blob.size,
+        blob,
+        status: 'PENDING',
+        createdAt: nowIso,
+      };
   await db.driveExportQueue.put(queuedRec);
   await loadDriveLocalState();
   emitOverview({

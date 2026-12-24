@@ -265,6 +265,7 @@ interface FieldModulesPanelProps {
   onDriveRefreshCatalog?: () => Promise<void>;
   onDriveClearLocalCache?: (projectId: string) => Promise<void>;
   onOpenDriveSyncModal?: () => void;
+  onCompleteService?: () => void;
 }
 
 const LiveWeatherCoordLabel = memo(() => {
@@ -482,6 +483,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
   onDriveRefreshCatalog,
   onDriveClearLocalCache,
   onOpenDriveSyncModal,
+  onCompleteService,
 }) => {
   const [subTab, setSubTab] = useState<FieldSubTab>(initialSubTab);
   const [driveWebClientId, setDriveWebClientId] = useState<string>(() =>
@@ -3260,6 +3262,19 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                       <HardDrive className="w-3.5 h-3.5" />
                       Limpar cache local
                     </button>
+
+                    {onCompleteService && (
+                      <button
+                        type="button"
+                        onClick={onCompleteService}
+                        className="px-3 py-2 rounded-xl bg-emerald-500 text-slate-950 font-black flex items-center gap-1.5"
+                      >
+                        <CheckCircle className="w-3.5 h-3.5" />
+                        {project.serviceStatus === 'concluido'
+                          ? 'Reenviar fechamento completo'
+                          : 'Marcar como concluído'}
+                      </button>
+                    )}
 
                     {onOpenDriveSyncModal && (
                       <button

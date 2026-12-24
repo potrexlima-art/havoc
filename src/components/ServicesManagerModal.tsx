@@ -733,7 +733,7 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                           <Edit3 className="w-3 h-3" />
                           Editar
                         </button>
-                        {onCompleteService && project.serviceStatus !== 'concluido' && (
+                        {onCompleteService && (
                           <button
                             type="button"
                             onClick={async () => {
@@ -741,10 +741,16 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                               await reloadSummaries();
                             }}
                             className="px-2 py-1.5 rounded-lg border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 text-[11px] font-bold flex items-center gap-1"
-                            title="Salvar e marcar serviço como Concluído (editável depois)"
+                            title={
+                              project.serviceStatus === 'concluido'
+                                ? 'Reexportar e atualizar todos os arquivos deste serviço no Google Drive'
+                                : 'Marcar como Concluído e exportar todos os arquivos para o Google Drive'
+                            }
                           >
                             <CheckCircle2 className="w-3 h-3" />
-                            Concluir Serviço
+                            {project.serviceStatus === 'concluido'
+                              ? 'Enviar fechamento ao Drive'
+                              : 'Marcar como concluído'}
                           </button>
                         )}
                         {summaries.length > 1 && (
