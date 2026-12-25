@@ -52,6 +52,7 @@ import {
   readPhotoDataUrlFromDisk,
 } from './nativeCameraService';
 import { getPruningPhotos, normalizePruningPhotos } from './photoAttachments';
+import { mergeDriveSurveyPayloads } from './driveMerge';
 
 const CATALOG_CACHE_KEY = 'havoc_drive_catalog_cache_v1';
 
@@ -240,13 +241,50 @@ let overview: DriveSyncOverviewState = {
   exportQueue: [],
   isRefreshingCatalog: false,
   isSyncing: false,
+  wifiClientDrivePaused: false,
+  wifiHostName: '',
   activeConflict: null,
   lastSyncMessage: '',
   lastSyncError: '',
 };
 
+let wifiClientDrivePaused = false;
+let wifiClientHostName = '';
+
 const overviewListeners = new Set<(state: DriveSyncOverviewState) => void>();
 const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+export function getWifiClientBlockedMessage(hostName?: string): string {
+  const name = (hostName || wifiClientHostName || 'Host').trim() || 'Host';
+  return `Sincronização gerenciada pelo host (${name}) durante a sessão Wi-Fi.`;
+}
+
+export function getWifiClientDrivePauseState(): { paused: boolean; hostName: string } {
+  return { paused: wifiClientDrivePaused, hostName: wifiClientHostName };
+}
+
+export function setWifiClientDrivePaused(paused: boolean, hostName?: string): void {
+  for (const timer of debounceTimers.values()) {
+    clearTimeout(timer);
+  }
+  debounceTimers.clear();
+  if (paused) {
+    wifiClientDrivePaused = true;
+    wifiClientHostName = (hostName || 'Host').trim() || 'Host';
+    emitOverview({
+      wifiClientDrivePaused: true,
+      wifiHostName: wifiClientHostName,
+      lastSyncMessage: getWifiClientBlockedMessage(wifiClientHostName),
+    });
+  } else {
+    wifiClientDrivePaused = false;
+    wifiClientHostName = '';
+    emitOverview({
+      wifiClientDrivePaused: false,
+      wifiHostName: '',
+    });
+  }
+}
 
 function emitOverview(patch: Partial<DriveSyncOverviewState>): void {
   overview = { ...overview, ...patch };
@@ -355,13 +393,8 @@ export async function refreshDriveCatalog(
       const localExists = localIds.has(remote.id);
       const nextStatus = computeProjectDriveStatus(localExists, prev, remote);
       const conflictInfo =
-        nextStatus === 'CONFLICT'
-          ? checkDriveVersionConflict(
-              remote.id,
-              remote.nome,
-              prev?.baseVersion ?? 0,
-              remote,
-            ) ?? prev?.conflictInfo
+        nextStatus === 'CONFLICT' && prev?.conflictInfo?.conflictingPoints?.length
+          ? prev.conflictInfo
           : undefined;
       if (conflictInfo && !firstConflict) {
         firstConflict = conflictInfo;
@@ -427,6 +460,14 @@ export async function markProjectLocalEdit(
   options?: { skipDebounce?: boolean },
 ): Promise<void> {
   if (!projectId) return;
+  if (wifiClientDrivePaused) {
+    const prevTimer = debounceTimers.get(projectId);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+      debounceTimers.delete(projectId);
+    }
+    return;
+  }
   const existing = await db.driveSyncMeta.get(projectId);
   const nextMeta: DriveSyncMetaRecord = {
     projectId,
@@ -482,6 +523,7 @@ export async function markProjectPhotoAdded(
   options?: { skipDebounce?: boolean },
 ): Promise<void> {
   if (!projectId) return;
+  if (wifiClientDrivePaused) return;
   const list = Array.isArray(fileNames) ? fileNames : [fileNames];
   const normalized = list
     .map((n) => (n || '').trim().replace(/[\\/]+/g, '_'))
@@ -534,9 +576,10 @@ export async function markProjectPhotoAdded(
 }
 
 export interface UploadProjectResult {
-  status: 'SYNCED' | 'CONFLICT' | 'QUEUED_OFFLINE' | 'ERROR';
+  status: 'SYNCED' | 'CONFLICT' | 'QUEUED_OFFLINE' | 'PAUSED_WIFI_CLIENT' | 'ERROR';
   version?: number;
   conflict?: DriveConflictInfo;
+  mergedFromRemote?: boolean;
   error?: string;
 }
 
@@ -550,6 +593,11 @@ export async function uploadProjectToDrive(
 ): Promise<UploadProjectResult> {
   const api = opts?.api;
   const manageSyncingFlag = opts?.manageSyncingFlag !== false;
+  if (!api?.fetchImpl && wifiClientDrivePaused) {
+    const msg = getWifiClientBlockedMessage();
+    emitOverview({ lastSyncMessage: msg });
+    return { status: 'PAUSED_WIFI_CLIENT', error: msg };
+  }
   if (!api?.fetchImpl && !canCallDriveNow()) {
     await markProjectLocalEdit(projectId, { skipDebounce: true });
     return { status: 'QUEUED_OFFLINE' };
@@ -581,61 +629,200 @@ export async function uploadProjectToDrive(
     );
     const remoteEntry = index.projects.find((e) => e.id === projectId);
 
+    let projectToUpload: Project = project;
+    let dataToUpload: IsolatedProjectData = await loadIsolatedProjectData(projectId);
+    let mergedFromRemote = false;
+
     if (!opts?.forceOverwrite) {
-      const conflict = checkDriveVersionConflict(
+      const versionConflict = checkDriveVersionConflict(
         projectId,
         project.name,
         localBaseVersion,
         remoteEntry,
       );
-      if (conflict) {
-        const conflictMeta: DriveSyncMetaRecord = {
-          projectId,
-          baseVersion: localBaseVersion,
-          remoteVersion: remoteEntry!.version,
+      if (versionConflict && remoteEntry) {
+        let remotePayload: RemoteSurveyDataPayload | null = null;
+        try {
+          const resolved = await resolveRemoteSurveyFolderForDownload(
+            projectId,
+            remoteEntry,
+            existingMeta,
+            surveysFolderId,
+            api,
+          );
+          remotePayload = await downloadJsonFile<RemoteSurveyDataPayload>(
+            resolved.dataFile.id,
+            api,
+          );
+        } catch {
+          remotePayload = null;
+        }
+
+        if (!remotePayload || !remotePayload.project || !remotePayload.data) {
+          const conflictMeta: DriveSyncMetaRecord = {
+            projectId,
+            baseVersion: localBaseVersion,
+            remoteVersion: remoteEntry.version,
+            lastSyncedAt: existingMeta?.lastSyncedAt,
+            lastRemoteUpdatedAt: remoteEntry.updatedAt,
+            lastRemoteDevice: remoteEntry.lastDevice,
+            lastSyncStatus: 'CONFLICT',
+            localDirty: true,
+            cachedLocally: true,
+            driveFolderId: remoteEntry.driveFolderId ?? existingMeta?.driveFolderId,
+            driveDataFileId: existingMeta?.driveDataFileId,
+            driveMidiasFolderId: existingMeta?.driveMidiasFolderId,
+            driveExportacoesFolderId: existingMeta?.driveExportacoesFolderId,
+            driveFolderName: remoteEntry.folderName || existingMeta?.driveFolderName,
+            conflictInfo: versionConflict,
+            uploadedMediaNames: existingMeta?.uploadedMediaNames,
+            uploadedMediaFileIds: existingMeta?.uploadedMediaFileIds,
+            pendingMediaNames: existingMeta?.pendingMediaNames,
+            updatedAt: new Date().toISOString(),
+          };
+          await db.driveSyncMeta.put(conflictMeta);
+          emitOverview({
+            ...(manageSyncingFlag ? { isSyncing: false } : {}),
+            metas: { ...overview.metas, [projectId]: conflictMeta },
+            activeConflict: versionConflict,
+            lastSyncMessage: `Conflito detectado em "${project.name}" (versão mais recente no Drive).`,
+          });
+          return { status: 'CONFLICT', conflict: versionConflict };
+        }
+
+        const mergeResult = mergeDriveSurveyPayloads({
+          localProject: project,
+          localData: dataToUpload,
+          remoteProject: remotePayload.project,
+          remoteData: remotePayload.data,
           lastSyncedAt: existingMeta?.lastSyncedAt,
-          lastRemoteUpdatedAt: remoteEntry!.updatedAt,
-          lastRemoteDevice: remoteEntry!.lastDevice,
-          lastSyncStatus: 'CONFLICT',
-          localDirty: true,
-          cachedLocally: true,
-          driveFolderId: remoteEntry!.driveFolderId ?? existingMeta?.driveFolderId,
-          driveDataFileId: existingMeta?.driveDataFileId,
-          driveMidiasFolderId: existingMeta?.driveMidiasFolderId,
-          driveExportacoesFolderId: existingMeta?.driveExportacoesFolderId,
-          driveFolderName: remoteEntry!.folderName || existingMeta?.driveFolderName,
-          conflictInfo: conflict,
-          uploadedMediaNames: existingMeta?.uploadedMediaNames,
-          uploadedMediaFileIds: existingMeta?.uploadedMediaFileIds,
-          pendingMediaNames: existingMeta?.pendingMediaNames,
-          updatedAt: new Date().toISOString(),
-        };
-        await db.driveSyncMeta.put(conflictMeta);
-        emitOverview({
-          ...(manageSyncingFlag ? { isSyncing: false } : {}),
-          metas: { ...overview.metas, [projectId]: conflictMeta },
-          activeConflict: conflict,
-          lastSyncMessage: `Conflito detectado em "${project.name}" (versão mais recente no Drive).`,
         });
-        return { status: 'CONFLICT', conflict };
+
+        if (mergeResult.incompatibleConflicts.length > 0) {
+          const summary = mergeResult.incompatibleConflicts
+            .slice(0, 5)
+            .map((c) => `${c.pointCode} (${c.fields.join(', ')})`)
+            .join('; ');
+          const detailedConflict: DriveConflictInfo = {
+            ...versionConflict,
+            conflictSummary: `Alteração simultânea incompatível: ${summary}`,
+            conflictingPoints: mergeResult.incompatibleConflicts,
+          };
+          const conflictMeta: DriveSyncMetaRecord = {
+            projectId,
+            baseVersion: localBaseVersion,
+            remoteVersion: remoteEntry.version,
+            lastSyncedAt: existingMeta?.lastSyncedAt,
+            lastRemoteUpdatedAt: remoteEntry.updatedAt,
+            lastRemoteDevice: remoteEntry.lastDevice,
+            lastSyncStatus: 'CONFLICT',
+            localDirty: true,
+            cachedLocally: true,
+            driveFolderId: remoteEntry.driveFolderId ?? existingMeta?.driveFolderId,
+            driveDataFileId: existingMeta?.driveDataFileId,
+            driveMidiasFolderId: existingMeta?.driveMidiasFolderId,
+            driveExportacoesFolderId: existingMeta?.driveExportacoesFolderId,
+            driveFolderName: remoteEntry.folderName || existingMeta?.driveFolderName,
+            conflictInfo: detailedConflict,
+            uploadedMediaNames: existingMeta?.uploadedMediaNames,
+            uploadedMediaFileIds: existingMeta?.uploadedMediaFileIds,
+            pendingMediaNames: existingMeta?.pendingMediaNames,
+            updatedAt: new Date().toISOString(),
+          };
+          await db.driveSyncMeta.put(conflictMeta);
+          emitOverview({
+            ...(manageSyncingFlag ? { isSyncing: false } : {}),
+            metas: { ...overview.metas, [projectId]: conflictMeta },
+            activeConflict: detailedConflict,
+            lastSyncMessage: `Conflito simultâneo em "${project.name}": ${summary}`,
+          });
+          return { status: 'CONFLICT', conflict: detailedConflict };
+        }
+
+        // Persist merged result locally so both devices converge without losing points or croqui work
+        projectToUpload = mergeResult.mergedProject;
+        dataToUpload = mergeResult.mergedData;
+        mergedFromRemote = true;
+        await db.transaction(
+          'rw',
+          [
+            db.projects,
+            db.points,
+            db.spans,
+            db.fences,
+            db.croquiAnnotations,
+            db.photos,
+            db.tracks,
+            db.prunings,
+            db.serviceDrops,
+            db.clearances,
+            db.chatMessages,
+            db.manualSketches,
+            db.vectorDrawings,
+            db.technicalSections,
+            db.highwayOccupations,
+            db.transmissionCrossings,
+            db.cemigBlocks,
+          ],
+          async () => {
+            await db.projects.put(projectToUpload);
+            if (dataToUpload.points.length) await db.points.bulkPut(dataToUpload.points);
+            if (dataToUpload.spans.length) await db.spans.bulkPut(dataToUpload.spans);
+            if (dataToUpload.fences.length) await db.fences.bulkPut(dataToUpload.fences);
+            if (dataToUpload.annotations.length) {
+              await db.croquiAnnotations.bulkPut(dataToUpload.annotations);
+            }
+            if (dataToUpload.photos.length) await db.photos.bulkPut(dataToUpload.photos);
+            if (dataToUpload.tracks.length) await db.tracks.bulkPut(dataToUpload.tracks);
+            if (dataToUpload.prunings.length) await db.prunings.bulkPut(dataToUpload.prunings);
+            if (dataToUpload.serviceDrops.length) {
+              await db.serviceDrops.bulkPut(dataToUpload.serviceDrops);
+            }
+            if (dataToUpload.clearances.length) {
+              await db.clearances.bulkPut(dataToUpload.clearances);
+            }
+            if (dataToUpload.chatMessages.length) {
+              await db.chatMessages.bulkPut(dataToUpload.chatMessages);
+            }
+            if (dataToUpload.manualSketches?.length) {
+              await db.manualSketches.bulkPut(dataToUpload.manualSketches);
+            }
+            if (dataToUpload.vectorDrawings?.length) {
+              await db.vectorDrawings.bulkPut(dataToUpload.vectorDrawings);
+            }
+            if (dataToUpload.technicalSections?.length) {
+              await db.technicalSections.bulkPut(dataToUpload.technicalSections);
+            }
+            if (dataToUpload.highwayOccupations?.length) {
+              await db.highwayOccupations.bulkPut(dataToUpload.highwayOccupations);
+            }
+            if (dataToUpload.transmissionCrossings?.length) {
+              await db.transmissionCrossings.bulkPut(dataToUpload.transmissionCrossings);
+            }
+            if (dataToUpload.cemigBlocks?.length) {
+              await db.cemigBlocks.bulkPut(dataToUpload.cemigBlocks);
+            }
+          },
+        );
+        persistIsolatedServiceSnapshot(projectToUpload, dataToUpload);
       }
     }
 
     const folderName =
       remoteEntry?.folderName ||
       existingMeta?.driveFolderName ||
-      buildSurveyDriveFolderName(project.id, project.name);
+      buildSurveyDriveFolderName(projectToUpload.id, projectToUpload.name);
     const { folderId, exportacoesFolderId } =
       await ensureSurveyFolderStructure(
         folderName,
         surveysFolderId,
-        remoteEntry?.driveFolderId ?? existingMeta?.driveFolderId,
+        remoteEntry?.driveFolderId ?? existingMeta?.driveFolderId ?? projectToUpload.driveFolderId,
         api,
       );
     // Pasta única de destino das fotos individuais no Google Drive: exportacoes/Fotos/
     const fotosFolderId = await ensureFolder('Fotos', exportacoesFolderId, api);
 
-    const data = await loadIsolatedProjectData(projectId);
+    const data = dataToUpload;
     const mediaManifest: RemoteSurveyDataPayload['mediaManifest'] = [];
 
     // Incremental photo upload ONCE to exportacoes/Fotos/ (never duplicate in midias/)
@@ -745,9 +932,17 @@ export async function uploadProjectToDrive(
       }
     }
 
+    const projectWithFolder: Project =
+      projectToUpload.driveFolderId === folderId
+        ? projectToUpload
+        : { ...projectToUpload, driveFolderId: folderId };
+    if (projectToUpload.driveFolderId !== folderId) {
+      await db.projects.put(projectWithFolder).catch(() => {});
+    }
+
     const sanitizedPayload: RemoteSurveyDataPayload = {
       schemaVersion: 1,
-      project,
+      project: projectWithFolder,
       data: stripInlineImagesDeep(data),
       mediaManifest,
       exportedAt: new Date().toISOString(),
@@ -824,10 +1019,12 @@ export async function uploadProjectToDrive(
       ...(overview.activeConflict?.projectId === projectId
         ? { activeConflict: null }
         : {}),
-      lastSyncMessage: `"${project.name}" sincronizado (v${nextVersion})!`,
+      lastSyncMessage: mergedFromRemote
+        ? `"${project.name}" mesclado por ponto e sincronizado (v${nextVersion})!`
+        : `"${project.name}" sincronizado (v${nextVersion})!`,
       lastSyncError: '',
     });
-    return { status: 'SYNCED', version: nextVersion };
+    return { status: 'SYNCED', version: nextVersion, mergedFromRemote };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     const failedMeta: DriveSyncMetaRecord = {
@@ -1858,6 +2055,12 @@ export async function enqueueOrUploadExportToDrive(
   const targetSubfolder = resolveDriveExportSubfolder(safeName, params.subfolder);
 
   let directUploadError = '';
+  if (!api?.fetchImpl && wifiClientDrivePaused) {
+    emitOverview({
+      lastSyncMessage: getWifiClientBlockedMessage(),
+    });
+    return 'QUEUED_PENDING';
+  }
   const tryDirectUpload = api?.fetchImpl || canCallDriveNow();
   if (tryDirectUpload) {
     try {
@@ -1984,6 +2187,22 @@ export async function flushPendingDriveSyncNow(api?: DriveApiOptions): Promise<{
   errors: string[];
   skippedReason?: string;
 }> {
+  if (!api?.fetchImpl && wifiClientDrivePaused) {
+    const skippedReason = getWifiClientBlockedMessage();
+    emitOverview({
+      isSyncing: false,
+      lastSyncMessage: skippedReason,
+    });
+    return {
+      uploadedProjects: 0,
+      conflicts: 0,
+      uploadedExports: 0,
+      failedProjects: 0,
+      failedExports: 0,
+      errors: [],
+      skippedReason,
+    };
+  }
   if (!api?.fetchImpl && !canCallDriveNow()) {
     const auth = getDriveAuthState();
     const skippedReason = !isOnlineNow()

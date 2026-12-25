@@ -64,6 +64,21 @@ export const DriveConflictModal: React.FC<DriveConflictModalProps> = ({
           <div>Horário no Drive: <b>{formattedRemoteTime}</b></div>
         </div>
 
+        {conflict.conflictingPoints && conflict.conflictingPoints.length > 0 && (
+          <div className="rounded-xl border border-amber-500/45 bg-amber-500/10 p-2.5 space-y-1 text-[11px]">
+            <div className="font-bold text-amber-300">
+              Pontos com alteração simultânea incompatível:
+            </div>
+            <div className="max-h-24 overflow-y-auto havoc-scroll space-y-0.5 font-mono text-[10px]">
+              {conflict.conflictingPoints.map((cp) => (
+                <div key={cp.pointId} className="opacity-90">
+                  <b>{cp.pointCode}</b>: {cp.fields.join(', ')}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="space-y-2">
           <button
             type="button"

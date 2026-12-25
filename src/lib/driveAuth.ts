@@ -95,6 +95,24 @@ export function detectDriveDeviceKind(): DriveDeviceKind {
   return isTabletUa || shortestSide >= 600 ? 'Tablet' : 'Celular';
 }
 
+export function getLocalDeviceDisplayName(): string {
+  const kind = detectDriveDeviceKind();
+  if (typeof navigator === 'undefined') return kind;
+  const ua = navigator.userAgent || '';
+  const androidMatch = ua.match(/Android [^;]+;\s*([^;)]+)/i);
+  if (androidMatch && androidMatch[1]) {
+    const model = androidMatch[1].replace(/\s*Build\/.*$/i, '').trim();
+    if (model && model !== 'K' && model.length >= 2) {
+      return `${kind} (${model})`;
+    }
+    return kind;
+  }
+  if (!/Android|iPhone|iPad|iPod|Mobile/i.test(ua) && /Windows|Macintosh|Linux/i.test(ua)) {
+    return 'Desktop (PC)';
+  }
+  return kind;
+}
+
 const persistedInit = readPersistedAuthMeta();
 
 let state: DriveAuthState = {

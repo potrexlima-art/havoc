@@ -93,10 +93,105 @@ const STORE_META = 'tile_meta';
 const INDEX_BY_LAYER = 'by_layer';
 
 const MAX_MERCATOR_LAT = 85.05112878;
-const AUTO_CAP_TILE_THRESHOLD = 2500;
+const AUTO_CAP_TILE_THRESHOLD = 6000;
 const HARD_MAX_TILES = 12000;
 const EST_SAT_KB_PER_TILE = 28;
 const EST_MAP_KB_PER_TILE = 18;
+
+export const SERVICE_BUFFER_OPTIONS_M = [300, 500, 1000, 2000] as const;
+export type ServiceBufferMeters = (typeof SERVICE_BUFFER_OPTIONS_M)[number];
+
+export interface ServiceAreaBoundsResult {
+  bounds: OfflineBounds | null;
+  source: 'POINTS' | 'GPS' | 'MAP_CENTER' | 'NONE';
+  pointsCount: number;
+}
+
+export function computeServiceAreaBounds(params: {
+  points: Array<{ lat: number; lng: number }>;
+  bufferMeters: number;
+  gpsCenter?: { lat: number; lng: number } | null;
+  mapCenter?: { lat: number; lng: number } | null;
+}): ServiceAreaBoundsResult {
+  const validPoints = (params.points ?? []).filter(
+    (p) =>
+      typeof p.lat === 'number' &&
+      typeof p.lng === 'number' &&
+      Number.isFinite(p.lat) &&
+      Number.isFinite(p.lng) &&
+      Math.abs(p.lat) <= 90 &&
+      Math.abs(p.lng) <= 180 &&
+      !(Math.abs(p.lat) < 0.0001 && Math.abs(p.lng) < 0.0001),
+  );
+  const bufferM = Math.max(50, params.bufferMeters || 500);
+  const expandBounds = (minLat: number, maxLat: number, minLng: number, maxLng: number): OfflineBounds => {
+    const midLatRad = (((minLat + maxLat) / 2) * Math.PI) / 180;
+    const dLat = bufferM / 111320;
+    const dLng = bufferM / (111320 * Math.max(0.1, Math.cos(midLatRad)));
+    return {
+      south: Math.max(-MAX_MERCATOR_LAT, minLat - dLat),
+      north: Math.min(MAX_MERCATOR_LAT, maxLat + dLat),
+      west: Math.max(-180, minLng - dLng),
+      east: Math.min(180, maxLng + dLng),
+    };
+  };
+
+  if (validPoints.length > 0) {
+    let minLat = validPoints[0].lat;
+    let maxLat = validPoints[0].lat;
+    let minLng = validPoints[0].lng;
+    let maxLng = validPoints[0].lng;
+    for (const p of validPoints) {
+      if (p.lat < minLat) minLat = p.lat;
+      if (p.lat > maxLat) maxLat = p.lat;
+      if (p.lng < minLng) minLng = p.lng;
+      if (p.lng > maxLng) maxLng = p.lng;
+    }
+    return {
+      bounds: expandBounds(minLat, maxLat, minLng, maxLng),
+      source: 'POINTS',
+      pointsCount: validPoints.length,
+    };
+  }
+
+  const isValidCenter = (c?: { lat: number; lng: number } | null): c is { lat: number; lng: number } =>
+    Boolean(
+      c &&
+        Number.isFinite(c.lat) &&
+        Number.isFinite(c.lng) &&
+        Math.abs(c.lat) <= 90 &&
+        Math.abs(c.lng) <= 180 &&
+        !(Math.abs(c.lat) < 0.0001 && Math.abs(c.lng) < 0.0001),
+    );
+
+  if (isValidCenter(params.gpsCenter)) {
+    return {
+      bounds: expandBounds(
+        params.gpsCenter.lat,
+        params.gpsCenter.lat,
+        params.gpsCenter.lng,
+        params.gpsCenter.lng,
+      ),
+      source: 'GPS',
+      pointsCount: 0,
+    };
+  }
+
+  if (isValidCenter(params.mapCenter)) {
+    return {
+      bounds: expandBounds(
+        params.mapCenter.lat,
+        params.mapCenter.lat,
+        params.mapCenter.lng,
+        params.mapCenter.lng,
+      ),
+      source: 'MAP_CENTER',
+      pointsCount: 0,
+    };
+  }
+
+  return { bounds: null, source: 'NONE', pointsCount: 0 };
+}
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 let knownCachedTileKeys: Set<string> | null = null;
@@ -451,6 +546,84 @@ export async function clearOfflineTileCache(
   });
 }
 
+export async function getOldOfflineTilesStats(
+  maxAgeDays = 7,
+): Promise<{ oldTiles: number; oldBytes: number }> {
+  try {
+    const db = await openOfflineTilesDb();
+    const cutoff = Date.now() - Math.max(1, maxAgeDays) * 86_400_000;
+    return await new Promise<{ oldTiles: number; oldBytes: number }>((resolve) => {
+      const tx = db.transaction(STORE_META, 'readonly');
+      const req = tx.objectStore(STORE_META).getAll();
+      req.onsuccess = () => {
+        const items = (req.result as TileMetaRecord[] | undefined) ?? [];
+        let oldTiles = 0;
+        let oldBytes = 0;
+        for (const item of items) {
+          if ((item.updatedAt || 0) < cutoff) {
+            oldTiles += 1;
+            oldBytes += item.sizeBytes || 0;
+          }
+        }
+        resolve({ oldTiles, oldBytes });
+      };
+      req.onerror = () => resolve({ oldTiles: 0, oldBytes: 0 });
+    });
+  } catch {
+    return { oldTiles: 0, oldBytes: 0 };
+  }
+}
+
+export async function clearOldOfflineTiles(
+  maxAgeDays = 7,
+): Promise<{ deletedTiles: number; freedBytes: number }> {
+  try {
+    const db = await openOfflineTilesDb();
+    const cutoff = Date.now() - Math.max(1, maxAgeDays) * 86_400_000;
+    const expired = await new Promise<TileMetaRecord[]>((resolve) => {
+      const tx = db.transaction(STORE_META, 'readonly');
+      const req = tx.objectStore(STORE_META).getAll();
+      req.onsuccess = () => {
+        const items = (req.result as TileMetaRecord[] | undefined) ?? [];
+        resolve(items.filter((it) => (it.updatedAt || 0) < cutoff));
+      };
+      req.onerror = () => resolve([]);
+    });
+
+    if (expired.length > 0) {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction([STORE_TILES, STORE_META], 'readwrite');
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('Erro ao limpar tiles antigos.'));
+        const tileStore = tx.objectStore(STORE_TILES);
+        const metaStore = tx.objectStore(STORE_META);
+        for (const rec of expired) {
+          tileStore.delete(rec.key);
+          metaStore.delete(rec.key);
+          knownCachedTileKeys?.delete(rec.key);
+          passiveSaveQueue.delete(rec.key);
+        }
+      });
+    }
+
+    const existingPackages = listOfflinePackages();
+    if (existingPackages.length > 0) {
+      const remaining = existingPackages.filter((pkg) => {
+        const ts = Date.parse(pkg.createdAt || '');
+        return !Number.isFinite(ts) || ts >= cutoff;
+      });
+      if (remaining.length !== existingPackages.length) {
+        writeOfflinePackages(remaining);
+      }
+    }
+
+    const freedBytes = expired.reduce((acc, rec) => acc + (rec.sizeBytes || 0), 0);
+    return { deletedTiles: expired.length, freedBytes };
+  } catch {
+    return { deletedTiles: 0, freedBytes: 0 };
+  }
+}
+
 export async function deleteOfflineTileKeys(keys: string[]): Promise<number> {
   if (keys.length === 0) return 0;
   try {
@@ -625,7 +798,7 @@ export function computeRegionTilePlan(params: {
   const rawMinZoom = params.minZoom ?? 14;
   const minZoom = Math.max(10, Math.min(18, Math.round(rawMinZoom)));
   const rawMaxZoom = params.targetMaxZoom ?? 18;
-  const targetMaxZoom = Math.max(minZoom, Math.min(18, Math.round(rawMaxZoom)));
+  const targetMaxZoom = Math.max(minZoom, Math.min(19, Math.round(rawMaxZoom)));
 
   const satSpec =
     SATELLITE_PROVIDERS[params.satelliteProvider] ??

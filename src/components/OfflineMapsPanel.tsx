@@ -17,13 +17,17 @@ import {
 import type { AppSettings, SatelliteProvider } from '../types/models';
 import { SATELLITE_PROVIDERS } from '../lib/satelliteProviders';
 import {
+  SERVICE_BUFFER_OPTIONS_M,
   buildTileKey,
   clearOfflineTileCache,
+  clearOldOfflineTiles,
   computeBoundsDimensionsKm,
   computeRegionTilePlan,
+  computeServiceAreaBounds,
   deleteOfflinePackage,
   downloadTilesBatch,
   getOfflineTileCacheStats,
+  getOldOfflineTilesStats,
   listOfflinePackages,
   saveOfflinePackage,
   type OfflineBounds,
@@ -32,12 +36,16 @@ import {
   type OfflineDownloadProgress,
   type OfflineTileCacheStats,
   type OfflineTileTask,
+  type ServiceBufferMeters,
 } from '../lib/offlineTileCache';
 
 interface OfflineMapsPanelProps {
   open: boolean;
   onClose: () => void;
   getMapBounds: () => OfflineBounds | null;
+  getGpsCenter?: () => { lat: number; lng: number } | null;
+  getMapCenter?: () => { lat: number; lng: number } | null;
+  points?: Array<{ lat: number; lng: number }>;
   boundsVersion: number;
   satelliteProvider: SatelliteProvider;
   baseLayer: AppSettings['baseLayer'];
@@ -50,7 +58,11 @@ interface OfflineMapsPanelProps {
 const OSM_URL_TEMPLATE = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 const STREETS_URL_TEMPLATE =
   'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png';
-const ZOOM_OPTIONS = [10, 11, 12, 13, 14, 15, 16, 17, 18];
+const ZOOM_OPTIONS = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
+
+function formatBufferLabel(m: ServiceBufferMeters): string {
+  return m >= 1000 ? `${m / 1000}km` : `${m}m`;
+}
 
 function formatMb(bytes: number): string {
   const mb = bytes / (1024 * 1024);
@@ -80,6 +92,9 @@ export const OfflineMapsPanel = memo(function OfflineMapsPanel({
   open,
   onClose,
   getMapBounds,
+  getGpsCenter,
+  getMapCenter,
+  points = [],
   boundsVersion,
   satelliteProvider,
   baseLayer,
@@ -88,7 +103,9 @@ export const OfflineMapsPanel = memo(function OfflineMapsPanel({
   onFocusBounds,
   onBusyChange,
 }: OfflineMapsPanelProps) {
-  const [mode, setMode] = useState<OfflineDownloadMode>('both');
+  const [areaMode, setAreaMode] = useState<'SERVICE' | 'VIEWPORT'>('SERVICE');
+  const [bufferMeters, setBufferMeters] = useState<ServiceBufferMeters>(500);
+  const [mode, setMode] = useState<OfflineDownloadMode>('sat');
   const [minZoom, setMinZoom] = useState<number>(14);
   const [maxZoom, setMaxZoom] = useState<number>(18);
   const [packageName, setPackageName] = useState<string>(
@@ -96,6 +113,8 @@ export const OfflineMapsPanel = memo(function OfflineMapsPanel({
   );
   const [lockedBounds, setLockedBounds] = useState<OfflineBounds | null>(null);
   const [stats, setStats] = useState<OfflineTileCacheStats | null>(null);
+  const [oldStats, setOldStats] = useState<{ oldTiles: number; oldBytes: number } | null>(null);
+  const [showClearOptions, setShowClearOptions] = useState(false);
   const [packages, setPackages] = useState<OfflineCachePackage[]>([]);
   const [downloading, setDownloading] = useState(false);
   const [paused, setPaused] = useState(false);
@@ -117,8 +136,12 @@ export const OfflineMapsPanel = memo(function OfflineMapsPanel({
   }, [projectName, packageName]);
 
   const refreshStats = useCallback(async () => {
-    const next = await getOfflineTileCacheStats();
+    const [next, old] = await Promise.all([
+      getOfflineTileCacheStats(),
+      getOldOfflineTilesStats(7),
+    ]);
     setStats(next);
+    setOldStats(old);
     setPackages(listOfflinePackages());
   }, []);
 
@@ -140,11 +163,25 @@ export const OfflineMapsPanel = memo(function OfflineMapsPanel({
   const mapUrlTemplate =
     baseLayer === 'STREETS' ? STREETS_URL_TEMPLATE : OSM_URL_TEMPLATE;
 
+  const serviceArea = useMemo(() => {
+    if (!open || areaMode !== 'SERVICE') {
+      return { bounds: null, source: 'NONE' as const, pointsCount: 0 };
+    }
+    return computeServiceAreaBounds({
+      points,
+      bufferMeters,
+      gpsCenter: getGpsCenter?.() ?? null,
+      mapCenter: getMapCenter?.() ?? null,
+    });
+    // boundsVersion recalculates fallback map center when user pans
+  }, [open, areaMode, points, bufferMeters, getGpsCenter, getMapCenter, boundsVersion]);
+
   const activeBounds = useMemo(() => {
     if (!open) return null;
+    if (areaMode === 'SERVICE') return serviceArea.bounds;
     return lockedBounds ?? getMapBounds();
     // boundsVersion triggers recalculation when the visible viewport changes
-  }, [open, lockedBounds, boundsVersion, getMapBounds]);
+  }, [open, areaMode, serviceArea.bounds, lockedBounds, boundsVersion, getMapBounds]);
 
   useEffect(() => {
     onPreviewBoundsChange?.(open ? activeBounds : null);
@@ -173,7 +210,7 @@ export const OfflineMapsPanel = memo(function OfflineMapsPanel({
   };
 
   const handleMaxZoomChange = (nextMax: number) => {
-    setMaxZoom(Math.max(minZoom, Math.min(18, nextMax)));
+    setMaxZoom(Math.max(minZoom, Math.min(19, nextMax)));
   };
 
   const handleToggleLockBounds = () => {
@@ -291,7 +328,8 @@ export const OfflineMapsPanel = memo(function OfflineMapsPanel({
 
   const handleStartDownload = useCallback(async () => {
     if (downloading || clearing) return;
-    const bounds = lockedBounds ?? getMapBounds();
+    const bounds =
+      areaMode === 'SERVICE' ? serviceArea.bounds : (lockedBounds ?? getMapBounds());
     if (!bounds) {
       setStatusMessage('Aguarde o mapa carregar para calcular a área.');
       return;
@@ -337,6 +375,8 @@ export const OfflineMapsPanel = memo(function OfflineMapsPanel({
   }, [
     downloading,
     clearing,
+    areaMode,
+    serviceArea.bounds,
     lockedBounds,
     getMapBounds,
     mode,
@@ -389,6 +429,27 @@ export const OfflineMapsPanel = memo(function OfflineMapsPanel({
     [downloading, clearing, refreshStats],
   );
 
+  const handleClearOldTiles = useCallback(async () => {
+    if (downloading || clearing) return;
+    setClearing(true);
+    try {
+      const res = await clearOldOfflineTiles(7);
+      setShowClearOptions(false);
+      setStatusMessage(
+        res.deletedTiles > 0
+          ? `Tiles antigos removidos: ${res.deletedTiles.toLocaleString('pt-BR')} (${formatMb(res.freedBytes)} liberados).`
+          : 'Nenhum tile com mais de 7 dias encontrado no cache.',
+      );
+      await refreshStats();
+    } catch (err) {
+      setStatusMessage(
+        `Falha ao limpar tiles antigos: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setClearing(false);
+    }
+  }, [downloading, clearing, refreshStats]);
+
   const handleClearCache = useCallback(async () => {
     if (downloading || clearing) return;
     const confirmed = window.confirm(
@@ -402,6 +463,7 @@ export const OfflineMapsPanel = memo(function OfflineMapsPanel({
       setProgress(null);
       setFailedTasks([]);
       setPackages([]);
+      setShowClearOptions(false);
       lastPackageRef.current = null;
       setStatusMessage('Cache offline limpo com sucesso.');
       await refreshStats();
@@ -515,33 +577,104 @@ export const OfflineMapsPanel = memo(function OfflineMapsPanel({
 
       {/* Área & Faixa de Zoom */}
       <div className="rounded-xl bg-slate-900 border border-slate-800 p-2.5 space-y-2">
-        <div className="flex items-center justify-between gap-2 text-[11px]">
-          <span className="text-slate-200 font-semibold">
-            {lockedBounds ? 'Retângulo Travado' : 'Área Visível'}
-          </span>
+        <div className="grid grid-cols-2 gap-1">
           <button
             type="button"
             disabled={downloading}
-            onClick={handleToggleLockBounds}
-            className={`px-2 py-0.5 rounded border text-[10px] font-bold flex items-center gap-1 disabled:opacity-50 ${
-              lockedBounds
+            onClick={() => setAreaMode('SERVICE')}
+            className={`px-2 py-1.5 rounded-lg border text-[10px] font-bold disabled:opacity-50 ${
+              areaMode === 'SERVICE'
+                ? 'border-sky-400 bg-sky-500/20 text-sky-300'
+                : 'border-slate-700 text-slate-300'
+            }`}
+          >
+            Baixar área do serviço
+          </button>
+          <button
+            type="button"
+            disabled={downloading}
+            onClick={() => setAreaMode('VIEWPORT')}
+            className={`px-2 py-1.5 rounded-lg border text-[10px] font-bold disabled:opacity-50 ${
+              areaMode === 'VIEWPORT'
                 ? 'border-amber-400 bg-amber-500/20 text-amber-300'
                 : 'border-slate-700 text-slate-300'
             }`}
           >
-            {lockedBounds ? (
-              <>
-                <Unlock className="w-3 h-3" />
-                <span>Usar Tela Atual</span>
-              </>
-            ) : (
-              <>
-                <Lock className="w-3 h-3" />
-                <span>Travar Área</span>
-              </>
-            )}
+            Área visível da tela
           </button>
         </div>
+
+        {areaMode === 'SERVICE' ? (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[10px] text-slate-400">
+              <span className="font-bold uppercase">Raio / Buffer</span>
+              {serviceArea.bounds && onFocusBounds && (
+                <button
+                  type="button"
+                  onClick={() => onFocusBounds(serviceArea.bounds!)}
+                  className="text-sky-300 hover:underline font-bold flex items-center gap-0.5"
+                >
+                  <Crosshair className="w-3 h-3" />
+                  Enquadrar
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              {SERVICE_BUFFER_OPTIONS_M.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  disabled={downloading}
+                  onClick={() => setBufferMeters(m)}
+                  className={`py-1 rounded border text-[10px] font-bold disabled:opacity-50 ${
+                    bufferMeters === m
+                      ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                      : 'border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {formatBufferLabel(m)}
+                </button>
+              ))}
+            </div>
+            <div className="text-[10px] text-sky-300/90">
+              {serviceArea.source === 'POINTS'
+                ? `Cobrindo ${serviceArea.pointsCount} ponto(s) + buffer de ${formatBufferLabel(bufferMeters)}`
+                : serviceArea.source === 'GPS'
+                  ? `Sem pontos ainda — usando GPS atual ±${formatBufferLabel(bufferMeters)}`
+                  : serviceArea.source === 'MAP_CENTER'
+                    ? `Sem pontos ainda — usando centro da tela ±${formatBufferLabel(bufferMeters)}`
+                    : 'Aguardando posição GPS ou centro do mapa...'}
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="text-slate-200 font-semibold">
+              {lockedBounds ? 'Retângulo Travado' : 'Área Visível'}
+            </span>
+            <button
+              type="button"
+              disabled={downloading}
+              onClick={handleToggleLockBounds}
+              className={`px-2 py-0.5 rounded border text-[10px] font-bold flex items-center gap-1 disabled:opacity-50 ${
+                lockedBounds
+                  ? 'border-amber-400 bg-amber-500/20 text-amber-300'
+                  : 'border-slate-700 text-slate-300'
+              }`}
+            >
+              {lockedBounds ? (
+                <>
+                  <Unlock className="w-3 h-3" />
+                  <span>Usar Tela Atual</span>
+                </>
+              ) : (
+                <>
+                  <Lock className="w-3 h-3" />
+                  <span>Travar Área</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-2 text-[10px]">
           <div>
@@ -552,7 +685,7 @@ export const OfflineMapsPanel = memo(function OfflineMapsPanel({
               onChange={(e) => handleMinZoomChange(Number(e.target.value))}
               className="mt-0.5 w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-mono text-slate-100 disabled:opacity-50"
             >
-              {ZOOM_OPTIONS.map((z) => (
+              {ZOOM_OPTIONS.filter((z) => z <= 18).map((z) => (
                 <option key={`zmin-${z}`} value={z}>
                   Z{z}
                 </option>
@@ -560,7 +693,7 @@ export const OfflineMapsPanel = memo(function OfflineMapsPanel({
             </select>
           </div>
           <div>
-            <label className="text-slate-400 font-bold">Zoom Máx. (até 18)</label>
+            <label className="text-slate-400 font-bold">Zoom Máx. (até 19)</label>
             <select
               disabled={downloading}
               value={maxZoom}
@@ -793,15 +926,52 @@ export const OfflineMapsPanel = memo(function OfflineMapsPanel({
           </div>
         )}
 
-        <button
-          type="button"
-          disabled={downloading || clearing || !stats || stats.totalTiles === 0}
-          onClick={() => void handleClearCache()}
-          className="w-full py-1.5 px-2.5 rounded-lg border border-rose-500/40 text-rose-300 hover:bg-rose-500/10 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-          <span>{clearing ? 'Limpando Cache...' : 'Limpar Todo o Cache'}</span>
-        </button>
+        {!showClearOptions ? (
+          <button
+            type="button"
+            disabled={downloading || clearing || !stats || stats.totalTiles === 0}
+            onClick={() => setShowClearOptions(true)}
+            className="w-full py-1.5 px-2.5 rounded-lg border border-rose-500/40 text-rose-300 hover:bg-rose-500/10 text-[11px] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-40"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>
+              {clearing ? 'Limpando Cache...' : 'Limpar tiles antigos / cache do mapa'}
+            </span>
+          </button>
+        ) : (
+          <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2 space-y-1.5 text-[10px]">
+            <div className="font-bold text-rose-200">
+              Liberar espaço do mapa offline:
+            </div>
+            <button
+              type="button"
+              disabled={downloading || clearing}
+              onClick={() => void handleClearOldTiles()}
+              className="w-full py-1.5 px-2 rounded border border-amber-500/50 bg-amber-500/15 text-amber-200 font-bold"
+            >
+              Limpar antigos (&gt; 7 dias)
+              {oldStats && oldStats.oldTiles > 0
+                ? ` — ${oldStats.oldTiles} tiles (${formatMb(oldStats.oldBytes)})`
+                : ''}
+            </button>
+            <button
+              type="button"
+              disabled={downloading || clearing}
+              onClick={() => void handleClearCache()}
+              className="w-full py-1.5 px-2 rounded bg-rose-600 text-white font-bold"
+            >
+              Limpar todo cache do mapa ({stats ? formatMb(stats.totalBytes) : '0,0 MB'})
+            </button>
+            <button
+              type="button"
+              disabled={clearing}
+              onClick={() => setShowClearOptions(false)}
+              className="w-full py-1 rounded border border-slate-600 text-slate-300 font-semibold"
+            >
+              Cancelar
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

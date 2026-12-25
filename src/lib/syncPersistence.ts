@@ -21,6 +21,7 @@ export interface PersistedSyncSessionConfig {
   lastHostPort: number;
   lastRoomCode: string;
   hostSessionId: string;
+  hostDeviceName?: string;
   updatedAt: number;
 }
 
@@ -37,6 +38,10 @@ export function loadSyncSessionConfig(): PersistedSyncSessionConfig | null {
       lastHostPort: Number(parsed.lastHostPort || 8765),
       lastRoomCode: String(parsed.lastRoomCode || ''),
       hostSessionId: String(parsed.hostSessionId || ''),
+      hostDeviceName:
+        typeof parsed.hostDeviceName === 'string' && parsed.hostDeviceName
+          ? parsed.hostDeviceName
+          : undefined,
       updatedAt: Number(parsed.updatedAt || Date.now()),
     };
   } catch {

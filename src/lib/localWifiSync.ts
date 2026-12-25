@@ -496,10 +496,10 @@ export async function fetchSyncDeltasFromHost(
   rawBaseUrl: string,
   roomCode: string,
   sinceSeq: number,
-): Promise<{ latestSeq: number; deltas: SyncDeltaEvent[] }> {
+): Promise<{ latestSeq: number; deltas: SyncDeltaEvent[]; reachable: boolean }> {
   const baseUrl = normalizeSyncBaseUrl(rawBaseUrl);
   if (!baseUrl) {
-    return { latestSeq: sinceSeq, deltas: [] };
+    return { latestSeq: sinceSeq, deltas: [], reachable: false };
   }
   const res = await fetchSyncWithTimeout(
     `${baseUrl}/delta?code=${encodeURIComponent(roomCode.trim())}&since=${sinceSeq}`,
@@ -507,7 +507,7 @@ export async function fetchSyncDeltasFromHost(
     10000,
   );
   if (!res.ok) {
-    return { latestSeq: sinceSeq, deltas: [] };
+    return { latestSeq: sinceSeq, deltas: [], reachable: false };
   }
   const data = (await res.json()) as {
     latestSeq?: number;
@@ -516,6 +516,7 @@ export async function fetchSyncDeltasFromHost(
   return {
     latestSeq: Number(data?.latestSeq ?? sinceSeq),
     deltas: Array.isArray(data?.deltas) ? data.deltas : [],
+    reachable: true,
   };
 }
 
@@ -746,8 +747,15 @@ export async function syncClientWithHost(
       }
 
       const hostHeader = incomingPkg.syncHeader;
+      const hostDeviceName =
+        hostHeader?.hostDeviceName ||
+        incomingPkg.project.sharedWithHostName ||
+        incomingPkg.project.originDeviceName ||
+        undefined;
       if (incomingPkg.project.id !== localProjectId) {
-        const switchedId = await upsertServiceFromHostPackage(incomingPkg);
+        const switchedId = await upsertServiceFromHostPackage(incomingPkg, {
+          hostDeviceName,
+        });
         targetServiceId = switchedId;
         mergeRes = {
           project: incomingPkg.project,
@@ -763,6 +771,8 @@ export async function syncClientWithHost(
       } else {
         const m = await mergeHavocPackage(localProjectId, incomingPkg, {
           strictServiceId: true,
+          preserveClientRole: true,
+          hostDeviceName,
         });
         mergeRes = {
           ...m,

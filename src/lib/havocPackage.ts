@@ -46,6 +46,9 @@ export interface SyncPackageHeader {
   hostSessionId: string;
   activeServiceId: string;
   revision: number;
+  hostDeviceName?: string;
+  driveFolderId?: string;
+  driveFolderName?: string;
 }
 
 export interface PruningSyncPhotoDescriptor {
@@ -337,11 +340,22 @@ export async function exportLightweightSyncPackage(
   if (!project) {
     throw new Error('Serviço não encontrado para sincronização.');
   }
+  const driveMeta = await db.driveSyncMeta?.get(projectId).catch(() => undefined);
+  const resolvedDriveFolderId = project.driveFolderId ?? driveMeta?.driveFolderId;
+  const resolvedDriveFolderName = driveMeta?.driveFolderName;
+  const enrichedProject: Project = resolvedDriveFolderId
+    ? { ...project, driveFolderId: resolvedDriveFolderId }
+    : project;
+
   const data = await loadIsolatedProjectData(projectId);
-  const fullPkg = buildHavocPackageObject(project, data);
+  const fullPkg = buildHavocPackageObject(enrichedProject, data);
   const lightPkg = stripPhotosFromSyncPackage(fullPkg);
   if (syncHeader) {
-    lightPkg.syncHeader = syncHeader;
+    lightPkg.syncHeader = {
+      ...syncHeader,
+      ...(resolvedDriveFolderId ? { driveFolderId: syncHeader.driveFolderId ?? resolvedDriveFolderId } : {}),
+      ...(resolvedDriveFolderName ? { driveFolderName: syncHeader.driveFolderName ?? resolvedDriveFolderName } : {}),
+    };
   }
   const pruningPhotos = collectPruningSyncPhotoDescriptors(projectId, data.prunings);
   return {
@@ -462,6 +476,15 @@ export function parseHavocPackageText(rawText: string): HavocProjectPackage {
             hostSessionId: obj.syncHeader.hostSessionId,
             activeServiceId: obj.syncHeader.activeServiceId,
             revision: Number(obj.syncHeader.revision ?? 0),
+            ...(typeof obj.syncHeader.hostDeviceName === 'string' && obj.syncHeader.hostDeviceName
+              ? { hostDeviceName: obj.syncHeader.hostDeviceName }
+              : {}),
+            ...(typeof obj.syncHeader.driveFolderId === 'string' && obj.syncHeader.driveFolderId
+              ? { driveFolderId: obj.syncHeader.driveFolderId }
+              : {}),
+            ...(typeof obj.syncHeader.driveFolderName === 'string' && obj.syncHeader.driveFolderName
+              ? { driveFolderName: obj.syncHeader.driveFolderName }
+              : {}),
           }
         : undefined,
     exportedAt: obj.exportedAt ?? new Date().toISOString(),
@@ -1011,15 +1034,31 @@ export function preserveLocalPruningMedia(
  */
 export async function upsertServiceFromHostPackage(
   pkg: HavocProjectPackage,
+  options?: { hostDeviceName?: string },
 ): Promise<string> {
   const hostServiceId = pkg.project.id;
   if (!hostServiceId) {
     throw new Error('Pacote do Host sem serviceId válido.');
   }
   const now = new Date().toISOString();
+  const resolvedDriveFolderId =
+    pkg.syncHeader?.driveFolderId || pkg.project.driveFolderId;
+  const resolvedDriveFolderName = pkg.syncHeader?.driveFolderName;
+  const resolvedHostName =
+    options?.hostDeviceName ||
+    pkg.syncHeader?.hostDeviceName ||
+    pkg.project.sharedWithHostName ||
+    pkg.project.originDeviceName ||
+    'Host';
+
   const hostProject: Project = {
     ...pkg.project,
     id: hostServiceId,
+    driveFolderId: resolvedDriveFolderId ?? pkg.project.driveFolderId,
+    originDeviceName: pkg.project.originDeviceName || resolvedHostName,
+    isSharedSession: true,
+    sharedWithHostName: resolvedHostName,
+    syncRole: 'client',
     updatedAt: pkg.project.updatedAt || now,
   };
 
@@ -1189,6 +1228,34 @@ export async function upsertServiceFromHostPackage(
     cemigBlocks,
   });
 
+  if (resolvedDriveFolderId || resolvedDriveFolderName) {
+    try {
+      const existingMeta = await db.driveSyncMeta.get(hostServiceId);
+      await db.driveSyncMeta.put({
+        projectId: hostServiceId,
+        baseVersion: existingMeta?.baseVersion ?? 0,
+        remoteVersion: existingMeta?.remoteVersion,
+        lastSyncedAt: existingMeta?.lastSyncedAt,
+        lastRemoteUpdatedAt: existingMeta?.lastRemoteUpdatedAt,
+        lastRemoteDevice: existingMeta?.lastRemoteDevice,
+        lastSyncStatus: existingMeta?.lastSyncStatus ?? 'LOCAL_ONLY',
+        localDirty: false,
+        cachedLocally: true,
+        driveFolderId: resolvedDriveFolderId ?? existingMeta?.driveFolderId,
+        driveDataFileId: existingMeta?.driveDataFileId,
+        driveMidiasFolderId: existingMeta?.driveMidiasFolderId,
+        driveExportacoesFolderId: existingMeta?.driveExportacoesFolderId,
+        driveFolderName: resolvedDriveFolderName ?? existingMeta?.driveFolderName,
+        uploadedMediaNames: existingMeta?.uploadedMediaNames,
+        uploadedMediaFileIds: existingMeta?.uploadedMediaFileIds,
+        pendingMediaNames: existingMeta?.pendingMediaNames,
+        updatedAt: now,
+      });
+    } catch {
+      // Non-fatal metadata link preservation
+    }
+  }
+
   return hostServiceId;
 }
 
@@ -1199,7 +1266,7 @@ export async function upsertServiceFromHostPackage(
 export async function mergeHavocPackage(
   targetProjectId: string,
   pkg: HavocProjectPackage,
-  options?: { strictServiceId?: boolean },
+  options?: { strictServiceId?: boolean; preserveClientRole?: boolean; hostDeviceName?: string },
 ): Promise<MergeHavocPackageResult> {
   if (options?.strictServiceId && pkg.project.id !== targetProjectId) {
     throw new Error(
@@ -1332,11 +1399,60 @@ export async function mergeHavocPackage(
     labelOffsets: mergedLabelOffsets,
   };
 
+  const resolvedDriveFolderId =
+    pkg.syncHeader?.driveFolderId || pkg.project.driveFolderId || localProject.driveFolderId;
+  const resolvedDriveFolderName = pkg.syncHeader?.driveFolderName;
+  const resolvedHostName =
+    options?.hostDeviceName ||
+    pkg.syncHeader?.hostDeviceName ||
+    pkg.project.sharedWithHostName ||
+    localProject.sharedWithHostName ||
+    pkg.project.originDeviceName ||
+    'Host';
+
   const mergedProject: Project = {
     ...localProject,
+    driveFolderId: resolvedDriveFolderId,
+    ...(options?.preserveClientRole
+      ? {
+          originDeviceName:
+            localProject.originDeviceName || pkg.project.originDeviceName || resolvedHostName,
+          isSharedSession: true,
+          sharedWithHostName: resolvedHostName,
+          syncRole: 'client' as const,
+        }
+      : {}),
     croquiSettings: mergedCroquiSettings,
     updatedAt: now,
   };
+
+  if (options?.preserveClientRole && (resolvedDriveFolderId || resolvedDriveFolderName)) {
+    try {
+      const existingMeta = await db.driveSyncMeta.get(targetProjectId);
+      await db.driveSyncMeta.put({
+        projectId: targetProjectId,
+        baseVersion: existingMeta?.baseVersion ?? 0,
+        remoteVersion: existingMeta?.remoteVersion,
+        lastSyncedAt: existingMeta?.lastSyncedAt,
+        lastRemoteUpdatedAt: existingMeta?.lastRemoteUpdatedAt,
+        lastRemoteDevice: existingMeta?.lastRemoteDevice,
+        lastSyncStatus: existingMeta?.lastSyncStatus ?? 'LOCAL_ONLY',
+        localDirty: false,
+        cachedLocally: true,
+        driveFolderId: resolvedDriveFolderId ?? existingMeta?.driveFolderId,
+        driveDataFileId: existingMeta?.driveDataFileId,
+        driveMidiasFolderId: existingMeta?.driveMidiasFolderId,
+        driveExportacoesFolderId: existingMeta?.driveExportacoesFolderId,
+        driveFolderName: resolvedDriveFolderName ?? existingMeta?.driveFolderName,
+        uploadedMediaNames: existingMeta?.uploadedMediaNames,
+        uploadedMediaFileIds: existingMeta?.uploadedMediaFileIds,
+        pendingMediaNames: existingMeta?.pendingMediaNames,
+        updatedAt: now,
+      });
+    } catch {
+      // Non-fatal metadata link preservation
+    }
+  }
 
   await db.transaction(
     'rw',

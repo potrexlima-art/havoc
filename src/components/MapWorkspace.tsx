@@ -63,6 +63,7 @@ import {
   createOfflineAwareTileLayer,
   type OfflineBounds,
 } from '../lib/offlineTileCache';
+import { isValidGpsCoord } from '../lib/reverseGeocode';
 import {
   loadMapViewport,
   saveMapViewport,
@@ -171,6 +172,7 @@ if (typeof window !== 'undefined' && L?.DomUtil) {
 
 interface MapWorkspaceProps {
   projectId?: string;
+  projectName?: string;
   points: SurveyPoint[];
   spans: NetworkSpan[];
   annotations?: CroquiAnnotation[];
@@ -254,6 +256,7 @@ const MapCompassBadge = memo(() => {
 
 export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
   projectId = '',
+  projectName,
   points,
   spans,
   annotations = [],
@@ -334,6 +337,19 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
       east: b.getEast(),
       west: b.getWest(),
     };
+  }, []);
+
+  const getCurrentMapCenter = useCallback((): { lat: number; lng: number } | null => {
+    const map = mapRef.current;
+    if (!map) return null;
+    const c = map.getCenter();
+    return { lat: c.lat, lng: c.lng };
+  }, []);
+
+  const getCurrentGpsCenter = useCallback((): { lat: number; lng: number } | null => {
+    const t = getLiveTelemetry();
+    if (!isValidGpsCoord(t.lat, t.lng)) return null;
+    return { lat: t.lat, lng: t.lng };
   }, []);
 
   const handleOfflineBusyChange = useCallback(
@@ -1895,6 +1911,10 @@ export const MapWorkspace: React.FC<MapWorkspaceProps> = memo(({
               open={showOfflinePanel}
               onClose={handleCloseOfflinePanel}
               getMapBounds={getCurrentMapBounds}
+              getGpsCenter={getCurrentGpsCenter}
+              getMapCenter={getCurrentMapCenter}
+              points={points}
+              projectName={projectName}
               boundsVersion={boundsVersion}
               satelliteProvider={settings.satelliteProvider ?? 'GOOGLE_HYBRID'}
               baseLayer={settings.baseLayer}

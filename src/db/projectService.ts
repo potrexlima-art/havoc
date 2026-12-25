@@ -1,5 +1,7 @@
 import { db } from './database';
 import { getElectronAPI } from '../utils/nativePlatform';
+import { getLocalDeviceDisplayName } from '../lib/driveAuth';
+import { getPruningPhotos } from '../lib/photoAttachments';
 import { isPlaceholderMunicipality } from '../lib/reverseGeocode';
 import type {
   ChatMessage,
@@ -131,6 +133,10 @@ export async function createNewProject(
     serviceOrder: input.serviceOrder?.trim() || undefined,
     serviceStatus: 'em_andamento',
     serviceModality: input.serviceModality ?? 'DISTRIBUICAO_CEMIG',
+    originDeviceName: getLocalDeviceDisplayName(),
+    isSharedSession: false,
+    sharedWithHostName: undefined,
+    syncRole: 'solo',
     municipality:
       input.municipality.trim() || input.autoDetectedCity?.trim() || '',
     municipalityManuallyEdited:
@@ -187,6 +193,8 @@ export interface ProjectSummary {
   fencesCount: number;
   pruningsCount: number;
   clearancesCount: number;
+  photosCount: number;
+  estimatedBytes: number;
 }
 
 export interface IsolatedProjectData {
@@ -341,26 +349,83 @@ export async function migrateOrphanRecordsToDefaultService(): Promise<void> {
   }
 }
 
+function estimateInlineDataUrlBytes(url: string | undefined): number {
+  if (!url || !url.startsWith('data:image/')) return 0;
+  const commaIdx = url.indexOf(',');
+  const b64Len = commaIdx >= 0 ? url.length - commaIdx - 1 : url.length;
+  return Math.max(0, Math.floor((b64Len * 3) / 4));
+}
+
+function estimateJsonSizeSafe(obj: unknown): number {
+  try {
+    return JSON.stringify(obj).length;
+  } catch {
+    return 0;
+  }
+}
+
 export async function getAllProjectSummaries(): Promise<ProjectSummary[]> {
-  const [projects, pts, sps, fns, pds, cls] = await Promise.all([
+  const [projects, pts, sps, fns, pds, cls, phs] = await Promise.all([
     db.projects.toArray(),
     db.points.toArray(),
     db.spans.toArray(),
     db.fences.toArray(),
     db.prunings.toArray(),
     db.clearances.toArray(),
+    db.photos.toArray(),
   ]);
+
+  const DEFAULT_DISK_PHOTO_BYTES = 350 * 1024;
 
   return projects
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .map((project) => ({
-      project,
-      pointsCount: pts.filter((x) => x.projectId === project.id).length,
-      spansCount: sps.filter((x) => x.projectId === project.id).length,
-      fencesCount: fns.filter((x) => x.projectId === project.id).length,
-      pruningsCount: pds.filter((x) => x.projectId === project.id).length,
-      clearancesCount: cls.filter((x) => x.projectId === project.id).length,
-    }));
+    .map((project) => {
+      const pPts = pts.filter((x) => x.projectId === project.id);
+      const pSps = sps.filter((x) => x.projectId === project.id);
+      const pFns = fns.filter((x) => x.projectId === project.id);
+      const pPds = pds.filter((x) => x.projectId === project.id);
+      const pCls = cls.filter((x) => x.projectId === project.id);
+      const pPhs = phs.filter((x) => x.projectId === project.id);
+
+      let photoBytes = 0;
+      for (const ph of pPhs) {
+        const inline = estimateInlineDataUrlBytes(ph.dataUrl);
+        if (inline > 0) {
+          photoBytes += inline;
+        } else if (ph.localFileUri || ph.relativePath || ph.fileName) {
+          photoBytes += DEFAULT_DISK_PHOTO_BYTES;
+        }
+      }
+      for (const pd of pPds) {
+        for (const a of getPruningPhotos(pd)) {
+          const inline = estimateInlineDataUrlBytes(a.dataUrl);
+          if (inline > 0) {
+            photoBytes += inline;
+          } else if (a.localFileUri || a.relativePath || a.fileName) {
+            photoBytes += DEFAULT_DISK_PHOTO_BYTES;
+          }
+        }
+      }
+
+      const metaBytes =
+        estimateJsonSizeSafe(project) +
+        estimateJsonSizeSafe(pPts) +
+        estimateJsonSizeSafe(pSps) +
+        estimateJsonSizeSafe(pFns) +
+        estimateJsonSizeSafe(pCls) +
+        pPds.length * 600;
+
+      return {
+        project,
+        pointsCount: pPts.length,
+        spansCount: pSps.length,
+        fencesCount: pFns.length,
+        pruningsCount: pPds.length,
+        clearancesCount: pCls.length,
+        photosCount: pPhs.length,
+        estimatedBytes: metaBytes + photoBytes,
+      };
+    });
 }
 
 export async function duplicateProjectWithData(

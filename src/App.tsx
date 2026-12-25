@@ -175,6 +175,12 @@ import { DriveSyncDrawer } from './components/DriveSyncDrawer';
 import { DriveConflictModal } from './components/DriveConflictModal';
 import { DriveExportBanner } from './components/DriveExportBanner';
 import { DriveCompletionModal } from './components/DriveCompletionModal';
+import { PreClosureAuditModal } from './components/PreClosureAuditModal';
+import {
+  runPreClosureAudit,
+  type AuditIssueItem,
+  type PreClosureAuditReport,
+} from './lib/preClosureAudit';
 import {
   previewCompletionExportSummary,
   runSurveyCompletionDriveExport,
@@ -182,6 +188,7 @@ import {
 } from './lib/driveCompletionExporter';
 import {
   getDriveAuthState,
+  getLocalDeviceDisplayName,
   restoreDriveSession,
   signInGoogleDrive,
   signOutGoogleDrive,
@@ -199,12 +206,15 @@ import {
   getClearLocalCacheEligibility,
   getDriveOfflineQueueCounts,
   getDriveSyncOverview,
+  getWifiClientBlockedMessage,
+  getWifiClientDrivePauseState,
   loadDriveLocalState,
   markProjectLocalEdit,
   markProjectPhotoAdded,
   refreshDriveCatalog,
   resolveConflictSaveAsSeparateCopy,
   setAutoSyncFieldEnabled,
+  setWifiClientDrivePaused,
   subscribeDriveSyncOverview,
   uploadProjectToDrive,
 } from './lib/driveSyncService';
@@ -311,6 +321,8 @@ export function App() {
   const [completionPreviewLabels, setCompletionPreviewLabels] = useState<string[]>([]);
   const [completionProgress, setCompletionProgress] =
     useState<CompletionExportProgress | null>(null);
+  const [auditReport, setAuditReport] = useState<PreClosureAuditReport | null>(null);
+  const [auditMode, setAuditMode] = useState<'AUDIT_ONLY' | 'PRE_CLOSE'>('AUDIT_ONLY');
   const completionAbortRef = useRef<AbortController | null>(null);
   const prevOnlineRef = useRef(isOnline);
   const [quickExportMenu, setQuickExportMenu] = useState<'PDF' | 'PHOTOS' | null>(null);
@@ -613,6 +625,10 @@ export function App() {
     const unsubAuth = subscribeDriveAuth(setDriveAuth);
     const unsubOverview = subscribeDriveSyncOverview(setDriveOverview);
     const unsubExport = subscribeExportedArtifact((artifact) => {
+      if (getWifiClientDrivePauseState().paused) {
+        showToast(getWifiClientBlockedMessage());
+        return;
+      }
       if (getAutoUploadExportsEnabled()) {
         void enqueueOrUploadExportToDrive(artifact).then((res) => {
           showToast(
@@ -651,7 +667,7 @@ export function App() {
     prevOnlineRef.current = isOnline;
     if (!wasOnline && isOnline) {
       const auth = getDriveAuthState();
-      if (auth.signedIn && !auth.tokenExpired) {
+      if (auth.signedIn && !auth.tokenExpired && !getWifiClientDrivePauseState().paused) {
         void flushPendingDriveSyncNow();
       }
     }
@@ -1008,10 +1024,16 @@ export function App() {
     syncRevisionRef.current = nextRevision;
     setSyncRevision(nextRevision);
 
+    const hostMeta = await db.driveSyncMeta.get(project.id).catch(() => undefined);
     const header = {
       hostSessionId: hostSessionIdRef.current,
       activeServiceId: project.id,
       revision: nextRevision,
+      hostDeviceName: getLocalDeviceDisplayName(),
+      ...(project.driveFolderId || hostMeta?.driveFolderId
+        ? { driveFolderId: project.driveFolderId ?? hostMeta?.driveFolderId }
+        : {}),
+      ...(hostMeta?.driveFolderName ? { driveFolderName: hostMeta.driveFolderName } : {}),
     };
 
     try {
@@ -1065,7 +1087,16 @@ export function App() {
           await saveFullServiceSnapshotToDisk(activeProjectIdRef.current);
         }
         resetActiveServiceState();
-        const switchedId = await upsertServiceFromHostPackage(incomingPkg);
+        const hostDisplayName =
+          incomingPkg.syncHeader?.hostDeviceName ||
+          incomingPkg.project.sharedWithHostName ||
+          incomingPkg.project.originDeviceName ||
+          'Host';
+        setWifiClientDrivePaused(true, hostDisplayName);
+        const switchedId = await upsertServiceFromHostPackage(incomingPkg, {
+          hostDeviceName: hostDisplayName,
+        });
+        await loadDriveLocalState();
         syncRevisionRef.current = delta.header.revision;
         setSyncRevision(delta.header.revision);
         activeProjectIdRef.current = switchedId;
@@ -1505,6 +1536,8 @@ export function App() {
     });
 
     let inFlight = false;
+    let consecutiveFailures = 0;
+    const MAX_CONSECUTIVE_FAILURES = 15;
     const timer = setInterval(async () => {
       if (inFlight) return;
       inFlight = true;
@@ -1514,6 +1547,27 @@ export function App() {
           clientConnection.roomCode,
           lastDeltaSeqRef.current,
         );
+        if (!res.reachable) {
+          consecutiveFailures += 1;
+          if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+            clearInterval(timer);
+            setClientConnection(null);
+            setSyncRole('NONE');
+            setHostSessionId('');
+            lastDeltaSeqRef.current = 0;
+            clearSyncSessionConfig();
+            setWifiClientDrivePaused(false);
+            setSyncStatusMessage(
+              'Conexão Wi-Fi com o Host encerrada. Sincronização do Drive restaurada (manual).',
+            );
+            showToast(
+              'Conexão Wi-Fi com o Host encerrada. Sincronização do Drive restaurada (manual).',
+            );
+            return;
+          }
+        } else {
+          consecutiveFailures = 0;
+        }
         if (res.latestSeq > lastDeltaSeqRef.current) {
           lastDeltaSeqRef.current = res.latestSeq;
         }
@@ -1525,7 +1579,22 @@ export function App() {
           }
         }
       } catch {
-        // retry on next 1000ms tick
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+          clearInterval(timer);
+          setClientConnection(null);
+          setSyncRole('NONE');
+          setHostSessionId('');
+          lastDeltaSeqRef.current = 0;
+          clearSyncSessionConfig();
+          setWifiClientDrivePaused(false);
+          setSyncStatusMessage(
+            'Conexão Wi-Fi com o Host encerrada. Sincronização do Drive restaurada (manual).',
+          );
+          showToast(
+            'Conexão Wi-Fi com o Host encerrada. Sincronização do Drive restaurada (manual).',
+          );
+        }
       } finally {
         inFlight = false;
       }
@@ -1553,11 +1622,32 @@ export function App() {
       hostSessionIdRef.current = newSessionId;
       setHostSessionId(newSessionId);
 
+      const hostName = getLocalDeviceDisplayName();
+      const hostMeta = await db.driveSyncMeta.get(pid).catch(() => undefined);
+      const localProj = await db.projects.get(pid).catch(() => undefined);
+      setWifiClientDrivePaused(false);
+
       const sess = await startLocalSyncHost(pid, roomCode, port, {
         hostSessionId: newSessionId,
         activeServiceId: pid,
         revision: 1,
+        hostDeviceName: hostName,
+        ...(localProj?.driveFolderId || hostMeta?.driveFolderId
+          ? { driveFolderId: localProj?.driveFolderId ?? hostMeta?.driveFolderId }
+          : {}),
+        ...(hostMeta?.driveFolderName ? { driveFolderName: hostMeta.driveFolderName } : {}),
       });
+      if (localProj) {
+        const sharedHostProj: Project = {
+          ...localProj,
+          originDeviceName: localProj.originDeviceName || hostName,
+          isSharedSession: true,
+          sharedWithHostName: hostName,
+          syncRole: 'host',
+        };
+        await db.projects.put(sharedHostProj);
+        setProjects((prev) => prev.map((p) => (p.id === sharedHostProj.id ? sharedHostProj : p)));
+      }
       setClientConnection(null);
       setHostSession(sess);
       setSyncRole('HOST');
@@ -1567,6 +1657,7 @@ export function App() {
         lastHostPort: sess.port,
         lastRoomCode: sess.roomCode,
         hostSessionId: newSessionId,
+        hostDeviceName: hostName,
         updatedAt: Date.now(),
       });
       setSyncStatusMessage(
@@ -1612,10 +1703,19 @@ export function App() {
       setSyncRevision(resolvedRevision);
       lastDeltaSeqRef.current = res.latestDeltaSeq;
 
+      const resolvedHostName =
+        res.hostHeader?.hostDeviceName ||
+        res.project.sharedWithHostName ||
+        res.project.originDeviceName ||
+        hostUrl.trim();
+      setWifiClientDrivePaused(true, resolvedHostName);
+      await loadDriveLocalState();
+
       const conn: ActiveClientConnection = {
         hostUrl: hostUrl.trim(),
         roomCode: roomCode.trim(),
         hostSessionId: resolvedHostSessionId,
+        hostDeviceName: resolvedHostName,
         connectedAt: new Date().toISOString(),
       };
       setHostSession(null);
@@ -1627,6 +1727,7 @@ export function App() {
         lastHostPort: 8765,
         lastRoomCode: roomCode.trim(),
         hostSessionId: resolvedHostSessionId,
+        hostDeviceName: resolvedHostName,
         updatedAt: Date.now(),
       });
 
@@ -1716,7 +1817,11 @@ export function App() {
     setHostSessionId('');
     lastDeltaSeqRef.current = 0;
     clearSyncSessionConfig();
-    setSyncStatusMessage('Desconectado do Host.');
+    // Restaura opção de sincronização manual/automática sem disparar upload imediato
+    setWifiClientDrivePaused(false);
+    setSyncStatusMessage(
+      'Desconectado do Host. Sincronização do Drive restaurada (nenhum envio automático iniciado).',
+    );
   }, []);
 
   // Reconexão Automática Wi-Fi sem refazer pareamento (Boot / App Resume / Online / Loop 2s)
@@ -2360,7 +2465,7 @@ export function App() {
     showToast(`Novo serviço "${proj.name}" iniciado com área 100% limpa!`);
   };
 
-  const handleCompleteService = useCallback(
+  const openCompletionConfirmModal = useCallback(
     async (projectId: string) => {
       const target =
         projects.find((p) => p.id === projectId) ??
@@ -2373,6 +2478,66 @@ export function App() {
         .catch(() => setCompletionPreviewLabels([]));
     },
     [projects],
+  );
+
+  const runAuditForProject = useCallback(
+    async (projectId: string, mode: 'AUDIT_ONLY' | 'PRE_CLOSE') => {
+      const target =
+        projects.find((p) => p.id === projectId) ??
+        (await db.projects.get(projectId));
+      if (!target) return;
+      const isolated = await loadIsolatedProjectData(target.id);
+      const report = runPreClosureAudit({
+        project: target,
+        points: isolated.points,
+        spans: isolated.spans,
+        photos: isolated.photos,
+        driveMeta: driveOverview.metas[target.id],
+        driveExportQueue: driveOverview.exportQueue,
+        hasRemoteEntry: driveOverview.catalog.some((c) => c.id === target.id),
+      });
+      setAuditMode(mode);
+      setAuditReport(report);
+    },
+    [projects, driveOverview.metas, driveOverview.exportQueue, driveOverview.catalog],
+  );
+
+  const handleCompleteService = useCallback(
+    async (projectId: string) => {
+      await runAuditForProject(projectId, 'PRE_CLOSE');
+    },
+    [runAuditForProject],
+  );
+
+  const handleNavigateAuditIssue = useCallback(
+    async (item: AuditIssueItem) => {
+      const auditedProjectId = auditReport?.projectId;
+      setAuditReport(null);
+      setServicesModalOpen(false);
+      if (auditedProjectId && auditedProjectId !== activeProjectIdRef.current) {
+        await handleSelectProject(auditedProjectId);
+      }
+      const target = item.target;
+      if (target.kind === 'DRIVE_SYNC') {
+        setDriveSyncOpen(true);
+        return;
+      }
+      const pt = await db.points.get(target.pointId);
+      if (target.kind === 'CROQUI_POINT') {
+        if (pt) {
+          setFocusLatLng({ lat: pt.lat, lng: pt.lng });
+        }
+        setActiveTab('CROQUI');
+        return;
+      }
+      if (target.kind === 'POINT_EDIT' && pt) {
+        setEditingPoint(pt);
+        setCaptureLatLng(null);
+        setCaptureModalOpen(true);
+        setActiveTab('POINTS');
+      }
+    },
+    [auditReport?.projectId, handleSelectProject],
   );
 
   const handleConfirmMarkCompletedOnly = useCallback(
@@ -3691,6 +3856,9 @@ export function App() {
           defaultSurveyor={settings.defaultSurveyorProfile}
           sunlightMode={settings.sunlightMode}
           isClientControlledByHost={syncRole === 'CLIENT'}
+          wifiSyncRole={syncRole}
+          wifiHostName={clientConnection?.hostDeviceName || driveOverview.wifiHostName}
+          wifiDrivePaused={Boolean(driveOverview.wifiClientDrivePaused)}
           driveSignedIn={driveAuth.signedIn && !driveAuth.tokenExpired}
           driveCatalog={driveOverview.catalog}
           driveMetas={driveOverview.metas}
@@ -3701,8 +3869,14 @@ export function App() {
           }}
           onSyncProjectToDrive={async (projectId) => {
             const res = await uploadProjectToDrive(projectId);
-            if (res.status === 'SYNCED') {
-              showToast(`Projeto sincronizado no Drive (v${res.version})!`);
+            if (res.status === 'PAUSED_WIFI_CLIENT') {
+              showToast(res.error || getWifiClientBlockedMessage());
+            } else if (res.status === 'SYNCED') {
+              showToast(
+                res.mergedFromRemote
+                  ? `Projeto mesclado por ponto e sincronizado no Drive (v${res.version})!`
+                  : `Projeto sincronizado no Drive (v${res.version})!`,
+              );
             } else if (res.status === 'QUEUED_OFFLINE') {
               showToast('Sem conexão: projeto marcado como Pendente de envio.');
             } else if (res.status === 'ERROR') {
@@ -3724,6 +3898,7 @@ export function App() {
           onUpdateServiceHeader={handleUpdateServiceHeader}
           onDuplicateService={handleDuplicateService}
           onDeleteService={handleDeleteService}
+          onAuditService={(projectId) => runAuditForProject(projectId, 'AUDIT_ONLY')}
           onCompleteService={handleCompleteService}
           onExportHavocPackage={handleExportHavocPackage}
           onImportHavocPackage={handleImportHavocPackage}
@@ -3820,6 +3995,7 @@ export function App() {
             <MapWorkspace
               key={activeProject.id}
               projectId={activeProject.id}
+              projectName={activeProject.name}
               points={points}
               spans={spans}
               annotations={annotations}
@@ -3921,6 +4097,7 @@ export function App() {
             onEditPoint={handleOpenEditPoint}
             onDeletePoint={handleDeletePoint}
             onFocusOnMap={handleFocusPointOnMap}
+            onAuditService={() => void runAuditForProject(activeProject.id, 'AUDIT_ONLY')}
           />
         )}
 
@@ -4475,7 +4652,7 @@ export function App() {
             onDriveSignIn={async () => {
               await signInGoogleDrive();
               await refreshDriveCatalog();
-              if (getAutoSyncFieldEnabled()) {
+              if (getAutoSyncFieldEnabled() && !getWifiClientDrivePauseState().paused) {
                 void flushPendingDriveSyncNow();
               }
               showToast('Google Drive conectado com sucesso!');
@@ -4517,6 +4694,7 @@ export function App() {
             }}
             onDriveClearLocalCache={handleClearLocalProjectCache}
             onOpenDriveSyncModal={() => setDriveSyncOpen(true)}
+            onAuditService={() => void runAuditForProject(activeProject.id, 'AUDIT_ONLY')}
             onCompleteService={() => void handleCompleteService(activeProject.id)}
           />
         )}
@@ -4647,6 +4825,9 @@ export function App() {
         defaultSurveyor={settings.defaultSurveyorProfile}
         sunlightMode={settings.sunlightMode}
         isClientControlledByHost={syncRole === 'CLIENT'}
+        wifiSyncRole={syncRole}
+        wifiHostName={clientConnection?.hostDeviceName || driveOverview.wifiHostName}
+        wifiDrivePaused={Boolean(driveOverview.wifiClientDrivePaused)}
         driveSignedIn={driveAuth.signedIn && !driveAuth.tokenExpired}
         driveCatalog={driveOverview.catalog}
         driveMetas={driveOverview.metas}
@@ -4657,8 +4838,19 @@ export function App() {
         }}
         onSyncProjectToDrive={async (projectId) => {
           const res = await uploadProjectToDrive(projectId);
-          if (res.status === 'SYNCED') {
-            showToast(`Projeto sincronizado no Drive (v${res.version})!`);
+          if (res.status === 'PAUSED_WIFI_CLIENT') {
+            showToast(res.error || getWifiClientBlockedMessage());
+          } else if (res.status === 'SYNCED') {
+            if (res.mergedFromRemote && projectId === activeProjectIdRef.current) {
+              const all = await db.projects.toArray();
+              setProjects(all);
+              await loadProjectData(projectId);
+            }
+            showToast(
+              res.mergedFromRemote
+                ? `Projeto mesclado por ponto e sincronizado no Drive (v${res.version})!`
+                : `Projeto sincronizado no Drive (v${res.version})!`,
+            );
           } else if (res.status === 'QUEUED_OFFLINE') {
             showToast('Sem conexão: projeto marcado como Pendente de envio.');
           } else if (res.status === 'ERROR') {
@@ -4676,6 +4868,7 @@ export function App() {
         onUpdateServiceHeader={handleUpdateServiceHeader}
         onDuplicateService={handleDuplicateService}
         onDeleteService={handleDeleteService}
+        onAuditService={(projectId) => runAuditForProject(projectId, 'AUDIT_ONLY')}
         onCompleteService={handleCompleteService}
         onExportHavocPackage={handleExportHavocPackage}
         onImportHavocPackage={handleImportHavocPackage}
@@ -5005,13 +5198,16 @@ export function App() {
         activeProjectName={activeProject?.name}
         activeProjectStatus={activeProject?.serviceStatus}
         onClose={() => setDriveSyncOpen(false)}
+        onAuditActiveProject={() => {
+          if (activeProject) void runAuditForProject(activeProject.id, 'AUDIT_ONLY');
+        }}
         onCompleteActiveProject={() => {
           if (activeProject) void handleCompleteService(activeProject.id);
         }}
         onSignIn={async () => {
           await signInGoogleDrive();
           await refreshDriveCatalog();
-          if (getAutoSyncFieldEnabled()) {
+          if (getAutoSyncFieldEnabled() && !getWifiClientDrivePauseState().paused) {
             void flushPendingDriveSyncNow();
           }
           showToast('Google Drive conectado com sucesso!');
@@ -5115,6 +5311,21 @@ export function App() {
         onCancelConfirm={() => setCompletionConfirmProject(null)}
         onCancelRunning={() => completionAbortRef.current?.abort()}
         onCloseFinished={() => setCompletionProgress(null)}
+      />
+
+      <PreClosureAuditModal
+        report={auditReport}
+        mode={auditMode}
+        sunlightMode={settings.sunlightMode}
+        onNavigateIssue={(item) => void handleNavigateAuditIssue(item)}
+        onProceedAnyway={() => {
+          const targetProjectId = auditReport?.projectId;
+          setAuditReport(null);
+          if (targetProjectId) {
+            void openCompletionConfirmModal(targetProjectId);
+          }
+        }}
+        onClose={() => setAuditReport(null)}
       />
     </div>
   );

@@ -266,6 +266,7 @@ interface FieldModulesPanelProps {
   onDriveRefreshCatalog?: () => Promise<void>;
   onDriveClearLocalCache?: (projectId: string) => Promise<void>;
   onOpenDriveSyncModal?: () => void;
+  onAuditService?: () => void;
   onCompleteService?: () => void;
 }
 
@@ -484,6 +485,7 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
   onDriveRefreshCatalog,
   onDriveClearLocalCache,
   onOpenDriveSyncModal,
+  onAuditService,
   onCompleteService,
 }) => {
   const [subTab, setSubTab] = useState<FieldSubTab>(initialSubTab);
@@ -3218,10 +3220,17 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                   </div>
 
                   <div className="flex flex-wrap gap-2">
+                    {driveOverview.wifiClientDrivePaused && (
+                      <div className="rounded-lg border border-amber-500/50 bg-amber-500/15 px-3 py-2 text-[11px] text-amber-200 font-semibold">
+                        Drive pausado (enviado pelo host): sincronização gerenciada pelo host ({driveOverview.wifiHostName || 'Host'}) durante a sessão Wi-Fi.
+                      </div>
+                    )}
+
                     <button
                       type="button"
                       disabled={
-                        !isConnected || !isOnline || driveOverview.isSyncing
+                        !driveOverview.wifiClientDrivePaused &&
+                        (!isConnected || !isOnline || driveOverview.isSyncing)
                       }
                       onClick={() => void onDriveSyncNow?.()}
                       className="px-3 py-2 rounded-xl bg-sky-500 text-slate-950 font-black flex items-center gap-1.5 disabled:opacity-40"
@@ -3280,6 +3289,17 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
                       <HardDrive className="w-3.5 h-3.5" />
                       Limpar cache local
                     </button>
+
+                    {onAuditService && (
+                      <button
+                        type="button"
+                        onClick={onAuditService}
+                        className="px-3 py-2 rounded-xl border border-amber-500/60 bg-amber-500/15 text-amber-300 font-black flex items-center gap-1.5"
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        Auditar
+                      </button>
+                    )}
 
                     {onCompleteService && (
                       <button

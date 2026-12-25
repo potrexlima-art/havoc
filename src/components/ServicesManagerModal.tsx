@@ -15,10 +15,12 @@ import {
   HardDrive,
   Loader2,
   RefreshCw,
+  ShieldCheck,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
+import { formatServiceDataSizeMb } from '../lib/formatSize';
 import type { Project, ServiceModality, SurveyorProfile } from '../types/models';
 import type {
   DriveCatalogEntry,
@@ -88,6 +90,10 @@ interface ServicesManagerModalProps {
   onDownloadProjectFromDrive?: (projectId: string) => Promise<boolean | void>;
   onClearLocalProjectCache?: (projectId: string) => Promise<void>;
   onOpenDriveConflict?: (projectId: string) => void;
+  onAuditService?: (projectId: string) => Promise<void>;
+  wifiSyncRole?: 'NONE' | 'HOST' | 'CLIENT';
+  wifiHostName?: string;
+  wifiDrivePaused?: boolean;
 }
 
 export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
@@ -115,6 +121,10 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
   onDownloadProjectFromDrive,
   onClearLocalProjectCache,
   onOpenDriveConflict,
+  onAuditService,
+  wifiSyncRole = 'NONE',
+  wifiHostName,
+  wifiDrivePaused = false,
 }) => {
   const [summaries, setSummaries] = useState<ProjectSummary[]>([]);
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -558,10 +568,34 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                 fencesCount,
                 pruningsCount,
                 clearancesCount,
+                estimatedBytes,
               }) => {
                 const isActive = project.id === activeProjectId;
                 const remoteEntry = driveCatalog.find((e) => e.id === project.id);
                 const meta = driveMetas[project.id];
+                const displayBytes =
+                  remoteEntry && remoteEntry.tamanhoBytes > 0 && !meta?.localDirty
+                    ? remoteEntry.tamanhoBytes
+                    : estimatedBytes;
+                const originLabel =
+                  wifiSyncRole === 'HOST' && isActive
+                    ? {
+                        label: 'Em sessão Wi-Fi (Host)',
+                        cls: 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300',
+                      }
+                    : project.isSharedSession ||
+                        project.syncRole === 'client' ||
+                        project.syncRole === 'host'
+                      ? {
+                          label: `Trabalhado em conjunto • Host: ${project.sharedWithHostName || wifiHostName || project.originDeviceName || 'Host'}`,
+                          cls: 'bg-sky-500/15 border-sky-500/50 text-sky-300',
+                        }
+                      : {
+                          label: 'Original deste dispositivo',
+                          cls: 'bg-slate-800/70 border-slate-600/70 text-slate-300',
+                        };
+                const showDrivePausedBadge =
+                  wifiDrivePaused && (isActive || project.syncRole === 'client');
                 const driveStatus: DriveProjectSyncStatus = computeProjectDriveStatus(
                   true,
                   meta,
@@ -638,6 +672,16 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                               {statusBadge.label}
                             </span>
                           )}
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${originLabel.cls}`}
+                          >
+                            {originLabel.label}
+                          </span>
+                          {showDrivePausedBadge && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-500/20 border-amber-500/60 text-amber-300">
+                              Drive pausado (enviado pelo host)
+                            </span>
+                          )}
                         </div>
                         <p className="text-[11px] opacity-80 mt-0.5">
                           {project.municipality} • {project.concessionaire} • UTM{' '}
@@ -648,7 +692,8 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                         <p className="text-[11px] font-mono text-sky-400 mt-0.5">
                           {pointsCount} postes • {spansCount} vãos •{' '}
                           {fencesCount} cercas • {pruningsCount} podas •{' '}
-                          {clearancesCount} afastamentos
+                          {clearancesCount} afastamentos •{' '}
+                          {formatServiceDataSizeMb(displayBytes)}
                         </p>
                       </div>
 
@@ -784,6 +829,17 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                           <Edit3 className="w-3 h-3" />
                           Editar
                         </button>
+                        {onAuditService && (
+                          <button
+                            type="button"
+                            onClick={() => void onAuditService(project.id)}
+                            className="px-2 py-1.5 rounded-lg border border-amber-500/50 bg-amber-500/15 text-amber-300 text-[11px] font-bold flex items-center gap-1"
+                            title="Auditar pendências antes de concluir este serviço"
+                          >
+                            <ShieldCheck className="w-3 h-3" />
+                            Auditar
+                          </button>
+                        )}
                         {onCompleteService && (
                           <button
                             type="button"
@@ -839,7 +895,7 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                       </span>
                     </div>
                     <p className="text-[11px] opacity-75 mt-0.5 font-mono">
-                      {remote.quantidadePontos} pts • {(remote.tamanhoBytes / 1024).toFixed(0)} KB •{' '}
+                      {remote.quantidadePontos} pts • {formatServiceDataSizeMb(remote.tamanhoBytes)} •{' '}
                       {remote.lastDevice} • {new Date(remote.updatedAt).toLocaleString('pt-BR')}
                       {remote.possuiMidia ? ' • c/ fotos' : ''}
                     </p>

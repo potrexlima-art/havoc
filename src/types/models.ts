@@ -234,12 +234,19 @@ export interface KmlOverlayData {
   polygons: KmlGeometryFeature[];
 }
 
+export type ProjectSyncRole = 'host' | 'client' | 'solo';
+
 export interface Project {
   id: string;
   name: string;
   serviceOrder?: string;
   serviceStatus?: 'em_andamento' | 'concluido';
   serviceModality?: ServiceModality;
+  driveFolderId?: string;
+  originDeviceName?: string;
+  isSharedSession?: boolean;
+  sharedWithHostName?: string;
+  syncRole?: ProjectSyncRole;
   kmlOverlay?: KmlOverlayData;
   municipality: string;
   municipalityManuallyEdited?: boolean;

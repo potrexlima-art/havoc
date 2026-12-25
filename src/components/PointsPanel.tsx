@@ -6,6 +6,7 @@ import {
   MapPin,
   Plus,
   Search,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import {
@@ -28,6 +29,7 @@ interface PointsPanelProps {
   onEditPoint: (pt: SurveyPoint) => void;
   onDeletePoint: (pointId: string) => void;
   onFocusOnMap: (pt: SurveyPoint) => void;
+  onAuditService?: () => void;
 }
 
 function resolvePointThumbSrc(ph: FieldPhoto): string {
@@ -44,6 +46,7 @@ const PointCardItem = memo<{
   onEditPoint: (pt: SurveyPoint) => void;
   onDeletePoint: (pointId: string) => void;
   onFocusOnMap: (pt: SurveyPoint) => void;
+  onAuditService?: () => void;
 }>(({ pt, ptPhotos, cardBg, onEditPoint, onDeletePoint, onFocusOnMap }) => {
   const spec = CEMIG_COLORS[pt.status];
   return (
@@ -169,6 +172,7 @@ export const PointsPanel: React.FC<PointsPanelProps> = memo(({
   onEditPoint,
   onDeletePoint,
   onFocusOnMap,
+  onAuditService,
 }) => {
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
@@ -215,14 +219,27 @@ export const PointsPanel: React.FC<PointsPanelProps> = memo(({
             {points.length} pontos • {photos.length} fotos georreferenciadas
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onAddPointHere}
-          className="px-3.5 py-2 rounded-xl bg-amber-500 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow"
-        >
-          <Plus className="w-4 h-4" />
-          Capturar Ponto GPS
-        </button>
+        <div className="flex items-center gap-1.5">
+          {onAuditService && (
+            <button
+              type="button"
+              onClick={onAuditService}
+              className="px-3 py-2 rounded-xl border border-amber-500/60 bg-amber-500/15 text-amber-400 font-black text-xs flex items-center gap-1.5"
+              title="Auditar pendências antes de concluir"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              Auditar
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onAddPointHere}
+            className="px-3.5 py-2 rounded-xl bg-amber-500 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow"
+          >
+            <Plus className="w-4 h-4" />
+            Capturar Ponto GPS
+          </button>
+        </div>
       </div>
 
       {/* Filters */}

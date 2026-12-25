@@ -82,7 +82,7 @@ export interface CompletionExportProgress {
     filename: string;
     mode: 'UPLOADED' | 'QUEUED_PENDING';
   }>;
-  dataSyncStatus?: 'SYNCED' | 'CONFLICT' | 'QUEUED_OFFLINE' | 'ERROR';
+  dataSyncStatus?: 'SYNCED' | 'CONFLICT' | 'QUEUED_OFFLINE' | 'PAUSED_WIFI_CLIENT' | 'ERROR';
 }
 
 const MIME_PDF = 'application/pdf';

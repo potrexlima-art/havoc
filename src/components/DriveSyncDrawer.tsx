@@ -43,6 +43,7 @@ interface DriveSyncDrawerProps {
   onToggleAutoUploadExports: (next: boolean) => void;
   onToggleAutoSyncField: (next: boolean) => void;
   onClearLocalCache?: (projectId: string) => Promise<void>;
+  onAuditActiveProject?: () => void;
   onCompleteActiveProject?: () => void;
 }
 
@@ -64,6 +65,7 @@ export const DriveSyncDrawer: React.FC<DriveSyncDrawerProps> = ({
   onRefreshCatalog,
   onToggleAutoUploadExports,
   onToggleAutoSyncField,
+  onAuditActiveProject,
   onCompleteActiveProject,
 }) => {
   const [webClientId, setWebClientId] = useState<string>(() =>
@@ -227,10 +229,16 @@ export const DriveSyncDrawer: React.FC<DriveSyncDrawerProps> = ({
             </div>
           )}
 
+          {overview.wifiClientDrivePaused && (
+            <div className="rounded-lg border border-amber-500/50 bg-amber-500/15 px-3 py-2 text-[11px] text-amber-200 font-semibold">
+              Drive pausado (enviado pelo host): sincronização gerenciada pelo host ({overview.wifiHostName || 'Host'}) durante a sessão Wi-Fi.
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
-              disabled={!auth.signedIn || auth.tokenExpired || !isOnline || overview.isSyncing}
+              disabled={!overview.wifiClientDrivePaused && (!auth.signedIn || auth.tokenExpired || !isOnline || overview.isSyncing)}
               onClick={() => void onSyncNow()}
               className="px-3 py-2 rounded-xl bg-sky-500 text-slate-950 font-black flex items-center justify-center gap-1.5 disabled:opacity-40"
             >
@@ -247,6 +255,20 @@ export const DriveSyncDrawer: React.FC<DriveSyncDrawerProps> = ({
               Atualizar catálogo
             </button>
           </div>
+
+          {onAuditActiveProject && activeProjectId && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onAuditActiveProject();
+              }}
+              className="w-full px-3 py-2 rounded-xl border border-amber-500/60 bg-amber-500/15 text-amber-300 font-black flex items-center justify-center gap-1.5"
+            >
+              <AlertTriangle className="w-4 h-4" />
+              Auditar antes de concluir
+            </button>
+          )}
 
           {onCompleteActiveProject && activeProjectId && (
             <button

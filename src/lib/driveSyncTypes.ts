@@ -49,6 +49,8 @@ export interface DriveConflictInfo {
   remoteLastDevice: DriveDeviceKind;
   remoteUpdatedAt: string;
   detectedAt: string;
+  conflictSummary?: string;
+  conflictingPoints?: Array<{ pointId: string; pointCode: string; fields: string[] }>;
 }
 
 export interface DriveSyncMetaRecord {
@@ -150,6 +152,8 @@ export interface DriveSyncOverviewState {
   exportQueue: DriveExportQueueRecord[];
   isRefreshingCatalog: boolean;
   isSyncing: boolean;
+  wifiClientDrivePaused?: boolean;
+  wifiHostName?: string;
   lastCatalogRefreshAt?: string;
   activeConflict?: DriveConflictInfo | null;
   lastSyncMessage?: string;

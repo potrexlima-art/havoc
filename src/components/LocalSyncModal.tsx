@@ -24,6 +24,7 @@ export interface ActiveClientConnection {
   hostUrl: string;
   roomCode: string;
   hostSessionId: string;
+  hostDeviceName?: string;
   connectedAt: string;
 }
 
