@@ -6,6 +6,7 @@ import {
   computeSatelliteTileGrid,
   computeSpanLabelLayouts,
   findNearestAffectedAnchor,
+  isUtmBoundsContained,
   parseOverpassToUtm,
 } from '../croquiGeo';
 
@@ -121,5 +122,31 @@ describe('croquiGeo (satellite UTM alignment, Overpass CAD & anti-overlap)', () 
     const pdBox = pruningLayouts.get('pd1')!.box;
     expect(boxesOverlap(pdBox, poleLayouts.get('p1')!.box, 0)).toBe(false);
     expect(boxesOverlap(pdBox, spanLayouts.get('s1')!.box, 0)).toBe(false);
+  });
+
+  it('expands satellite tile buffer without reducing zoom level and checks containment', () => {
+    const bounds = {
+      minE: 610300,
+      maxE: 610420,
+      minN: 7796450,
+      maxN: 7796570,
+    };
+    const tight = computeSatelliteTileGrid(bounds, 23, 'S', 710, 'ESRI', 0);
+    const buffered = computeSatelliteTileGrid(bounds, 23, 'S', 710, 'ESRI', 1);
+    expect(buffered.length).toBeGreaterThan(tight.length);
+    expect(buffered[0].z).toBe(tight[0].z);
+
+    expect(
+      isUtmBoundsContained(
+        { minE: 610310, maxE: 610410, minN: 7796460, maxN: 7796560 },
+        bounds,
+      ),
+    ).toBe(true);
+    expect(
+      isUtmBoundsContained(
+        { minE: 610290, maxE: 610410, minN: 7796460, maxN: 7796560 },
+        bounds,
+      ),
+    ).toBe(false);
   });
 });

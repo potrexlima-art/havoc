@@ -142,7 +142,6 @@ import {
   CemigBlockSymbol,
   CompositePoleAttachments,
   CroquiSymbol,
-  IpInterventionCroquiSymbol,
   CAD_COLORS,
   FenceLegendPreview,
   FenceSegmentSvg,
@@ -257,6 +256,7 @@ import {
   fetchOverpassCadBasemap,
   fetchTileAsDataUrl,
   findNearestAffectedAnchor,
+  isUtmBoundsContained,
   type CadBasemapData,
   type PoleLabelLayout,
   type PruningAnchorLink,
@@ -2317,6 +2317,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
   // Georeferenced backgrounds state
   const [satTiles, setSatTiles] = useState<ResolvedTile[]>([]);
   const [satLoading, setSatLoading] = useState(false);
+  const loadedSatCoverageRef = useRef<{
+    bounds: UtmBounds;
+    z: number;
+    provider: SatelliteProvider;
+  } | null>(null);
   const [cadData, setCadData] = useState<CadBasemapData | null>(null);
   const [cadLoading, setCadLoading] = useState(false);
 
@@ -2338,6 +2343,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     setShowClearances(project.croquiSettings?.showClearances ?? true);
     setShowDetail1200(project.croquiSettings?.showDetail1200 ?? false);
     setSatTiles([]);
+    loadedSatCoverageRef.current = null;
     setCadData(null);
     setFirstPoint(null);
     setEditingSpan(null);
@@ -2690,46 +2696,74 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     };
   }, []);
 
-  // Fetch & cache Satellite tiles (Google Hybrid/Sat or Esri) aligned to visible Mercator/UTM bounds
+  // Fetch & cache Satellite tiles (Google Hybrid/Sat or Esri) with generous full-res edge buffer
   useEffect(() => {
     const needsSatelliteTiles =
       (basemapMode === 'SATELLITE' || basemapMode === 'DUAL_SPLIT') &&
       layerVisibility.satellite;
     if (!needsSatelliteTiles) {
+      loadedSatCoverageRef.current = null;
       setSatTiles((prev) => (prev.length > 0 ? [] : prev));
       setSatLoading(false);
       return;
     }
     if (isInteractingRef.current) return;
-    let cancelled = false;
 
+    const tilePadding = tabletRamSaverMode ? 1 : 2;
+    const effectiveWidthPx = Math.min(DRAW_W, 960);
+    const specs = computeSatelliteTileGrid(
+      proj.visibleBounds,
+      project.utmZone,
+      project.utmHemisphere,
+      effectiveWidthPx,
+      satelliteProvider,
+      tilePadding,
+    );
+    const targetZ = specs[0]?.z;
+    const cov = loadedSatCoverageRef.current;
+    if (
+      cov &&
+      cov.provider === satelliteProvider &&
+      cov.z === targetZ &&
+      isUtmBoundsContained(proj.visibleBounds, cov.bounds)
+    ) {
+      return;
+    }
+
+    let cancelled = false;
     const timer = setTimeout(async () => {
       if (isInteractingRef.current) return;
       setSatLoading(true);
       try {
-        const specs = computeSatelliteTileGrid(
-          proj.visibleBounds,
-          project.utmZone,
-          project.utmHemisphere,
-          Math.min(DRAW_W, tabletRamSaverMode ? 715 : 960),
-          satelliteProvider,
-        );
+        const cacheCap = tabletRamSaverMode ? 96 : 320;
         const loaded = await Promise.all(
           specs.map(async (sp) => {
-            const dataUrl = await fetchTileAsDataUrl(
-              sp.url,
-              tabletRamSaverMode ? 36 : 200,
-            );
+            const dataUrl = await fetchTileAsDataUrl(sp.url, cacheCap);
             return { ...sp, dataUrl: dataUrl ?? sp.url };
           }),
         );
-        if (!cancelled) {
+        if (!cancelled && loaded.length > 0) {
+          let minE = Infinity;
+          let maxE = -Infinity;
+          let minN = Infinity;
+          let maxN = -Infinity;
+          for (const t of loaded) {
+            if (t.nwEasting < minE) minE = t.nwEasting;
+            if (t.seEasting > maxE) maxE = t.seEasting;
+            if (t.seNorthing < minN) minN = t.seNorthing;
+            if (t.nwNorthing > maxN) maxN = t.nwNorthing;
+          }
+          loadedSatCoverageRef.current = {
+            bounds: { minE, maxE, minN, maxN },
+            z: loaded[0].z,
+            provider: satelliteProvider,
+          };
           setSatTiles(loaded);
         }
       } finally {
         if (!cancelled) setSatLoading(false);
       }
-    }, 180);
+    }, 120);
 
     return () => {
       cancelled = true;
@@ -2739,6 +2773,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     basemapMode,
     layerVisibility.satellite,
     satelliteProvider,
+    tabletRamSaverMode,
     points.length,
     project.utmZone,
     project.utmHemisphere,
@@ -6821,8 +6856,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
           };
 
           return (
-            <div className="shrink-0 border-b border-amber-500/40 bg-slate-900 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-100">
-              <div className="flex flex-wrap items-center gap-2">
+            <div
+              className="shrink-0 w-full max-w-full border-b border-amber-500/40 bg-slate-900 px-2.5 py-1.5 overflow-x-auto no-scrollbar text-xs text-slate-100"
+              style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-x' }}
+            >
+              <div className="flex flex-nowrap items-center justify-between gap-2 min-w-full w-max whitespace-nowrap">
+              <div className="flex flex-nowrap items-center gap-2 shrink-0">
                 <span className="font-black text-amber-400 flex items-center gap-1">
                   <RotateCw className="w-3.5 h-3.5" />
                   {isManual
@@ -7153,7 +7192,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                 </div>
 
                 {isManual && manualBlk && onUpdateCemigBlock && (
-                  <div className="flex flex-wrap items-center gap-1 border-l border-slate-700 pl-2">
+                  <div className="flex flex-nowrap shrink-0 items-center gap-1 border-l border-slate-700 pl-2">
                     {isFlyTapBlockKind(manualBlk.kind) && (
                       <div className="flex items-center gap-0.5 mr-1">
                         {(['FLY_TAP_MT', 'FLY_TAP_BT', 'FLY_TAP_MT_BT'] as const).map((ftKind) => (
@@ -7272,7 +7311,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-nowrap shrink-0 items-center gap-1.5">
                 {!isManual && polePt && (
                   <button
                     type="button"
@@ -7346,6 +7385,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
+              </div>
             </div>
           );
         })()}
@@ -7366,8 +7406,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
           ? fences.find((f) => f.id === selectedLabelKey.slice(6))
           : undefined;
         return (
-          <div className="px-3 py-1.5 border-b border-sky-500/40 bg-slate-900/95 text-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
+          <div
+            className="shrink-0 w-full max-w-full px-2.5 py-1.5 border-b border-sky-500/40 bg-slate-900/95 text-slate-100 overflow-x-auto no-scrollbar text-xs"
+            style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-x' }}
+          >
+            <div className="flex flex-nowrap items-center justify-between gap-2 min-w-full w-max whitespace-nowrap">
+            <div className="flex flex-nowrap items-center gap-2 shrink-0">
               <span className="font-black text-sky-400">
                 Rótulo: {selectedLabelTitle || selectedLabelKey}
               </span>
@@ -7462,7 +7506,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                 ))}
               </div>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-nowrap shrink-0 items-center gap-1.5">
               {annMatch && onUpdateAnnotation && (
                 <button
                   type="button"
@@ -7498,6 +7542,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               >
                 <X className="w-3.5 h-3.5" />
               </button>
+            </div>
             </div>
           </div>
         );
@@ -7653,13 +7698,13 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       <span className="opacity-90">{label}</span>
                     </div>
                   ))}
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-nowrap shrink-0 items-center gap-1.5">
                     <svg viewBox="-16 -8 32 16" className="w-5 h-3.5 shrink-0 overflow-visible">
                       <FenceLegendPreview fenceType="FAF" color={CAD_COLORS.BLUE} />
                     </svg>
                     <span className="opacity-90">Cerca FAF</span>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-nowrap shrink-0 items-center gap-1.5">
                     <svg viewBox="-16 -8 32 16" className="w-5 h-3.5 shrink-0 overflow-visible">
                       <FenceLegendPreview fenceType="FAL" color={CAD_COLORS.BLUE} />
                     </svg>
@@ -7750,6 +7795,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
             style={{
               background: boardBg,
               touchAction: 'none',
+              overflow: isExportingBoard ? 'hidden' : 'visible',
               backfaceVisibility: 'hidden',
               WebkitBackfaceVisibility: 'hidden',
             }}
@@ -7776,10 +7822,38 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
             </pattern>
           </defs>
 
+          {/* Unclipped satellite buffer on live screen so pan/zoom shows pre-loaded edges seamlessly */}
+          {!isExportingBoard &&
+            isSatView &&
+            layerVisibility.satellite &&
+            satTiles.length > 0 && (
+              <g data-havoc-basemap="true">
+                {satTiles.map((tile) => {
+                  const nw = proj.mercToSvg(tile.nwMx, tile.nwMy);
+                  const se = proj.mercToSvg(tile.seMx, tile.seMy);
+                  const tw = Math.max(1, se.x - nw.x);
+                  const th = Math.max(1, se.y - nw.y);
+                  return (
+                    <image
+                      key={`${satelliteProvider}-${tile.z}-${tile.x}-${tile.y}`}
+                      href={tile.dataUrl}
+                      x={nw.x}
+                      y={nw.y}
+                      width={tw + 0.6}
+                      height={th + 0.6}
+                      opacity={satOpacity}
+                      preserveAspectRatio="none"
+                    />
+                  );
+                })}
+              </g>
+            )}
+
           <g clipPath="url(#croqui-draw-area)">
             <g ref={cameraLayerRef}>
-            {/* MODE 1: SATELLITE IMAGERY (1:1 Web Mercator Aligned) */}
-            {isSatView &&
+            {/* MODE 1: SATELLITE IMAGERY (clipped strictly inside sheet area during PDF/export) */}
+            {isExportingBoard &&
+              isSatView &&
               layerVisibility.satellite &&
               satTiles.length > 0 && (
                 <g data-havoc-basemap="true">
@@ -9571,12 +9645,6 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                               : 0)
                       }
                     />
-                    {pt.ipInterventionType && pt.ipInterventionType !== 'MANTER' && (
-                      <IpInterventionCroquiSymbol
-                        mode={pt.ipInterventionType}
-                        isConcreted={pt.isConcreted}
-                      />
-                    )}
 
                     {pt.poleType !== 'PONTO_TOPOGRAFICO' && (
                       <CompositePoleAttachments
@@ -11707,12 +11775,6 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                               : 0)
                           }
                         />
-                        {pt.ipInterventionType && pt.ipInterventionType !== 'MANTER' && (
-                          <IpInterventionCroquiSymbol
-                            mode={pt.ipInterventionType}
-                            isConcreted={pt.isConcreted}
-                          />
-                        )}
                         {pt.poleType !== 'PONTO_TOPOGRAFICO' && (
                           <CompositePoleAttachments
                             pt={pt}

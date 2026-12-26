@@ -74,12 +74,22 @@ export function tileYToLat(y: number, z: number): number {
   return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
 }
 
+export function isUtmBoundsContained(inner: UtmBounds, outer: UtmBounds): boolean {
+  return (
+    inner.minE >= outer.minE &&
+    inner.maxE <= outer.maxE &&
+    inner.minN >= outer.minN &&
+    inner.maxN <= outer.maxN
+  );
+}
+
 export function computeSatelliteTileGrid(
   bounds: UtmBounds,
   utmZone: number,
   utmHemisphere: 'S' | 'N',
   viewportWidthPx = 710,
   provider: SatelliteProvider = 'ESRI',
+  tilePadding = 0,
 ): SatelliteTileSpec[] {
   const sw = utmToLatLng(bounds.minE, bounds.minN, utmZone, utmHemisphere);
   const ne = utmToLatLng(bounds.maxE, bounds.maxN, utmZone, utmHemisphere);
@@ -99,13 +109,35 @@ export function computeSatelliteTileGrid(
   let yMin = latToTileY(ne.lat, z);
   let yMax = latToTileY(sw.lat, z);
 
-  // Guard against excessive tile count when zoomed out far
+  // Guard against excessive tile count on the visible grid when zoomed out far
   while ((xMax - xMin + 1) * (yMax - yMin + 1) > 36 && z > 13) {
     z -= 1;
     xMin = lngToTileX(sw.lng, z);
     xMax = lngToTileX(ne.lng, z);
     yMin = latToTileY(ne.lat, z);
     yMax = latToTileY(sw.lat, z);
+  }
+
+  // Expand pre-rendered tile buffer around visible viewport without reducing zoom `z` (full sharpness)
+  const pad = Math.max(0, Math.min(3, Math.floor(tilePadding)));
+  if (pad > 0) {
+    const maxTileIdx = Math.pow(2, z) - 1;
+    let bxMin = Math.max(0, xMin - pad);
+    let bxMax = Math.min(maxTileIdx, xMax + pad);
+    let byMin = Math.max(0, yMin - pad);
+    let byMax = Math.min(maxTileIdx, yMax + pad);
+    let curPad = pad;
+    while (curPad > 0 && (bxMax - bxMin + 1) * (byMax - byMin + 1) > 81) {
+      curPad -= 1;
+      bxMin = Math.max(0, xMin - curPad);
+      bxMax = Math.min(maxTileIdx, xMax + curPad);
+      byMin = Math.max(0, yMin - curPad);
+      byMax = Math.min(maxTileIdx, yMax + curPad);
+    }
+    xMin = bxMin;
+    xMax = bxMax;
+    yMin = byMin;
+    yMax = byMax;
   }
 
   const tiles: SatelliteTileSpec[] = [];

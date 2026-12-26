@@ -189,5 +189,10 @@ describe('Otimizações de performance do Croqui', () => {
     expect(src).not.toContain('runPreClosureAudit');
     expect(src).not.toContain('shouldAuditPrordr');
     expect(src).not.toContain('setIsInteracting(');
+    expect(src).not.toContain('<IpInterventionCroquiSymbol');
+    expect(src).toContain('ipSwap.retirarText');
+    expect(src).toContain('ipSwap.instalarText');
+    expect(src).toContain("touchAction: 'pan-x'");
+    expect(src).toContain('isUtmBoundsContained');
   });
 });
