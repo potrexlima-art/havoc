@@ -73,7 +73,17 @@ import type {
   WeatherSnapshot,
 } from '../types/models';
 import { ClearancePanel } from './ClearancePanel';
+import { GeminiByokControls } from './GeminiByokControls';
 import { PrordrFieldbookPanel } from './PrordrFieldbookPanel';
+import {
+  clearGeminiByokConfig,
+  formatGeminiModeLabel,
+  loadGeminiByokConfig,
+  resolveEffectiveGeminiMode,
+  saveGeminiByokConfig,
+  type GeminiByokConfig,
+  type GeminiConnectionTestResult,
+} from '../lib/geminiAssistant';
 import {
   WEATHER_CONDITION_PRESETS,
   fetchFieldWeather,
@@ -3341,32 +3351,12 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
               );
             })()}
 
-            <div className={`rounded-2xl border p-4 space-y-2.5 ${cardBg}`}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-black text-purple-400">
-                  Integração IA Híbrida (Google Gemini / Vertex AI Express)
-                </h3>
-                {settings.geminiApiKey.trim() && (
-                  <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300 border border-emerald-500/40">
-                    {settings.geminiApiKey.trim().startsWith('AQ.')
-                      ? 'Chave vinculada (Vertex AI Express)'
-                      : 'Chave vinculada (Gemini AI Studio)'}
-                  </span>
-                )}
-              </div>
-              <p className="opacity-75">
-                O RAG local das normas técnicas funciona 100% offline. Informe uma chave Gemini API (AI Studio ou Vertex AI Express) abaixo caso deseje habilitar análise neural de fotos de postes e respostas avançadas quando houver internet.
-              </p>
-              <input
-                type="password"
-                value={settings.geminiApiKey}
-                onChange={(e) =>
-                  onUpdateSettings({ geminiApiKey: e.target.value })
-                }
-                placeholder="AQ... ou AIza... (Vertex AI Express / Gemini API — armazenada localmente)"
-                className="w-full rounded-xl border border-slate-700 bg-slate-950/60 px-3 py-2 font-mono text-xs"
-              />
-            </div>
+            <GeminiIntegrationCard
+              cardBg={cardBg}
+              geminiApiKey={settings.geminiApiKey}
+              sunlightMode={sunlightMode}
+              onUpdateSettings={onUpdateSettings}
+            />
 
             {onSaveSurveyorProfile && (
               <div className={`rounded-2xl border p-4 space-y-2.5 ${cardBg}`}>
@@ -3403,3 +3393,77 @@ export const FieldModulesPanel: React.FC<FieldModulesPanelProps> = memo(({
     </div>
   );
 });
+
+const GeminiIntegrationCard: React.FC<{
+  cardBg: string;
+  geminiApiKey: string;
+  sunlightMode: boolean;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+}> = ({ cardBg, geminiApiKey, sunlightMode, onUpdateSettings }) => {
+  const initialConfig = useMemo(
+    () => loadGeminiByokConfig(geminiApiKey),
+    [],
+  );
+  const [config, setConfig] = useState<GeminiByokConfig>(initialConfig);
+  const [lastTest, setLastTest] =
+    useState<GeminiConnectionTestResult | null>(null);
+
+  useEffect(() => {
+    const incoming = (geminiApiKey ?? '').trim();
+    if (incoming && !config.apiKey.trim()) {
+      setConfig((prev) => ({ ...prev, apiKey: incoming }));
+    }
+  }, [geminiApiKey]);
+
+  const resolvedMode = resolveEffectiveGeminiMode(config.apiKey, config.mode);
+  const modeLabel = formatGeminiModeLabel(resolvedMode);
+
+  return (
+    <div className={`rounded-2xl border p-4 space-y-2.5 ${cardBg}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-black text-purple-400">
+          Integração IA Híbrida (Google Gemini / Vertex AI Express)
+        </h3>
+        {lastTest?.ok ? (
+          <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300 border border-emerald-500/40">
+            Conexão OK • {formatGeminiModeLabel(lastTest.resolvedMode)}
+          </span>
+        ) : config.apiKey.trim() ? (
+          <span className="rounded-full bg-sky-500/20 px-2.5 py-0.5 text-[10px] font-bold text-sky-300 border border-sky-500/40">
+            Chave vinculada ({modeLabel})
+          </span>
+        ) : null}
+      </div>
+      <p className="opacity-75">
+        O RAG local das normas técnicas funciona 100% offline. Informe uma chave Gemini API (AI Studio ou Vertex AI Express) abaixo caso deseje habilitar análise neural de fotos de postes e respostas avançadas quando houver internet.
+      </p>
+      <GeminiByokControls
+        apiKey={config.apiKey}
+        model={config.model}
+        mode={config.mode}
+        sunlightMode={sunlightMode}
+        onChangeConfig={(next) => {
+          setConfig(next);
+          onUpdateSettings({ geminiApiKey: next.apiKey });
+        }}
+        onSaveConfig={(next) => {
+          setConfig(next);
+          saveGeminiByokConfig(next);
+          onUpdateSettings({ geminiApiKey: next.apiKey });
+        }}
+        onClearConfig={() => {
+          const cleared: GeminiByokConfig = {
+            apiKey: '',
+            model: config.model,
+            mode: config.mode,
+          };
+          setConfig(cleared);
+          setLastTest(null);
+          clearGeminiByokConfig();
+          onUpdateSettings({ geminiApiKey: '' });
+        }}
+        onTestResult={setLastTest}
+      />
+    </div>
+  );
+};

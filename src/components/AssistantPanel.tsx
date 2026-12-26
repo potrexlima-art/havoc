@@ -4,8 +4,6 @@ import {
   BookOpen,
   Camera,
   CheckCircle2,
-  Eye,
-  EyeOff,
   FileText,
   KeyRound,
   Loader2,
@@ -38,14 +36,15 @@ import type {
 import { analyzePolePhoto } from '../lib/cemigRag';
 import type { PreClosureAuditReport } from '../lib/preClosureAudit';
 import {
-  GEMINI_ASSISTANT_MODELS,
   askFieldTechnicalAssistant,
+  clearGeminiByokConfig,
   loadGeminiByokConfig,
   saveGeminiByokConfig,
-  testGeminiConnection,
-  type GeminiAssistantModel,
+  type GeminiApiMode,
+  type GeminiByokConfig,
   type GeminiConnectionTestResult,
 } from '../lib/geminiAssistant';
+import { GeminiByokControls } from './GeminiByokControls';
 import { type ParsedVoiceCommand } from '../lib/voiceParser';
 import { classifyAiIntent, type AiInteractionMode } from '../lib/aiIntentRouter';
 import { startHybridSpeechRecognition } from '../lib/voiceRecognitionService';
@@ -129,15 +128,13 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
 
   const [subTab, setSubTab] = useState<'CHAT' | 'VISION'>('CHAT');
   const [apiKeyDraft, setApiKeyDraft] = useState(initialByok.apiKey);
-  const [activeModel, setActiveModel] = useState<GeminiAssistantModel>(
-    initialByok.model,
+  const [activeModel, setActiveModel] = useState<string>(initialByok.model);
+  const [activeApiMode, setActiveApiMode] = useState<GeminiApiMode>(
+    initialByok.mode,
   );
-  const [showKey, setShowKey] = useState(false);
   const [showConfig, setShowConfig] = useState(!initialByok.apiKey.trim());
-  const [testBusy, setTestBusy] = useState(false);
-  const [testResult, setTestResult] =
+  const [connectionVerified, setConnectionVerified] =
     useState<GeminiConnectionTestResult | null>(null);
-  const [savedNotice, setSavedNotice] = useState('');
 
   const [includeServiceContext, setIncludeServiceContext] = useState(true);
   const [input, setInput] = useState('');
@@ -172,32 +169,30 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
 
   const effectiveKey = apiKeyDraft.trim() || (settings.geminiApiKey ?? '').trim();
 
-  const handleSaveConfig = () => {
-    const cleanKey = apiKeyDraft.trim();
-    saveGeminiByokConfig({ apiKey: cleanKey, model: activeModel });
-    onUpdateSettings({ geminiApiKey: cleanKey });
-    setSavedNotice(
-      cleanKey
-        ? 'Chave e modelo salvos localmente neste dispositivo.'
-        : 'Chave removida deste dispositivo.',
-    );
-    setTestResult(null);
-    setTimeout(() => setSavedNotice(''), 3000);
-    if (cleanKey) setShowConfig(false);
+  const handleChangeByok = (next: GeminiByokConfig) => {
+    setApiKeyDraft(next.apiKey);
+    setActiveModel(next.model);
+    setActiveApiMode(next.mode);
   };
 
-  const handleTestConnection = async () => {
-    const cleanKey = apiKeyDraft.trim();
-    setTestBusy(true);
-    setTestResult(null);
-    try {
-      saveGeminiByokConfig({ apiKey: cleanKey, model: activeModel });
-      onUpdateSettings({ geminiApiKey: cleanKey });
-      const res = await testGeminiConnection(cleanKey, activeModel);
-      setTestResult(res);
-    } finally {
-      setTestBusy(false);
+  const handleSaveConfig = (next: GeminiByokConfig) => {
+    const cleanKey = next.apiKey.trim();
+    const cleanModel = next.model.trim() || 'gemini-2.5-flash';
+    setApiKeyDraft(cleanKey);
+    setActiveModel(cleanModel);
+    setActiveApiMode(next.mode);
+    saveGeminiByokConfig({ apiKey: cleanKey, model: cleanModel, mode: next.mode });
+    onUpdateSettings({ geminiApiKey: cleanKey });
+    if (!cleanKey) {
+      setConnectionVerified(null);
     }
+  };
+
+  const handleClearConfig = () => {
+    setApiKeyDraft('');
+    setConnectionVerified(null);
+    clearGeminiByokConfig();
+    onUpdateSettings({ geminiApiKey: '' });
   };
 
   const speak = (text: string) => {
@@ -269,6 +264,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
         history: messages,
         apiKey: effectiveKey,
         model: activeModel,
+        mode: activeApiMode,
         includeServiceContext: Boolean(
           opts?.forceServiceContext || includeServiceContext,
         ),
@@ -420,7 +416,11 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
             title="Configurar Gemini API Key (armazenada apenas localmente)"
           >
             <KeyRound className="w-3.5 h-3.5" />
-            {effectiveKey ? 'Chave OK' : 'Configurar IA'}
+            {connectionVerified?.ok
+              ? 'Conexão OK'
+              : effectiveKey
+                ? 'Chave OK'
+                : 'Configurar IA'}
           </button>
           {subTab === 'CHAT' && onClearChatMessages && (
             <button
@@ -476,86 +476,17 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
           <p className="text-[11px] opacity-80 leading-relaxed">
             A chave fica salva <b>apenas localmente</b> no dispositivo (<code>localStorage</code>) e nenhuma requisição é feita em segundo plano.
           </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <div className="relative flex items-center">
-              <input
-                type={showKey ? 'text' : 'password'}
-                value={apiKeyDraft}
-                onChange={(e) => setApiKeyDraft(e.target.value)}
-                placeholder="Cole sua Gemini API Key (AIza... ou AQ...)"
-                className={`w-full rounded-xl border px-3 py-2 pr-9 font-mono text-xs ${inputBg}`}
-              />
-              <button
-                type="button"
-                onClick={() => setShowKey((v) => !v)}
-                className="absolute right-2 p-1 opacity-70 hover:opacity-100"
-                aria-label={showKey ? 'Ocultar chave' : 'Mostrar chave'}
-              >
-                {showKey ? (
-                  <EyeOff className="w-3.5 h-3.5" />
-                ) : (
-                  <Eye className="w-3.5 h-3.5" />
-                )}
-              </button>
-            </div>
-            <select
-              value={activeModel}
-              onChange={(e) =>
-                setActiveModel(e.target.value as GeminiAssistantModel)
-              }
-              className={`rounded-xl border px-2.5 py-2 text-xs font-semibold ${inputBg}`}
-              aria-label="Modelo Gemini"
-            >
-              {GEMINI_ASSISTANT_MODELS.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleSaveConfig}
-              className="px-3 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-black text-[11px]"
-            >
-              Salvar
-            </button>
-            <button
-              type="button"
-              disabled={testBusy || !apiKeyDraft.trim()}
-              onClick={() => void handleTestConnection()}
-              className="px-3 py-1.5 rounded-lg border border-purple-400/60 bg-purple-500/20 text-purple-200 font-bold text-[11px] flex items-center gap-1.5 disabled:opacity-40"
-            >
-              {testBusy ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="w-3.5 h-3.5" />
-              )}
-              Testar conexão
-            </button>
-            {savedNotice && (
-              <span className="text-[11px] text-emerald-400 font-bold">
-                {savedNotice}
-              </span>
-            )}
-          </div>
-          {testResult && (
-            <div
-              className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-1.5 ${
-                testResult.ok
-                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                  : 'border-rose-500/50 bg-rose-500/15 text-rose-300'
-              }`}
-            >
-              {testResult.ok ? (
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-              ) : (
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-              )}
-              <span>{testResult.message}</span>
-            </div>
-          )}
+          <GeminiByokControls
+            apiKey={apiKeyDraft}
+            model={activeModel}
+            mode={activeApiMode}
+            sunlightMode={sunlightMode}
+            onChangeConfig={handleChangeByok}
+            onSaveConfig={handleSaveConfig}
+            onClearConfig={handleClearConfig}
+            onTestResult={(res) => setConnectionVerified(res)}
+            compact
+          />
         </div>
       )}
 

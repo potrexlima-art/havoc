@@ -8,6 +8,7 @@ import {
   buildLightweightServiceContext,
   clearGeminiByokConfig,
   loadGeminiByokConfig,
+  resolveEffectiveGeminiMode,
   saveGeminiByokConfig,
   testGeminiConnection,
 } from '../geminiAssistant';
@@ -91,7 +92,7 @@ describe('Assistente Técnico de Campo (Gemini BYOK + Normas CEMIG)', () => {
     expect(prompt.toLowerCase()).toContain('elos fusíveis');
   });
 
-  it('persiste e carrega config BYOK no localStorage com padrão gemini-2.5-flash', () => {
+  it('persiste e carrega config BYOK (modelo editável e modo) no localStorage com padrão gemini-2.5-flash', () => {
     const mem = new Map<string, string>();
     vi.stubGlobal('localStorage', {
       getItem: (k: string) => mem.get(k) ?? null,
@@ -99,17 +100,31 @@ describe('Assistente Técnico de Campo (Gemini BYOK + Normas CEMIG)', () => {
       removeItem: (k: string) => void mem.delete(k),
     });
 
-    expect(loadGeminiByokConfig('').model).toBe('gemini-2.5-flash');
-    saveGeminiByokConfig({ apiKey: 'AIza-test-key', model: 'gemini-2.5-pro' });
+    expect(loadGeminiByokConfig('')).toEqual({
+      apiKey: '',
+      model: 'gemini-2.5-flash',
+      mode: 'AUTO',
+    });
+    saveGeminiByokConfig({
+      apiKey: 'AIza-test-key',
+      model: 'gemini-3.5-flash',
+      mode: 'VERTEX_EXPRESS',
+    });
     expect(loadGeminiByokConfig('')).toEqual({
       apiKey: 'AIza-test-key',
-      model: 'gemini-2.5-pro',
+      model: 'gemini-3.5-flash',
+      mode: 'VERTEX_EXPRESS',
     });
     clearGeminiByokConfig();
     expect(loadGeminiByokConfig('')).toEqual({
       apiKey: '',
       model: 'gemini-2.5-flash',
+      mode: 'AUTO',
     });
+    expect(resolveEffectiveGeminiMode('AQ.abc', 'AUTO')).toBe('VERTEX_EXPRESS');
+    expect(resolveEffectiveGeminiMode('AIza-abc', 'AUTO')).toBe('GEMINI_API');
+    expect(resolveEffectiveGeminiMode('AIza-abc', 'VERTEX_EXPRESS')).toBe('VERTEX_EXPRESS');
+    expect(resolveEffectiveGeminiMode('AQ.abc', 'GEMINI_API')).toBe('GEMINI_API');
   });
 
   it('gera resumo leve do serviço sem enviar fotos nem base64', () => {
@@ -152,28 +167,48 @@ describe('Assistente Técnico de Campo (Gemini BYOK + Normas CEMIG)', () => {
     expect(ctx).not.toContain('SUPER_HEAVY_BASE64_PAYLOAD');
   });
 
-  it('trata sucesso, chave inválida (401), cota (429) e offline em testGeminiConnection e askFieldTechnicalAssistant', async () => {
+  it('seleciona endpoint Gemini API vs Vertex AI Express, trata 401/404/429 e nunca expõe a chave no erro', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: 'OK' }] } }],
+        }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const okGemini = await testGeminiConnection('AIza-valid', 'gemini-3.5-flash', 'GEMINI_API');
+    expect(okGemini.ok).toBe(true);
+    expect(okGemini.resolvedMode).toBe('GEMINI_API');
+    expect(okGemini.message).toMatch(/^Conexão OK • gemini-3\.5-flash \/ Gemini API \(\d+ ms\)$/);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('generativelanguage.googleapis.com');
+
+    const okVertex = await testGeminiConnection('AIza-valid', 'gemini-3.5-pro', 'VERTEX_EXPRESS');
+    expect(okVertex.ok).toBe(true);
+    expect(okVertex.resolvedMode).toBe('VERTEX_EXPRESS');
+    expect(okVertex.message).toMatch(/^Conexão OK • gemini-3\.5-pro \/ Vertex AI Express \(\d+ ms\)$/);
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain('aiplatform.googleapis.com');
+
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        text: async () =>
-          JSON.stringify({
-            candidates: [{ content: { parts: [{ text: 'OK' }] } }],
-          }),
+        ok: false,
+        status: 404,
+        text: async () => JSON.stringify({ error: { message: 'Model not found for AIza-secret-123' } }),
       }),
     );
-    const okRes = await testGeminiConnection('AIza-valid', 'gemini-2.5-flash');
-    expect(okRes.ok).toBe(true);
-    expect(okRes.message).toContain('Conexão OK');
+    const notFound = await testGeminiConnection('AIza-secret-123', 'gemini-inexistente', 'GEMINI_API');
+    expect(notFound.ok).toBe(false);
+    expect(notFound.errorCode).toBe('MODELO_INDISPONIVEL');
+    expect(notFound.message).not.toContain('AIza-secret-123');
 
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({
         ok: false,
         status: 401,
-        text: async () => JSON.stringify({ error: { message: 'API_KEY_INVALID' } }),
+        text: async () => JSON.stringify({ error: { message: 'API_KEY_INVALID AIza-invalid' } }),
       }),
     );
     const badKey = await askFieldTechnicalAssistant({
@@ -184,6 +219,7 @@ describe('Assistente Técnico de Campo (Gemini BYOK + Normas CEMIG)', () => {
     });
     expect(badKey.ok).toBe(false);
     expect(badKey.errorCode).toBe('CHAVE_INVALIDA');
+    expect(badKey.errorMessage).not.toContain('AIza-invalid');
     expect(badKey.offlineFallbackText).toBeTruthy();
 
     vi.stubGlobal(

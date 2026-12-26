@@ -23,34 +23,58 @@ import type {
 
 export const GEMINI_BYOK_STORAGE_KEY = 'havoc_gemini_byok_config_v1';
 
-export type GeminiAssistantModel =
-  | 'gemini-2.5-flash'
-  | 'gemini-2.5-flash-lite'
-  | 'gemini-2.5-pro'
-  | 'gemini-2.0-flash';
+export type GeminiApiMode = 'AUTO' | 'GEMINI_API' | 'VERTEX_EXPRESS';
+
+export type GeminiAssistantModel = string;
+
+export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 
 export const GEMINI_ASSISTANT_MODELS: Array<{
-  id: GeminiAssistantModel;
+  id: string;
   label: string;
 }> = [
   { id: 'gemini-2.5-flash', label: 'gemini-2.5-flash (Padrão • Rápido e econômico)' },
   { id: 'gemini-2.5-flash-lite', label: 'gemini-2.5-flash-lite (Ultra-rápido)' },
   { id: 'gemini-2.5-pro', label: 'gemini-2.5-pro (Análise aprofundada)' },
+  { id: 'gemini-3.5-flash', label: 'gemini-3.5-flash (Nova geração • Rápido)' },
+  { id: 'gemini-3.5-pro', label: 'gemini-3.5-pro (Nova geração • Avançado)' },
   { id: 'gemini-2.0-flash', label: 'gemini-2.0-flash (Compatibilidade)' },
 ];
 
 export interface GeminiByokConfig {
   apiKey: string;
-  model: GeminiAssistantModel;
+  model: string;
+  mode: GeminiApiMode;
 }
 
-const VALID_MODELS = new Set<string>(GEMINI_ASSISTANT_MODELS.map((m) => m.id));
+const VALID_MODES = new Set<GeminiApiMode>(['AUTO', 'GEMINI_API', 'VERTEX_EXPRESS']);
 
-function normalizeModel(raw?: string): GeminiAssistantModel {
-  if (raw && VALID_MODELS.has(raw)) {
-    return raw as GeminiAssistantModel;
+function normalizeMode(raw?: string): GeminiApiMode {
+  if (raw && VALID_MODES.has(raw as GeminiApiMode)) {
+    return raw as GeminiApiMode;
   }
-  return 'gemini-2.5-flash';
+  return 'AUTO';
+}
+
+function normalizeModel(raw?: string): string {
+  const trimmed = (raw ?? '').trim().replace(/\s+/g, '');
+  return trimmed || DEFAULT_GEMINI_MODEL;
+}
+
+export function resolveEffectiveGeminiMode(
+  apiKey: string,
+  mode: GeminiApiMode = 'AUTO',
+): 'GEMINI_API' | 'VERTEX_EXPRESS' {
+  if (mode === 'GEMINI_API' || mode === 'VERTEX_EXPRESS') {
+    return mode;
+  }
+  return apiKey.trim().startsWith('AQ.') ? 'VERTEX_EXPRESS' : 'GEMINI_API';
+}
+
+export function formatGeminiModeLabel(
+  resolved: 'GEMINI_API' | 'VERTEX_EXPRESS',
+): string {
+  return resolved === 'VERTEX_EXPRESS' ? 'Vertex AI Express' : 'Gemini API';
 }
 
 export function loadGeminiByokConfig(fallbackKey = ''): GeminiByokConfig {
@@ -62,6 +86,7 @@ export function loadGeminiByokConfig(fallbackKey = ''): GeminiByokConfig {
         return {
           apiKey: (parsed.apiKey ?? fallbackKey ?? '').trim(),
           model: normalizeModel(parsed.model),
+          mode: normalizeMode(parsed.mode),
         };
       }
     }
@@ -70,7 +95,8 @@ export function loadGeminiByokConfig(fallbackKey = ''): GeminiByokConfig {
   }
   return {
     apiKey: (fallbackKey ?? '').trim(),
-    model: 'gemini-2.5-flash',
+    model: DEFAULT_GEMINI_MODEL,
+    mode: 'AUTO',
   };
 }
 
@@ -78,6 +104,7 @@ export function saveGeminiByokConfig(config: GeminiByokConfig): void {
   const normalized: GeminiByokConfig = {
     apiKey: (config.apiKey ?? '').trim(),
     model: normalizeModel(config.model),
+    mode: normalizeMode(config.mode),
   };
   try {
     if (typeof localStorage !== 'undefined') {
@@ -109,7 +136,8 @@ export type GeminiErrorCode =
 export interface GeminiConnectionTestResult {
   ok: boolean;
   latencyMs: number;
-  model: GeminiAssistantModel;
+  model: string;
+  resolvedMode: 'GEMINI_API' | 'VERTEX_EXPRESS';
   message: string;
   errorCode?: GeminiErrorCode;
 }
@@ -118,13 +146,25 @@ export interface GeminiAssistantAnswer {
   ok: boolean;
   text: string;
   usedGemini: boolean;
-  model: GeminiAssistantModel;
+  model: string;
   errorCode?: GeminiErrorCode;
   errorMessage?: string;
   offlineFallbackText?: string;
 }
 
-function buildModelEndpoint(apiKey: string, model: GeminiAssistantModel): string {
+function sanitizeErrorText(text: string, apiKey: string): string {
+  const cleanKey = apiKey.trim();
+  if (!cleanKey) return text;
+  const encodedKey = encodeURIComponent(cleanKey);
+  return text.split(cleanKey).join('[CHAVE]').split(encodedKey).join('[CHAVE]');
+}
+
+function buildModelEndpoint(
+  apiKey: string,
+  model: string,
+  mode: GeminiApiMode = 'AUTO',
+): { endpoint: string; resolvedMode: 'GEMINI_API' | 'VERTEX_EXPRESS' } {
+  const cleanModel = normalizeModel(model);
   const encoded = encodeURIComponent(apiKey.trim());
   const isNative = Capacitor.isNativePlatform();
   const useLocalProxy =
@@ -133,23 +173,33 @@ function buildModelEndpoint(apiKey: string, model: GeminiAssistantModel): string
     (window.location.hostname === 'localhost' ||
       window.location.hostname === '127.0.0.1');
 
-  if (apiKey.trim().startsWith('AQ.')) {
+  const resolvedMode = resolveEffectiveGeminiMode(apiKey, mode);
+  if (resolvedMode === 'VERTEX_EXPRESS') {
     const base = useLocalProxy ? '/api/vertex-ai' : 'https://aiplatform.googleapis.com';
-    return `${base}/v1/publishers/google/models/${model}:generateContent?key=${encoded}`;
+    return {
+      resolvedMode,
+      endpoint: `${base}/v1/publishers/google/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encoded}`,
+    };
   }
   const base = useLocalProxy ? '/api/gemini-ai' : 'https://generativelanguage.googleapis.com';
-  return `${base}/v1beta/models/${model}:generateContent?key=${encoded}`;
+  return {
+    resolvedMode,
+    endpoint: `${base}/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encoded}`,
+  };
 }
 
 function classifyHttpError(
   status: number,
   rawBody: string,
+  cleanModel: string,
+  resolvedMode: 'GEMINI_API' | 'VERTEX_EXPRESS',
 ): { code: GeminiErrorCode; message: string } {
   const lower = rawBody.toLowerCase();
+  const modeLabel = formatGeminiModeLabel(resolvedMode);
   if (status === 429 || lower.includes('resource_exhausted') || lower.includes('quota')) {
     return {
       code: 'COTA_ATINGIDA',
-      message: 'Cota da API do Gemini atingida (HTTP 429). Aguarde alguns instantes ou verifique o limite da sua chave.',
+      message: `Cota atingida em ${modeLabel} (HTTP 429). Aguarde ou verifique o limite da chave.`,
     };
   }
   if (
@@ -161,18 +211,18 @@ function classifyHttpError(
   ) {
     return {
       code: 'CHAVE_INVALIDA',
-      message: 'Chave da API do Gemini inválida ou sem permissão (verifique se foi colada corretamente).',
+      message: `Chave inválida ou sem permissão em ${modeLabel} (HTTP ${status}). Verifique a chave e o modo.`,
     };
   }
   if (status === 404 || lower.includes('not found')) {
     return {
       code: 'MODELO_INDISPONIVEL',
-      message: 'Modelo não encontrado para esta chave. Tente selecionar gemini-2.5-flash.',
+      message: `Modelo "${cleanModel}" não encontrado em ${modeLabel} (HTTP 404). Verifique o nome do modelo.`,
     };
   }
   return {
     code: 'ERRO_API',
-    message: `Erro na API do Gemini (HTTP ${status}). Tente novamente.`,
+    message: `Erro na API ${modeLabel} (HTTP ${status}). Tente novamente.`,
   };
 }
 
@@ -188,18 +238,30 @@ interface GeminiResponsePayload {
 
 async function sendGeminiRequest(
   apiKey: string,
-  model: GeminiAssistantModel,
+  model: string,
   payload: Record<string, unknown>,
   timeoutMs = 20000,
+  mode: GeminiApiMode = 'AUTO',
 ): Promise<
-  | { ok: true; text: string }
-  | { ok: false; errorCode: GeminiErrorCode; message: string }
+  | { ok: true; text: string; resolvedMode: 'GEMINI_API' | 'VERTEX_EXPRESS'; model: string }
+  | {
+      ok: false;
+      errorCode: GeminiErrorCode;
+      message: string;
+      resolvedMode: 'GEMINI_API' | 'VERTEX_EXPRESS';
+      model: string;
+    }
 > {
   const cleanKey = apiKey.trim();
+  const cleanModel = normalizeModel(model);
+  const resolvedMode = resolveEffectiveGeminiMode(cleanKey, mode);
+
   if (!cleanKey) {
     return {
       ok: false,
       errorCode: 'SEM_CHAVE',
+      resolvedMode,
+      model: cleanModel,
       message: 'Nenhuma Gemini API Key configurada. Informe sua chave em "Configurar IA".',
     };
   }
@@ -207,11 +269,13 @@ async function sendGeminiRequest(
     return {
       ok: false,
       errorCode: 'SEM_INTERNET',
+      resolvedMode,
+      model: cleanModel,
       message: 'Sem conexão com a internet no momento.',
     };
   }
 
-  const endpoint = buildModelEndpoint(cleanKey, model);
+  const { endpoint } = buildModelEndpoint(cleanKey, cleanModel, mode);
   const isNative = Capacitor.isNativePlatform();
 
   try {
@@ -262,8 +326,14 @@ async function sendGeminiRequest(
     }
 
     if (status < 200 || status >= 300) {
-      const classified = classifyHttpError(status, rawText);
-      return { ok: false, errorCode: classified.code, message: classified.message };
+      const classified = classifyHttpError(status, rawText, cleanModel, resolvedMode);
+      return {
+        ok: false,
+        errorCode: classified.code,
+        resolvedMode,
+        model: cleanModel,
+        message: sanitizeErrorText(classified.message, cleanKey),
+      };
     }
 
     const aiText = parsed?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
@@ -271,57 +341,72 @@ async function sendGeminiRequest(
       return {
         ok: false,
         errorCode: 'ERRO_API',
+        resolvedMode,
+        model: cleanModel,
         message: 'A API respondeu sem texto útil. Reformule a pergunta e tente novamente.',
       };
     }
 
-    return { ok: true, text: aiText };
+    return { ok: true, text: aiText, resolvedMode, model: cleanModel };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err ?? '');
+    const msg = sanitizeErrorText(
+      err instanceof Error ? err.message : String(err ?? ''),
+      cleanKey,
+    );
     if (msg.toLowerCase().includes('abort') || msg.toLowerCase().includes('timeout')) {
       return {
         ok: false,
         errorCode: 'SEM_INTERNET',
-        message: 'Tempo esgotado ao contatar a API do Gemini. Verifique sua conexão.',
+        resolvedMode,
+        model: cleanModel,
+        message: 'Tempo esgotado ao contatar a API. Verifique sua conexão.',
       };
     }
     return {
       ok: false,
       errorCode: 'SEM_INTERNET',
-      message: 'Falha de rede ao acessar a API do Gemini. Verifique sua internet.',
+      resolvedMode,
+      model: cleanModel,
+      message: 'Falha de rede ou sem internet ao acessar a API.',
     };
   }
 }
 
 export async function testGeminiConnection(
   apiKey: string,
-  model: GeminiAssistantModel = 'gemini-2.5-flash',
+  model: string = DEFAULT_GEMINI_MODEL,
+  mode: GeminiApiMode = 'AUTO',
 ): Promise<GeminiConnectionTestResult> {
+  const cleanModel = normalizeModel(model);
   const started = Date.now();
   const res = await sendGeminiRequest(
     apiKey,
-    model,
+    cleanModel,
     {
       contents: [{ role: 'user', parts: [{ text: 'Responda apenas OK.' }] }],
       generationConfig: { temperature: 0, maxOutputTokens: 16 },
     },
     12000,
+    mode,
   );
   const latencyMs = Math.max(1, Date.now() - started);
+  const modeLabel = formatGeminiModeLabel(res.resolvedMode);
   if (res.ok) {
     return {
       ok: true,
       latencyMs,
-      model,
-      message: `Conexão OK com ${model} (${latencyMs} ms).`,
+      model: res.model,
+      resolvedMode: res.resolvedMode,
+      message: `Conexão OK • ${res.model} / ${modeLabel} (${latencyMs} ms)`,
     };
   }
   return {
     ok: false,
     latencyMs,
-    model,
+    model: res.model,
+    resolvedMode: res.resolvedMode,
     errorCode: res.errorCode,
-    message: res.message,
+    message: sanitizeErrorText(res.message, apiKey),
   };
 }
 
@@ -453,7 +538,8 @@ export interface AskFieldAssistantInput {
   question: string;
   history?: ChatMessage[];
   apiKey: string;
-  model: GeminiAssistantModel;
+  model: string;
+  mode?: GeminiApiMode;
   includeServiceContext: boolean;
   serviceContext?: ServiceContextInput;
 }
@@ -466,17 +552,19 @@ export async function askFieldTechnicalAssistant(
     history = [],
     apiKey,
     model,
+    mode = 'AUTO',
     includeServiceContext,
     serviceContext,
   } = input;
 
+  const cleanModel = normalizeModel(model);
   const fallback = searchLocalNormasFallback(question);
   const cleanKey = apiKey.trim();
   if (!cleanKey) {
     return {
       ok: false,
       usedGemini: false,
-      model,
+      model: cleanModel,
       errorCode: 'SEM_CHAVE',
       errorMessage: 'Configure sua Gemini API Key em "Configurar IA" para respostas inteligentes.',
       text: fallback,
@@ -512,12 +600,12 @@ export async function askFieldTechnicalAssistant(
     },
   };
 
-  const res = await sendGeminiRequest(cleanKey, model, payload, 25000);
+  const res = await sendGeminiRequest(cleanKey, cleanModel, payload, 25000, mode);
   if (res.ok) {
     return {
       ok: true,
       usedGemini: true,
-      model,
+      model: res.model,
       text: res.text,
     };
   }
@@ -525,7 +613,7 @@ export async function askFieldTechnicalAssistant(
   return {
     ok: false,
     usedGemini: false,
-    model,
+    model: res.model,
     errorCode: res.errorCode,
     errorMessage: res.message,
     text: fallback,
