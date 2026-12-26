@@ -68,6 +68,7 @@ import {
 } from './lib/voiceParser';
 import { classifyAiIntent } from './lib/aiIntentRouter';
 import { askCemigAssistant, getEnvGeminiApiKey } from './lib/cemigRag';
+import { loadGeminiByokConfig } from './lib/geminiAssistant';
 import {
   cleanBase64ToUint8Array,
   collectPruningSyncPhotoDescriptors,
@@ -561,18 +562,21 @@ export function App() {
     const bootRoutine = async () => {
       const existingSettings = await db.settings.get('default');
       const envKey = getEnvGeminiApiKey();
+      const byokKey = loadGeminiByokConfig('').apiKey;
       const hydratedSettings: AppSettings = existingSettings
         ? {
             ...existingSettings,
-            geminiApiKey: existingSettings.geminiApiKey?.trim()
-              ? existingSettings.geminiApiKey
-              : envKey,
+            geminiApiKey:
+              byokKey ||
+              (existingSettings.geminiApiKey?.trim()
+                ? existingSettings.geminiApiKey
+                : envKey),
             satelliteProvider: existingSettings.satelliteProvider ?? 'GOOGLE_HYBRID',
           }
         : {
             id: 'default',
             activeProjectId: '',
-            geminiApiKey: envKey,
+            geminiApiKey: byokKey || envKey,
             sunlightMode: false,
             contourIntervalM: 5,
             showContours: false,
@@ -4524,6 +4528,15 @@ export function App() {
           <AssistantPanel
             project={activeProject}
             points={points}
+            spans={spans}
+            prunings={prunings}
+            serviceDrops={serviceDrops}
+            fences={fences}
+            clearances={clearances}
+            highwayOccupations={highwayOccupations}
+            transmissionCrossings={transmissionCrossings}
+            photos={photos}
+            lastAuditReport={auditReport}
             messages={chatMessages}
             telemetry={initialTelemetryRef.current}
             settings={settings}
@@ -4532,6 +4545,13 @@ export function App() {
             onAddChatMessage={async (msg) => {
               await db.chatMessages.put(msg);
               setChatMessages((prev) => [...prev, msg]);
+            }}
+            onClearChatMessages={async () => {
+              await db.chatMessages
+                .where('projectId')
+                .equals(activeProject.id)
+                .delete();
+              setChatMessages([]);
             }}
             onExecuteVoiceCommand={handleExecuteVoiceVoiceWrapper(
               handleExecuteVoiceCommand,
