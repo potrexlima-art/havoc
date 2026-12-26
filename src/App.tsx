@@ -256,6 +256,7 @@ import type {
   ProjectCroquiSettings,
   ProjectRoadProfile,
   PruningRecord,
+  SatelliteProvider,
   ServiceDropRecord,
   ServiceModality,
   SpecialProjectFlags,
@@ -425,6 +426,10 @@ export function App() {
   const [rtkSimulatorOn, setRtkSimulatorOn] = useState(false);
   const [bleConn, setBleConn] = useState<BleNmeaConnection | null>(null);
   const [nmeaLog, setNmeaLog] = useState<string[]>([]);
+  const nmeaLogRef = useRef<string[]>([]);
+  const activeTabRef = useRef<MainTab>(activeTab);
+  activeTabRef.current = activeTab;
+  const pendingDriveOverviewRef = useRef<DriveSyncOverviewState | null>(null);
   const [isRecordingTrack, setIsRecordingTrack] = useState(false);
   const [activeTrackPoints, setActiveTrackPoints] = useState<TrackPoint[]>([]);
   const [toast, setToast] = useState('');
@@ -625,7 +630,21 @@ export function App() {
   // Google Drive offline-first subscriptions & silent session restore
   useEffect(() => {
     const unsubAuth = subscribeDriveAuth(setDriveAuth);
-    const unsubOverview = subscribeDriveSyncOverview(setDriveOverview);
+    const unsubOverview = subscribeDriveSyncOverview((next) => {
+      if (isAppInteracting()) {
+        pendingDriveOverviewRef.current = next;
+        runOrDeferAfterInteraction('drive-overview-ui', () => {
+          if (pendingDriveOverviewRef.current) {
+            const latest = pendingDriveOverviewRef.current;
+            pendingDriveOverviewRef.current = null;
+            setDriveOverview(latest);
+          }
+        });
+        return;
+      }
+      pendingDriveOverviewRef.current = null;
+      setDriveOverview(next);
+    });
     const unsubExport = subscribeExportedArtifact((artifact) => {
       if (getWifiClientDrivePauseState().paused) {
         showToast(getWifiClientBlockedMessage());
@@ -847,9 +866,20 @@ export function App() {
     }
   }, [rtkSimulatorOn, applyDeviceGpsSample]);
 
+  // Sync buffered NMEA log only when user opens FIELD tab (avoids root re-renders on Croqui/Map)
+  useEffect(() => {
+    if (activeTab === 'FIELD') {
+      setNmeaLog(nmeaLogRef.current);
+    }
+  }, [activeTab]);
+
   // Process incoming NMEA line
   const handleNmeaSentence = useCallback((sentence: string) => {
-    setNmeaLog((prev) => [sentence, ...prev].slice(0, 30));
+    const nextLog = [sentence, ...nmeaLogRef.current].slice(0, 30);
+    nmeaLogRef.current = nextLog;
+    if (activeTabRef.current === 'FIELD') {
+      setNmeaLog(nextLog);
+    }
     const parsed = parseNmeaSentence(sentence);
     if (!parsed || !parsed.validChecksum) return;
 
@@ -2491,6 +2521,7 @@ export function App() {
         (await db.projects.get(projectId));
       if (!target) return;
       const isolated = await loadIsolatedProjectData(target.id);
+      const latestOverview = getDriveSyncOverview();
       const report = runPreClosureAudit({
         project: target,
         points: isolated.points,
@@ -2502,14 +2533,14 @@ export function App() {
         clearances: isolated.clearances,
         highwayOccupations: isolated.highwayOccupations,
         transmissionCrossings: isolated.transmissionCrossings,
-        driveMeta: driveOverview.metas[target.id],
-        driveExportQueue: driveOverview.exportQueue,
-        hasRemoteEntry: driveOverview.catalog.some((c) => c.id === target.id),
+        driveMeta: latestOverview.metas[target.id],
+        driveExportQueue: latestOverview.exportQueue,
+        hasRemoteEntry: latestOverview.catalog.some((c) => c.id === target.id),
       });
       setAuditMode(mode);
       setAuditReport(report);
     },
-    [projects, driveOverview.metas, driveOverview.exportQueue, driveOverview.catalog],
+    [projects],
   );
 
   const handleCompleteService = useCallback(
@@ -3782,6 +3813,306 @@ export function App() {
     [points],
   );
 
+  const croquiHandlersRef = useRef({
+    onUpdateSatelliteProvider: (_prov: SatelliteProvider) => {},
+    onUpdateProjectCroquiSettings: (_patch: Partial<ProjectCroquiSettings>) => {},
+    onQuickVoiceCapture: () => {},
+    onAddSpan: async (_sp: NetworkSpan) => {},
+    onUpdateSpan: async (_sp: NetworkSpan) => {},
+    onDeleteSpan: async (_id: string) => {},
+    onAddFence: async (_fn: FenceRecord) => {},
+    onUpdateFence: async (_fn: FenceRecord) => {},
+    onDeleteFence: async (_id: string) => {},
+    onAddAnnotation: async (_ann: CroquiAnnotation) => {},
+    onUpdateAnnotation: async (_ann: CroquiAnnotation) => {},
+    onDeleteAnnotation: async (_id: string) => {},
+    onSelectPoint: (_pt: SurveyPoint) => {},
+    onCapturePointAt: (
+      _lat: number,
+      _lng: number,
+      _elev?: number,
+      _options?: {
+        fixQuality?: GnssFixQuality;
+        accuracyM?: number;
+        elevationSource?: ElevationSource;
+      },
+    ) => {},
+    onMovePoint: async (
+      _pointId: string,
+      _lat: number,
+      _lng: number,
+      _elev?: number,
+    ) => {},
+    onMovePruning: async (
+      _pruningId: string,
+      _lat: number,
+      _lng: number,
+      _elev?: number,
+    ) => {},
+    onCapturePruningAt: (_target: CapturedCoordTarget) => {},
+    onCaptureClearanceVertices: (_seed: ClearanceDraftSeed) => {},
+    onSaveCroquiSnapshot: (_png: string) => {},
+    onAddManualSketch: async (_sk: ManualSketchRecord) => {},
+    onUpdateManualSketch: async (_sk: ManualSketchRecord) => {},
+    onDeleteManualSketch: async (_id: string) => {},
+    onAddVectorDrawing: async (_stroke: VectorDrawingStroke) => {},
+    onDeleteVectorDrawing: async (_id: string) => {},
+    onAddTechnicalSection: async (_sec: TechnicalSectionRecord) => {},
+    onDeleteTechnicalSection: async (_id: string) => {},
+    onAddCemigBlock: async (_blk: PlacedCemigBlock) => {},
+    onUpdateCemigBlock: async (_blk: PlacedCemigBlock) => {},
+    onDeleteCemigBlock: async (_id: string) => {},
+    onUpdatePointBlockTransform: async (
+      _pointId: string,
+      _patch: Partial<SurveyPoint>,
+    ) => {},
+    onOpenClearance: () => {},
+  });
+
+  croquiHandlersRef.current = {
+    onUpdateSatelliteProvider: (prov) => void updateSettings({ satelliteProvider: prov }),
+    onUpdateProjectCroquiSettings: (patch) => void handleUpdateProjectCroquiSettings(patch),
+    onQuickVoiceCapture: () => void handleOpenQuickVoice(),
+    onAddSpan: async (sp) => {
+      await db.spans.put(sp);
+      setSpans((prev) => [...prev, sp]);
+      emitLocalDelta(
+        'CANVAS_UPDATE',
+        { entity: 'span', op: 'upsert', item: sp, updatedAt: Date.now() } satisfies CanvasUpdatePayload,
+        sp.projectId,
+      );
+    },
+    onUpdateSpan: async (sp) => {
+      await db.spans.put(sp);
+      setSpans((prev) => prev.map((s) => (s.id === sp.id ? sp : s)));
+      emitLocalDelta(
+        'CANVAS_UPDATE',
+        { entity: 'span', op: 'upsert', item: sp, updatedAt: Date.now() } satisfies CanvasUpdatePayload,
+        sp.projectId,
+      );
+      showToast('Condutores BT/MT do vão atualizados!');
+    },
+    onDeleteSpan: async (id) => {
+      await db.spans.delete(id);
+      setSpans((prev) => prev.filter((s) => s.id !== id));
+      emitLocalDelta('CANVAS_UPDATE', {
+        entity: 'span',
+        op: 'delete',
+        id,
+        updatedAt: Date.now(),
+      } satisfies CanvasUpdatePayload);
+    },
+    onAddFence: async (fn) => {
+      await db.fences.put(fn);
+      setFences((prev) => [...prev, fn]);
+      emitLocalDelta(
+        'CANVAS_UPDATE',
+        { entity: 'fence', op: 'upsert', item: fn, updatedAt: Date.now() } satisfies CanvasUpdatePayload,
+        fn.projectId,
+      );
+      showToast(`Cerca ${fn.wireCount}${fn.fenceType} lançada!`);
+    },
+    onUpdateFence: async (fn) => {
+      await db.fences.put(fn);
+      setFences((prev) => prev.map((f) => (f.id === fn.id ? fn : f)));
+      emitLocalDelta(
+        'CANVAS_UPDATE',
+        { entity: 'fence', op: 'upsert', item: fn, updatedAt: Date.now() } satisfies CanvasUpdatePayload,
+        fn.projectId,
+      );
+      showToast('Cerca atualizada!');
+    },
+    onDeleteFence: async (id) => {
+      await db.fences.delete(id);
+      setFences((prev) => prev.filter((f) => f.id !== id));
+      emitLocalDelta('CANVAS_UPDATE', {
+        entity: 'fence',
+        op: 'delete',
+        id,
+        updatedAt: Date.now(),
+      } satisfies CanvasUpdatePayload);
+    },
+    onAddAnnotation: async (ann) => {
+      await db.croquiAnnotations.put(ann);
+      setAnnotations((prev) => [...prev, ann]);
+      emitLocalDelta(
+        'CANVAS_UPDATE',
+        { entity: 'annotation', op: 'upsert', item: ann, updatedAt: Date.now() } satisfies CanvasUpdatePayload,
+        ann.projectId,
+      );
+    },
+    onUpdateAnnotation: handleUpdateAnnotation,
+    onDeleteAnnotation: async (id) => {
+      await db.croquiAnnotations.delete(id);
+      setAnnotations((prev) => prev.filter((a) => a.id !== id));
+      emitLocalDelta('CANVAS_UPDATE', {
+        entity: 'annotation',
+        op: 'delete',
+        id,
+        updatedAt: Date.now(),
+      } satisfies CanvasUpdatePayload);
+    },
+    onSelectPoint: (pt) => {
+      setEditingPoint(pt);
+      setCaptureLatLng(null);
+      setCaptureModalOpen(true);
+    },
+    onCapturePointAt: (lat, lng, elev, options) => {
+      setEditingPoint(null);
+      setCaptureLatLng({ lat, lng, elevation: elev, ...options });
+      setCaptureModalOpen(true);
+    },
+    onMovePoint: handleMovePoint,
+    onMovePruning: handleMovePruning,
+    onCapturePruningAt: handleCapturePruningAt,
+    onCaptureClearanceVertices: handleCaptureClearanceVertices,
+    onSaveCroquiSnapshot: (png) => setCroquiSnapshot(png),
+    onAddManualSketch: async (sk) => {
+      await db.manualSketches.put(sk);
+      setManualSketches((prev) => [...prev, sk]);
+      showToast(`Croqui manual "${sk.title}" vinculado!`);
+    },
+    onUpdateManualSketch: async (sk) => {
+      await db.manualSketches.put(sk);
+      setManualSketches((prev) => prev.map((x) => (x.id === sk.id ? sk : x)));
+    },
+    onDeleteManualSketch: async (id) => {
+      await db.manualSketches.delete(id);
+      setManualSketches((prev) => prev.filter((x) => x.id !== id));
+    },
+    onAddVectorDrawing: async (stroke) => {
+      await db.vectorDrawings.put(stroke);
+      setVectorDrawings((prev) => [...prev, stroke]);
+      emitLocalDelta(
+        'CANVAS_UPDATE',
+        { entity: 'vectorDrawing', op: 'upsert', item: stroke, updatedAt: Date.now() } satisfies CanvasUpdatePayload,
+        stroke.projectId,
+      );
+    },
+    onDeleteVectorDrawing: async (id) => {
+      await db.vectorDrawings.delete(id);
+      setVectorDrawings((prev) => prev.filter((v) => v.id !== id));
+      emitLocalDelta('CANVAS_UPDATE', {
+        entity: 'vectorDrawing',
+        op: 'delete',
+        id,
+        updatedAt: Date.now(),
+      } satisfies CanvasUpdatePayload);
+    },
+    onAddTechnicalSection: async (sec) => {
+      await db.technicalSections.put(sec);
+      setTechnicalSections((prev) => [...prev, sec]);
+      showToast(`${sec.label} gerado!`);
+    },
+    onDeleteTechnicalSection: async (id) => {
+      await db.technicalSections.delete(id);
+      setTechnicalSections((prev) => prev.filter((s) => s.id !== id));
+    },
+    onAddCemigBlock: async (blk) => {
+      await db.cemigBlocks.put(blk);
+      setCemigBlocks((prev) => [...prev, blk]);
+      emitLocalDelta(
+        'CANVAS_UPDATE',
+        { entity: 'cemigBlock', op: 'upsert', item: blk, updatedAt: Date.now() } satisfies CanvasUpdatePayload,
+        blk.projectId,
+      );
+      showToast(`Bloco ${blk.kind} inserido no croqui!`);
+    },
+    onUpdateCemigBlock: async (blk) => {
+      await db.cemigBlocks.put(blk);
+      setCemigBlocks((prev) => prev.map((b) => (b.id === blk.id ? blk : b)));
+      emitLocalDelta(
+        'CANVAS_UPDATE',
+        { entity: 'cemigBlock', op: 'upsert', item: blk, updatedAt: Date.now() } satisfies CanvasUpdatePayload,
+        blk.projectId,
+      );
+    },
+    onDeleteCemigBlock: async (id) => {
+      await db.cemigBlocks.delete(id);
+      setCemigBlocks((prev) => prev.filter((b) => b.id !== id));
+      emitLocalDelta('CANVAS_UPDATE', {
+        entity: 'cemigBlock',
+        op: 'delete',
+        id,
+        updatedAt: Date.now(),
+      } satisfies CanvasUpdatePayload);
+    },
+    onUpdatePointBlockTransform: async (pointId, patch) => {
+      const target = points.find((p) => p.id === pointId);
+      if (!target) return;
+      const updated: SurveyPoint = {
+        ...target,
+        ...patch,
+        updatedAt: new Date().toISOString(),
+      };
+      await db.points.put(updated);
+      setPoints((prev) => prev.map((p) => (p.id === pointId ? updated : p)));
+      emitLocalDelta('POINT_UPSERT', updated, updated.projectId);
+    },
+    onOpenClearance: () => {
+      setFieldSubTab('CLEARANCE');
+      setActiveTab('FIELD');
+    },
+  };
+
+  const croquiCallbacks = useMemo(
+    () => ({
+      onUpdateSatelliteProvider: (prov: SatelliteProvider) =>
+        croquiHandlersRef.current.onUpdateSatelliteProvider(prov),
+      onUpdateProjectCroquiSettings: (patch: Partial<ProjectCroquiSettings>) =>
+        croquiHandlersRef.current.onUpdateProjectCroquiSettings(patch),
+      onQuickVoiceCapture: () => croquiHandlersRef.current.onQuickVoiceCapture(),
+      onAddSpan: (sp: NetworkSpan) => croquiHandlersRef.current.onAddSpan(sp),
+      onUpdateSpan: (sp: NetworkSpan) => croquiHandlersRef.current.onUpdateSpan(sp),
+      onDeleteSpan: (id: string) => croquiHandlersRef.current.onDeleteSpan(id),
+      onAddFence: (fn: FenceRecord) => croquiHandlersRef.current.onAddFence(fn),
+      onUpdateFence: (fn: FenceRecord) => croquiHandlersRef.current.onUpdateFence(fn),
+      onDeleteFence: (id: string) => croquiHandlersRef.current.onDeleteFence(id),
+      onAddAnnotation: (ann: CroquiAnnotation) => croquiHandlersRef.current.onAddAnnotation(ann),
+      onUpdateAnnotation: (ann: CroquiAnnotation) => croquiHandlersRef.current.onUpdateAnnotation(ann),
+      onDeleteAnnotation: (id: string) => croquiHandlersRef.current.onDeleteAnnotation(id),
+      onSelectPoint: (pt: SurveyPoint) => croquiHandlersRef.current.onSelectPoint(pt),
+      onCapturePointAt: (
+        lat: number,
+        lng: number,
+        elev?: number,
+        options?: {
+          fixQuality?: GnssFixQuality;
+          accuracyM?: number;
+          elevationSource?: ElevationSource;
+        },
+      ) => croquiHandlersRef.current.onCapturePointAt(lat, lng, elev, options),
+      onMovePoint: (pointId: string, lat: number, lng: number, elev?: number) =>
+        croquiHandlersRef.current.onMovePoint(pointId, lat, lng, elev),
+      onMovePruning: (pruningId: string, lat: number, lng: number, elev?: number) =>
+        croquiHandlersRef.current.onMovePruning(pruningId, lat, lng, elev),
+      onCapturePruningAt: (target: CapturedCoordTarget) =>
+        croquiHandlersRef.current.onCapturePruningAt(target),
+      onCaptureClearanceVertices: (seed: ClearanceDraftSeed) =>
+        croquiHandlersRef.current.onCaptureClearanceVertices(seed),
+      onSaveCroquiSnapshot: (png: string) => croquiHandlersRef.current.onSaveCroquiSnapshot(png),
+      onAddManualSketch: (sk: ManualSketchRecord) => croquiHandlersRef.current.onAddManualSketch(sk),
+      onUpdateManualSketch: (sk: ManualSketchRecord) =>
+        croquiHandlersRef.current.onUpdateManualSketch(sk),
+      onDeleteManualSketch: (id: string) => croquiHandlersRef.current.onDeleteManualSketch(id),
+      onAddVectorDrawing: (stroke: VectorDrawingStroke) =>
+        croquiHandlersRef.current.onAddVectorDrawing(stroke),
+      onDeleteVectorDrawing: (id: string) => croquiHandlersRef.current.onDeleteVectorDrawing(id),
+      onAddTechnicalSection: (sec: TechnicalSectionRecord) =>
+        croquiHandlersRef.current.onAddTechnicalSection(sec),
+      onDeleteTechnicalSection: (id: string) =>
+        croquiHandlersRef.current.onDeleteTechnicalSection(id),
+      onAddCemigBlock: (blk: PlacedCemigBlock) => croquiHandlersRef.current.onAddCemigBlock(blk),
+      onUpdateCemigBlock: (blk: PlacedCemigBlock) =>
+        croquiHandlersRef.current.onUpdateCemigBlock(blk),
+      onDeleteCemigBlock: (id: string) => croquiHandlersRef.current.onDeleteCemigBlock(id),
+      onUpdatePointBlockTransform: (pointId: string, patch: Partial<SurveyPoint>) =>
+        croquiHandlersRef.current.onUpdatePointBlockTransform(pointId, patch),
+      onOpenClearance: () => croquiHandlersRef.current.onOpenClearance(),
+    }),
+    [],
+  );
+
   if (bootError) {
     return (
       <div className="h-screen w-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
@@ -4152,238 +4483,40 @@ export function App() {
             sunlightMode={settings.sunlightMode}
             tabletRamSaverMode={settings.tabletRamSaverMode ?? false}
             satelliteProvider={settings.satelliteProvider ?? 'GOOGLE_HYBRID'}
-            onUpdateSatelliteProvider={(prov) =>
-              void updateSettings({ satelliteProvider: prov })
-            }
-            onUpdateProjectCroquiSettings={(patch) =>
-              void handleUpdateProjectCroquiSettings(patch)
-            }
-            onQuickVoiceCapture={() => void handleOpenQuickVoice()}
+            onUpdateSatelliteProvider={croquiCallbacks.onUpdateSatelliteProvider}
+            onUpdateProjectCroquiSettings={croquiCallbacks.onUpdateProjectCroquiSettings}
+            onQuickVoiceCapture={croquiCallbacks.onQuickVoiceCapture}
             lastSpanTemplate={spans.length > 0 ? spans[spans.length - 1] : null}
             repeatLastSpanContinuous={repeatLastSpanContinuous}
             onToggleRepeatLastSpanContinuous={toggleRepeatLastSpanContinuous}
-            onAddSpan={async (sp) => {
-              await db.spans.put(sp);
-              setSpans((prev) => [...prev, sp]);
-              emitLocalDelta(
-                'CANVAS_UPDATE',
-                {
-                  entity: 'span',
-                  op: 'upsert',
-                  item: sp,
-                  updatedAt: Date.now(),
-                } satisfies CanvasUpdatePayload,
-                sp.projectId,
-              );
-            }}
-            onUpdateSpan={async (sp) => {
-              await db.spans.put(sp);
-              setSpans((prev) => prev.map((s) => (s.id === sp.id ? sp : s)));
-              emitLocalDelta(
-                'CANVAS_UPDATE',
-                {
-                  entity: 'span',
-                  op: 'upsert',
-                  item: sp,
-                  updatedAt: Date.now(),
-                } satisfies CanvasUpdatePayload,
-                sp.projectId,
-              );
-              showToast('Condutores BT/MT do vão atualizados!');
-            }}
-            onDeleteSpan={async (id) => {
-              await db.spans.delete(id);
-              setSpans((prev) => prev.filter((s) => s.id !== id));
-              emitLocalDelta('CANVAS_UPDATE', {
-                entity: 'span',
-                op: 'delete',
-                id,
-                updatedAt: Date.now(),
-              } satisfies CanvasUpdatePayload);
-            }}
-            onAddFence={async (fn) => {
-              await db.fences.put(fn);
-              setFences((prev) => [...prev, fn]);
-              emitLocalDelta(
-                'CANVAS_UPDATE',
-                {
-                  entity: 'fence',
-                  op: 'upsert',
-                  item: fn,
-                  updatedAt: Date.now(),
-                } satisfies CanvasUpdatePayload,
-                fn.projectId,
-              );
-              showToast(`Cerca ${fn.wireCount}${fn.fenceType} lançada!`);
-            }}
-            onUpdateFence={async (fn) => {
-              await db.fences.put(fn);
-              setFences((prev) => prev.map((f) => (f.id === fn.id ? fn : f)));
-              emitLocalDelta(
-                'CANVAS_UPDATE',
-                {
-                  entity: 'fence',
-                  op: 'upsert',
-                  item: fn,
-                  updatedAt: Date.now(),
-                } satisfies CanvasUpdatePayload,
-                fn.projectId,
-              );
-              showToast('Cerca atualizada!');
-            }}
-            onDeleteFence={async (id) => {
-              await db.fences.delete(id);
-              setFences((prev) => prev.filter((f) => f.id !== id));
-              emitLocalDelta('CANVAS_UPDATE', {
-                entity: 'fence',
-                op: 'delete',
-                id,
-                updatedAt: Date.now(),
-              } satisfies CanvasUpdatePayload);
-            }}
-            onAddAnnotation={async (ann) => {
-              await db.croquiAnnotations.put(ann);
-              setAnnotations((prev) => [...prev, ann]);
-              emitLocalDelta(
-                'CANVAS_UPDATE',
-                {
-                  entity: 'annotation',
-                  op: 'upsert',
-                  item: ann,
-                  updatedAt: Date.now(),
-                } satisfies CanvasUpdatePayload,
-                ann.projectId,
-              );
-            }}
-            onUpdateAnnotation={handleUpdateAnnotation}
-            onDeleteAnnotation={async (id) => {
-              await db.croquiAnnotations.delete(id);
-              setAnnotations((prev) => prev.filter((a) => a.id !== id));
-              emitLocalDelta('CANVAS_UPDATE', {
-                entity: 'annotation',
-                op: 'delete',
-                id,
-                updatedAt: Date.now(),
-              } satisfies CanvasUpdatePayload);
-            }}
-            onSelectPoint={(pt) => {
-              setEditingPoint(pt);
-              setCaptureLatLng(null);
-              setCaptureModalOpen(true);
-            }}
-            onCapturePointAt={(lat, lng, elev, options) => {
-              setEditingPoint(null);
-              setCaptureLatLng({ lat, lng, elevation: elev, ...options });
-              setCaptureModalOpen(true);
-            }}
-            onMovePoint={handleMovePoint}
-            onMovePruning={handleMovePruning}
-            onCapturePruningAt={handleCapturePruningAt}
-            onCaptureClearanceVertices={handleCaptureClearanceVertices}
-            onSaveCroquiSnapshot={(png) => setCroquiSnapshot(png)}
-            onAddManualSketch={async (sk) => {
-              await db.manualSketches.put(sk);
-              setManualSketches((prev) => [...prev, sk]);
-              showToast(`Croqui manual "${sk.title}" vinculado!`);
-            }}
-            onUpdateManualSketch={async (sk) => {
-              await db.manualSketches.put(sk);
-              setManualSketches((prev) =>
-                prev.map((x) => (x.id === sk.id ? sk : x)),
-              );
-            }}
-            onDeleteManualSketch={async (id) => {
-              await db.manualSketches.delete(id);
-              setManualSketches((prev) => prev.filter((x) => x.id !== id));
-            }}
-            onAddVectorDrawing={async (stroke) => {
-              await db.vectorDrawings.put(stroke);
-              setVectorDrawings((prev) => [...prev, stroke]);
-              emitLocalDelta(
-                'CANVAS_UPDATE',
-                {
-                  entity: 'vectorDrawing',
-                  op: 'upsert',
-                  item: stroke,
-                  updatedAt: Date.now(),
-                } satisfies CanvasUpdatePayload,
-                stroke.projectId,
-              );
-            }}
-            onDeleteVectorDrawing={async (id) => {
-              await db.vectorDrawings.delete(id);
-              setVectorDrawings((prev) => prev.filter((v) => v.id !== id));
-              emitLocalDelta('CANVAS_UPDATE', {
-                entity: 'vectorDrawing',
-                op: 'delete',
-                id,
-                updatedAt: Date.now(),
-              } satisfies CanvasUpdatePayload);
-            }}
-            onAddTechnicalSection={async (sec) => {
-              await db.technicalSections.put(sec);
-              setTechnicalSections((prev) => [...prev, sec]);
-              showToast(`${sec.label} gerado!`);
-            }}
-            onDeleteTechnicalSection={async (id) => {
-              await db.technicalSections.delete(id);
-              setTechnicalSections((prev) => prev.filter((s) => s.id !== id));
-            }}
-            onAddCemigBlock={async (blk) => {
-              await db.cemigBlocks.put(blk);
-              setCemigBlocks((prev) => [...prev, blk]);
-              emitLocalDelta(
-                'CANVAS_UPDATE',
-                {
-                  entity: 'cemigBlock',
-                  op: 'upsert',
-                  item: blk,
-                  updatedAt: Date.now(),
-                } satisfies CanvasUpdatePayload,
-                blk.projectId,
-              );
-              showToast(`Bloco ${blk.kind} inserido no croqui!`);
-            }}
-            onUpdateCemigBlock={async (blk) => {
-              await db.cemigBlocks.put(blk);
-              setCemigBlocks((prev) => prev.map((b) => (b.id === blk.id ? blk : b)));
-              emitLocalDelta(
-                'CANVAS_UPDATE',
-                {
-                  entity: 'cemigBlock',
-                  op: 'upsert',
-                  item: blk,
-                  updatedAt: Date.now(),
-                } satisfies CanvasUpdatePayload,
-                blk.projectId,
-              );
-            }}
-            onDeleteCemigBlock={async (id) => {
-              await db.cemigBlocks.delete(id);
-              setCemigBlocks((prev) => prev.filter((b) => b.id !== id));
-              emitLocalDelta('CANVAS_UPDATE', {
-                entity: 'cemigBlock',
-                op: 'delete',
-                id,
-                updatedAt: Date.now(),
-              } satisfies CanvasUpdatePayload);
-            }}
-            onUpdatePointBlockTransform={async (pointId, patch) => {
-              const target = points.find((p) => p.id === pointId);
-              if (!target) return;
-              const updated: SurveyPoint = {
-                ...target,
-                ...patch,
-                updatedAt: new Date().toISOString(),
-              };
-              await db.points.put(updated);
-              setPoints((prev) => prev.map((p) => (p.id === pointId ? updated : p)));
-              emitLocalDelta('POINT_UPSERT', updated, updated.projectId);
-            }}
-            onOpenClearance={() => {
-              setFieldSubTab('CLEARANCE');
-              setActiveTab('FIELD');
-            }}
+            onAddSpan={croquiCallbacks.onAddSpan}
+            onUpdateSpan={croquiCallbacks.onUpdateSpan}
+            onDeleteSpan={croquiCallbacks.onDeleteSpan}
+            onAddFence={croquiCallbacks.onAddFence}
+            onUpdateFence={croquiCallbacks.onUpdateFence}
+            onDeleteFence={croquiCallbacks.onDeleteFence}
+            onAddAnnotation={croquiCallbacks.onAddAnnotation}
+            onUpdateAnnotation={croquiCallbacks.onUpdateAnnotation}
+            onDeleteAnnotation={croquiCallbacks.onDeleteAnnotation}
+            onSelectPoint={croquiCallbacks.onSelectPoint}
+            onCapturePointAt={croquiCallbacks.onCapturePointAt}
+            onMovePoint={croquiCallbacks.onMovePoint}
+            onMovePruning={croquiCallbacks.onMovePruning}
+            onCapturePruningAt={croquiCallbacks.onCapturePruningAt}
+            onCaptureClearanceVertices={croquiCallbacks.onCaptureClearanceVertices}
+            onSaveCroquiSnapshot={croquiCallbacks.onSaveCroquiSnapshot}
+            onAddManualSketch={croquiCallbacks.onAddManualSketch}
+            onUpdateManualSketch={croquiCallbacks.onUpdateManualSketch}
+            onDeleteManualSketch={croquiCallbacks.onDeleteManualSketch}
+            onAddVectorDrawing={croquiCallbacks.onAddVectorDrawing}
+            onDeleteVectorDrawing={croquiCallbacks.onDeleteVectorDrawing}
+            onAddTechnicalSection={croquiCallbacks.onAddTechnicalSection}
+            onDeleteTechnicalSection={croquiCallbacks.onDeleteTechnicalSection}
+            onAddCemigBlock={croquiCallbacks.onAddCemigBlock}
+            onUpdateCemigBlock={croquiCallbacks.onUpdateCemigBlock}
+            onDeleteCemigBlock={croquiCallbacks.onDeleteCemigBlock}
+            onUpdatePointBlockTransform={croquiCallbacks.onUpdatePointBlockTransform}
+            onOpenClearance={croquiCallbacks.onOpenClearance}
           />
         )}
 

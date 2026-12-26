@@ -175,6 +175,10 @@ import {
   sampleSpanCurvePoints,
 } from '../lib/cemigCadGeometry';
 import {
+  areCroquiWorkspacePropsEqual,
+  buildPoleRenderMetaMap,
+} from '../lib/croquiRenderMemo';
+import {
   collectProjectLuminaireLegend,
   buildCroquiPoleBlockLines,
   formatCleanLuminaireBalloon,
@@ -1842,7 +1846,6 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       }
     };
   }, []);
-  const [isInteracting, setIsInteracting] = useState(false);
   const isInteractingRef = useRef(false);
   const setInteractingState = useCallback((active: boolean) => {
     if (isInteractingRef.current === active) return;
@@ -1857,7 +1860,16 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
         active ? 'true' : 'false',
       );
     }
-    setIsInteracting(active);
+    const interactingAttr = active ? 'true' : 'false';
+    const shapeAttr = active ? 'optimizeSpeed' : 'geometricPrecision';
+    if (svgRef.current) {
+      svgRef.current.setAttribute('data-interacting', interactingAttr);
+      svgRef.current.setAttribute('shape-rendering', shapeAttr);
+    }
+    if (mirrorSvgRef.current) {
+      mirrorSvgRef.current.setAttribute('data-interacting', interactingAttr);
+      mirrorSvgRef.current.setAttribute('shape-rendering', shapeAttr);
+    }
     if (active) beginAppInteraction();
     else endAppInteraction();
   }, []);
@@ -1960,6 +1972,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     startY: number;
     origEasting: number;
     origNorthing: number;
+    svgPerPxX: number;
+    svgPerPxY: number;
     moved: boolean;
   } | null>(null);
   const pruningDragRef = useRef<{
@@ -1969,6 +1983,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     startY: number;
     origEasting: number;
     origNorthing: number;
+    svgPerPxX: number;
+    svgPerPxY: number;
     moved: boolean;
   } | null>(null);
   const justDraggedPoleRef = useRef(false);
@@ -1981,6 +1997,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     startY: number;
     origEasting: number;
     origNorthing: number;
+    svgPerPxX: number;
+    svgPerPxY: number;
     moved: boolean;
   } | null>(null);
   const blockRotateRef = useRef<{
@@ -2036,6 +2054,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     origWorldOffsetY: number;
     baseWorldX: number;
     baseWorldY: number;
+    svgPerPxX: number;
+    svgPerPxY: number;
     activeSvgEl: SVGSVGElement | null;
     moved: boolean;
   } | null>(null);
@@ -2680,10 +2700,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       setSatLoading(false);
       return;
     }
-    if (isInteracting) return;
+    if (isInteractingRef.current) return;
     let cancelled = false;
 
     const timer = setTimeout(async () => {
+      if (isInteractingRef.current) return;
       setSatLoading(true);
       try {
         const specs = computeSatelliteTileGrid(
@@ -2717,7 +2738,6 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
   }, [
     basemapMode,
     layerVisibility.satellite,
-    isInteracting,
     satelliteProvider,
     points.length,
     project.utmZone,
@@ -2761,21 +2781,18 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
 
   const pointMap = useMemo(() => new Map(points.map((p) => [p.id, p])), [points]);
 
+  const poleRenderMetaMap = useMemo(
+    () => buildPoleRenderMetaMap(points),
+    [points],
+  );
+
+  // Angles in UTM plane are invariant to zoom/pan so CompositePoleAttachments stays memoized
   const poleSpanAnglesMap = useMemo(() => {
     const out = new Map<
       string,
       { angles: number[]; deadEndAngles: number[]; btAngle?: number }
     >();
-    const ptSvgCache = new Map<string, { x: number; y: number }>();
-    const getPos = (p: SurveyPoint) => {
-      const hit = ptSvgCache.get(p.id);
-      if (hit) return hit;
-      const pos = proj.toSvg(p.easting, p.northing);
-      ptSvgCache.set(p.id, pos);
-      return pos;
-    };
     for (const pt of points) {
-      const pPos = getPos(pt);
       const angles: number[] = [];
       const deadEndAngles: number[] = [];
       let btAngle: number | undefined;
@@ -2786,8 +2803,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
           ? pointMap.get(sp.toPointId) ?? sp.endCoord
           : pointMap.get(sp.fromPointId) ?? sp.startCoord;
         if (!otherCoord) continue;
-        const oPos = proj.toSvg(otherCoord.easting, otherCoord.northing);
-        const deg = (Math.atan2(oPos.y - pPos.y, oPos.x - pPos.x) * 180) / Math.PI;
+        const dE = otherCoord.easting - pt.easting;
+        const dN = otherCoord.northing - pt.northing;
+        const deg = (Math.atan2(-dN, dE) * 180) / Math.PI;
         angles.push(deg);
         const endMode = isStart ? sp.deadEndStart : sp.deadEndEnd;
         if ((endMode && endMode !== 'NONE') || pt.hasDeadEndArrows === true) {
@@ -2800,7 +2818,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       out.set(pt.id, { angles, deadEndAngles, btAngle });
     }
     return out;
-  }, [points, spans, pointMap, proj]);
+  }, [points, spans, pointMap]);
 
   // Anti-collision layout computation for pole & span labels
   const labelLayouts = useMemo(() => {
@@ -3060,8 +3078,11 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement('canvas');
-        const targetLongSide =
-          isInteractingRef.current || tabletRamSaverMode ? 1500 : 2200;
+        const targetLongSide = !notifyUser
+          ? 1200
+          : isInteractingRef.current || tabletRamSaverMode
+            ? 1500
+            : 2200;
         const longSide = Math.max(1, vbW, vbH);
         const exportScale = Math.min(3, Math.max(1.5, targetLongSide / longSide));
         canvas.width = Math.max(1, Math.round(vbW * exportScale));
@@ -3113,14 +3134,14 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
   );
 
   // Silent auto-snapshot so PDF/DOCX export always carries the active background & prunings
+  // Debounced at 2200ms and detached from pan/zoom to keep tablet gestures smooth.
   useEffect(() => {
-    if (isInteracting) return;
     const timer = setTimeout(() => {
+      if (isInteractingRef.current) return;
       renderCroquiToPng(false);
-    }, 850);
+    }, 2200);
     return () => clearTimeout(timer);
   }, [
-    isInteracting,
     basemapMode,
     satOpacity,
     satTiles,
@@ -3132,8 +3153,6 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     showPrunings,
     clearances,
     showClearances,
-    zoom,
-    panUtm,
     project.croquiSettings?.labelOffsets,
     labelScale,
     renderCroquiToPng,
@@ -3638,6 +3657,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
     const startWorld = eff.hasCustomOffset
       ? { worldOffsetX: eff.worldOffsetX, worldOffsetY: eff.worldOffsetY }
       : canvasDeltaToWorldOffset(defaultCanvasDx, defaultCanvasDy, proj.viewport);
+    const unitDelta = ownerSvg
+      ? clientDeltaToSvgDelta(ownerSvg, 1, 1, W, H)
+      : { dx: 1, dy: 1 };
     labelDragRef.current = {
       active: true,
       key,
@@ -3647,6 +3669,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       origWorldOffsetY: startWorld.worldOffsetY,
       baseWorldX,
       baseWorldY,
+      svgPerPxX: unitDelta.dx,
+      svgPerPxY: unitDelta.dy,
       activeSvgEl: ownerSvg,
       moved: false,
     };
@@ -4900,13 +4924,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
         blockDragRef.current.moved = true;
         setInteractingState(true);
       }
-      const { dx: dxSvg, dy: dySvg } = clientDeltaToSvgDelta(
-        svgEl,
-        dxPx,
-        dyPx,
-        W,
-        H,
-      );
+      const dxSvg = dxPx * blockDragRef.current.svgPerPxX;
+      const dySvg = dyPx * blockDragRef.current.svgPerPxY;
       dragOffsetRef.current = {
         dxSvg,
         dySvg,
@@ -4955,13 +4974,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
         labelDragRef.current.moved = true;
         setInteractingState(true);
       }
-      const { dx: dxSvg, dy: dySvg } = clientDeltaToSvgDelta(
-        svgEl,
-        dxPx,
-        dyPx,
-        W,
-        H,
-      );
+      const dxSvg = dxPx * labelDragRef.current.svgPerPxX;
+      const dySvg = dyPx * labelDragRef.current.svgPerPxY;
       const deltaWorld = canvasDeltaToWorldOffset(dxSvg, dySvg, proj.viewport);
       dragOffsetRef.current = {
         dxSvg,
@@ -5017,13 +5031,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
         poleDragRef.current.moved = true;
         setInteractingState(true);
       }
-      const { dx: dxSvg, dy: dySvg } = clientDeltaToSvgDelta(
-        svgEl,
-        dxPx,
-        dyPx,
-        W,
-        H,
-      );
+      const dxSvg = dxPx * poleDragRef.current.svgPerPxX;
+      const dySvg = dyPx * poleDragRef.current.svgPerPxY;
       dragOffsetRef.current = {
         dxSvg,
         dySvg,
@@ -5051,13 +5060,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
         pruningDragRef.current.moved = true;
         setInteractingState(true);
       }
-      const { dx: dxSvg, dy: dySvg } = clientDeltaToSvgDelta(
-        svgEl,
-        dxPx,
-        dyPx,
-        W,
-        H,
-      );
+      const dxSvg = dxPx * pruningDragRef.current.svgPerPxX;
+      const dySvg = dyPx * pruningDragRef.current.svgPerPxY;
       dragOffsetRef.current = {
         dxSvg,
         dySvg,
@@ -7502,12 +7506,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       {/* Interactive Georeferenced SVG Croqui Sheet */}
       <div
         ref={viewportContainerRef}
-        data-croqui-interacting={isInteracting ? 'true' : 'false'}
+        data-croqui-interacting="false"
         className={`relative flex-1 min-h-0 w-full h-full bg-slate-950 ${
           basemapMode === 'DUAL_SPLIT'
             ? 'overflow-auto p-1 grid grid-cols-1 lg:grid-cols-2 gap-1.5 items-stretch'
             : 'p-0 flex items-center justify-center overflow-hidden'
-        } ${isInteracting ? 'croqui-viewport-interacting' : ''}`}
+        }`}
         style={{
           backfaceVisibility: 'hidden',
           WebkitBackfaceVisibility: 'hidden',
@@ -7712,8 +7716,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
             <svg
               ref={svgRef}
               viewBox={`0 0 ${W} ${H}`}
-              data-interacting={isInteracting ? 'true' : 'false'}
-              shapeRendering={isInteracting ? 'optimizeSpeed' : 'geometricPrecision'}
+              data-interacting="false"
+              shapeRendering="geometricPrecision"
               onClick={handleSvgBackgroundClick}
               onDoubleClick={handleSvgDoubleClick}
               onMouseDown={(e) => {
@@ -7773,14 +7777,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
           </defs>
 
           <g clipPath="url(#croqui-draw-area)">
-            <g
-              ref={cameraLayerRef}
-              style={{
-                willChange: 'transform',
-                backfaceVisibility: 'hidden',
-                WebkitBackfaceVisibility: 'hidden',
-              }}
-            >
+            <g ref={cameraLayerRef}>
             {/* MODE 1: SATELLITE IMAGERY (1:1 Web Mercator Aligned) */}
             {isSatView &&
               layerVisibility.satellite &&
@@ -9464,8 +9461,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
               const effE = isDraggingThis ? draggingPolePos.easting : pt.easting;
               const effN = isDraggingThis ? draggingPolePos.northing : pt.northing;
               const { x, y } = proj.toSvg(effE, effN);
-              const symKind = resolvePoleSymbolKind(pt.status, pt.poleType);
-              const color = resolvePoleSymbolColor(symKind, pt.status);
+              const meta = poleRenderMetaMap.get(pt.id);
+              const symKind = meta?.symKind ?? resolvePoleSymbolKind(pt.status, pt.poleType);
+              const color = meta?.color ?? resolvePoleSymbolColor(symKind, pt.status);
               const angleVal = poleAngleValidations.get(pt.id);
               const isSelected = firstPoint?.id === pt.id;
               const layout = labelLayouts.poleLayouts.get(pt.id);
@@ -9489,6 +9487,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   onPointerDown={(ev) => {
                     if (tool !== 'SELECT' || !onMovePoint) return;
                     ev.stopPropagation();
+                    const unitDelta = svgRef.current
+                      ? clientDeltaToSvgDelta(svgRef.current, 1, 1, W, H)
+                      : { dx: 1, dy: 1 };
                     poleDragRef.current = {
                       active: true,
                       pointId: pt.id,
@@ -9496,6 +9497,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       startY: ev.clientY,
                       origEasting: pt.easting,
                       origNorthing: pt.northing,
+                      svgPerPxX: unitDelta.dx,
+                      svgPerPxY: unitDelta.dy,
                       moved: false,
                     };
                   }}
@@ -9729,10 +9732,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       const poleAlign: CroquiTextAlign = poleStyle.align ?? 'left';
                       const poleRot = poleStyle.rotation ?? 0;
                       const isPoleLblSelected = selectedLabelKey === `pole:${pt.id}`;
-                      const blockLines = buildCroquiPoleBlockLines(pt);
-                      const longest = Math.max(10, ...blockLines.map((l) => l.text.length));
-                      const boxW = Math.max(76, Math.min(118, longest * 5.0 + 10));
-                      const boxH = 5.5 + blockLines.length * 8.8;
+                      const blockLines = meta?.blockLines ?? buildCroquiPoleBlockLines(pt);
+                      const boxW = meta?.boxW ?? 76;
+                      const boxH = meta?.boxH ?? 5.5 + blockLines.length * 8.8;
                       const textX =
                         poleAlign === 'center'
                           ? boxW / 2
@@ -9828,7 +9830,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
 
                   {/* Draggable Curb / Road Alignment Clearance Callout (curb:<pointId>) */}
                   {(() => {
-                    const curbTag = formatPoleCurbClearanceTag(pt);
+                    const curbTag = meta?.curbTag;
                     if (!curbTag) return null;
                     const curbLbl = resolveLabelPosition(
                       effE,
@@ -9839,7 +9841,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                     );
                     const cx = curbLbl.dx;
                     const cy = curbLbl.dy;
-                    const tagW = Math.max(118, Math.min(240, curbTag.text.length * 6.2 + 16));
+                    const tagW = meta.curbTagW;
                     const tagCol = curbTag.isAlert ? '#F87171' : '#38BDF8';
                     return (
                       <g data-drag-target={`label-curb:${pt.id}`}>
@@ -9896,7 +9898,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   })()}
                   {/* Balão/Rótulo Arrastável da Luminária IP (Troca verde/vermelho ou NOVA/EXISTENTE padrão) */}
                   {(() => {
-                    const ipSwap = formatCroquiIpInterventionTags(pt);
+                    const ipSwap = meta?.ipSwap ?? null;
                     if (ipSwap) {
                       const lumLbl = resolveLabelPosition(
                         effE,
@@ -9907,11 +9909,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       );
                       const ix = lumLbl.dx;
                       const iy = lumLbl.dy;
-                      const longestSwap = Math.max(
-                        ipSwap.retirarText.length,
-                        ipSwap.instalarText.length,
-                      );
-                      const pillW = Math.max(76, Math.min(180, longestSwap * 5.0 + 16));
+                      const pillW = meta?.ipSwapW ?? 110;
                       const pillH = 24;
                       const ipStyle = getLabelStyle(`ip:${pt.id}`);
                       const ipRot = ipStyle.rotation ?? 0;
@@ -9988,7 +9986,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         </g>
                       );
                     }
-                    const lumInfo = formatCroquiLuminaireTag(pt);
+                    const lumInfo = meta?.lumInfo;
                     if (!lumInfo) return null;
                     const isNewIp = lumInfo.status === 'IMPLANTAR';
                     const lumColor = isNewIp
@@ -10007,7 +10005,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                     );
                     const ix = lumLbl.dx;
                     const iy = lumLbl.dy;
-                    const pillW = Math.max(48, Math.min(150, lumInfo.text.length * 5.0 + 10));
+                    const pillW = meta?.lumPillW ?? Math.max(48, Math.min(150, lumInfo.text.length * 5.0 + 10));
                     const ipStyle = getLabelStyle(`ip:${pt.id}`);
                     const ipAlign: CroquiTextAlign = ipStyle.align ?? 'center';
                     const ipRot = ipStyle.rotation ?? 0;
@@ -10306,6 +10304,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                     onPointerDown={(ev) => {
                       if (tool !== 'SELECT' || !onMovePruning) return;
                       ev.stopPropagation();
+                      const unitDelta = svgRef.current
+                        ? clientDeltaToSvgDelta(svgRef.current, 1, 1, W, H)
+                        : { dx: 1, dy: 1 };
                       pruningDragRef.current = {
                         active: true,
                         pruningId: pd.id,
@@ -10313,6 +10314,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         startY: ev.clientY,
                         origEasting: pd.easting,
                         origNorthing: pd.northing,
+                        svgPerPxX: unitDelta.dx,
+                        svgPerPxY: unitDelta.dy,
                         moved: false,
                       };
                     }}
@@ -10469,6 +10472,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   onPointerDown={(ev) => {
                     if (tool !== 'SELECT') return;
                     ev.stopPropagation();
+                    const unitDelta = svgRef.current
+                      ? clientDeltaToSvgDelta(svgRef.current, 1, 1, W, H)
+                      : { dx: 1, dy: 1 };
                     blockDragRef.current = {
                       active: true,
                       blockId: blk.id,
@@ -10476,6 +10482,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       startY: ev.clientY,
                       origEasting: blk.easting,
                       origNorthing: blk.northing,
+                      svgPerPxX: unitDelta.dx,
+                      svgPerPxY: unitDelta.dy,
                       moved: false,
                     };
                   }}
@@ -10604,6 +10612,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       onPointerDown={(ev) => {
                         if (tool !== 'SELECT') return;
                         ev.stopPropagation();
+                        const unitDelta = svgRef.current
+                          ? clientDeltaToSvgDelta(svgRef.current, 1, 1, W, H)
+                          : { dx: 1, dy: 1 };
                         labelDragRef.current = {
                           active: true,
                           key: ftLabelKey,
@@ -10613,6 +10624,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           baseWorldY: effN,
                           origWorldOffsetX: hasFtOffset ? ftOffX : (ftLblSvg.x - x) / proj.scalePxPerM,
                           origWorldOffsetY: hasFtOffset ? ftOffY : -(ftLblSvg.y - y) / proj.scalePxPerM,
+                          svgPerPxX: unitDelta.dx,
+                          svgPerPxY: unitDelta.dy,
                           activeSvgEl: svgRef.current,
                           moved: false,
                         };
@@ -10706,6 +10719,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       onPointerDown={(ev) => {
                         if (tool !== 'SELECT') return;
                         ev.stopPropagation();
+                        const unitDelta = svgRef.current
+                          ? clientDeltaToSvgDelta(svgRef.current, 1, 1, W, H)
+                          : { dx: 1, dy: 1 };
                         labelDragRef.current = {
                           active: true,
                           key: ncLblKey,
@@ -10719,6 +10735,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           origWorldOffsetY: hasNcOff
                             ? ncOffY
                             : -(ncLblSvg.y - my) / proj.scalePxPerM,
+                          svgPerPxX: unitDelta.dx,
+                          svgPerPxY: unitDelta.dy,
                           activeSvgEl: svgRef.current,
                           moved: false,
                         };
@@ -11271,8 +11289,8 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
             <svg
               ref={mirrorSvgRef}
               viewBox={`0 0 ${W} ${H}`}
-              data-interacting={isInteracting ? 'true' : 'false'}
-              shapeRendering={isInteracting ? 'optimizeSpeed' : 'geometricPrecision'}
+              data-interacting="false"
+              shapeRendering="geometricPrecision"
               onPointerDownCapture={(e) => {
                 pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
               }}
@@ -11313,14 +11331,7 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                 </pattern>
               </defs>
               <g clipPath="url(#croqui-draw-area-mirror)">
-                <g
-                  ref={mirrorCameraLayerRef}
-                  style={{
-                    willChange: 'transform',
-                    backfaceVisibility: 'hidden',
-                    WebkitBackfaceVisibility: 'hidden',
-                  }}
-                >
+                <g ref={mirrorCameraLayerRef}>
                 {gridStyle !== 'OFF' && (
                   <g pointerEvents="none">
                     {gridStyle === 'SUBTLE' && (
@@ -11657,8 +11668,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
 
                 {points.map((pt) => {
                   const { x, y } = proj.toSvg(pt.easting, pt.northing);
-                  const symKind = resolvePoleSymbolKind(pt.status, pt.poleType);
-                  const col = resolvePoleSymbolColor(symKind, pt.status);
+                  const meta = poleRenderMetaMap.get(pt.id);
+                  const symKind = meta?.symKind ?? resolvePoleSymbolKind(pt.status, pt.poleType);
+                  const col = meta?.color ?? resolvePoleSymbolColor(symKind, pt.status);
                   const layout = labelLayouts.poleLayouts.get(pt.id);
                   const poleLbl = resolveLabelPosition(
                     pt.easting,
@@ -11669,11 +11681,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                   );
                   const lx = poleLbl.dx;
                   const ly = poleLbl.dy;
-                  const curbTag = formatPoleCurbClearanceTag(pt);
+                  const curbTag = meta?.curbTag;
                   const curbLbl = curbTag
                     ? resolveLabelPosition(pt.easting, pt.northing, 14, 22, `curb:${pt.id}`)
                     : null;
-                  const lumInfo = formatCroquiLuminaireTag(pt);
+                  const ipSwap = meta?.ipSwap ?? null;
+                  const lumInfo = meta?.lumInfo;
                   const lumLbl = lumInfo
                     ? resolveLabelPosition(pt.easting, pt.northing, -32, -24, `ip:${pt.id}`)
                     : null;
@@ -11741,10 +11754,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           pointerEvents="none"
                         />
                         {(() => {
-                          const mPoleLines = buildCroquiPoleBlockLines(pt);
-                          const mLongest = Math.max(10, ...mPoleLines.map((l) => l.text.length));
-                          const mBoxW = Math.max(76, Math.min(118, mLongest * 5.0 + 10));
-                          const mBoxH = 5.5 + mPoleLines.length * 8.8;
+                          const mPoleLines = meta?.blockLines ?? buildCroquiPoleBlockLines(pt);
+                          const mBoxW = meta?.boxW ?? 76;
+                          const mBoxH = meta?.boxH ?? 5.5 + mPoleLines.length * 8.8;
                           const mPoleStyle = getLabelStyle(`pole:${pt.id}`);
                           const mPoleAlign: CroquiTextAlign = mPoleStyle.align ?? 'left';
                           const mPoleRot = mPoleStyle.rotation ?? 0;
@@ -11826,14 +11838,9 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                         })()}
                       </g>
                       {(() => {
-                        const ipSwap = formatCroquiIpInterventionTags(pt);
                         if (!ipSwap) return null;
                         const mSwapLbl = resolveLabelPosition(pt.easting, pt.northing, -32, -28, `ip:${pt.id}`);
-                        const longestSwap = Math.max(
-                          ipSwap.retirarText.length,
-                          ipSwap.instalarText.length,
-                        );
-                        const mSwapW = Math.max(76, Math.min(180, longestSwap * 5.0 + 16));
+                        const mSwapW = meta?.ipSwapW ?? 110;
                         const mSwapH = 24;
                         const mIpRot = getLabelStyle(`ip:${pt.id}`).rotation ?? 0;
                         return (
@@ -11884,14 +11891,14 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           </g>
                         );
                       })()}
-                      {!formatCroquiIpInterventionTags(pt) && lumInfo && lumLbl && (() => {
+                      {!ipSwap && lumInfo && lumLbl && (() => {
                         const isNewIp = lumInfo.status === 'IMPLANTAR';
                         const mLumCol = isNewIp
                           ? CAD_COLORS.RED
                           : lumInfo.status === 'EXISTENTE'
                             ? '#2563EB'
                             : resolveCadStatusColor(lumInfo.status);
-                        const mPillW = Math.max(48, Math.min(150, lumInfo.text.length * 5.0 + 10));
+                        const mPillW = meta?.lumPillW ?? Math.max(48, Math.min(150, lumInfo.text.length * 5.0 + 10));
                         const mIpStyle = getLabelStyle(`ip:${pt.id}`);
                         const mIpRot = mIpStyle.rotation ?? 0;
                         return (
@@ -13922,4 +13929,4 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
       )}
     </div>
   );
-});
+}, (prev, next) => areCroquiWorkspacePropsEqual(prev, next));

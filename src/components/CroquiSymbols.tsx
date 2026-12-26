@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { memo } from 'react';
 import type {
   CemigBlockKind,
   EquipmentSide,
@@ -299,13 +299,13 @@ interface CroquiSymbolProps {
 }
 
 /** Pétalas / Projetores de Iluminação Pública ancorados fora da borda externa do poste */
-export const IpSupportPetalsSymbol: React.FC<{
+export const IpSupportPetalsSymbol = memo<{
   supportType?: IpSupportType;
   color: string;
   status?: PoleStatus;
   isConcreted?: boolean;
   rotationDeg?: number;
-}> = ({ supportType, color, status, isConcreted = false, rotationDeg = 0 }) => {
+}>(({ supportType, color, status, isConcreted = false, rotationDeg = 0 }) => {
   const angles = computeIpPetalAngles(supportType);
   if (angles.length === 0) return null;
   const rInner = isConcreted
@@ -336,17 +336,17 @@ export const IpSupportPetalsSymbol: React.FC<{
       ))}
     </g>
   );
-};
+});
 
 /**
  * Simbologia vetorial de troca de Iluminação Pública (IP) ancorada fora do poste:
  * Verde (#16A34A) = Retirar | Vermelho (#EF4444) = Instalar | Azul (#2563EB) = Mantido.
  */
-export const IpInterventionCroquiSymbol: React.FC<{
+export const IpInterventionCroquiSymbol = memo<{
   mode: IpInterventionType;
   isConcreted?: boolean;
   rotationDeg?: number;
-}> = ({ mode, isConcreted = false, rotationDeg = 0 }) => {
+}>(({ mode, isConcreted = false, rotationDeg = 0 }) => {
   if (mode === 'MANTER') return null;
   const r0 = isConcreted ? 13.5 : 8.2;
   const rArm = r0 + 7.5;
@@ -447,9 +447,9 @@ export const IpInterventionCroquiSymbol: React.FC<{
       )}
     </g>
   );
-};
+});
 
-export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({
+export const CroquiSymbol = memo<CroquiSymbolProps>(({
   kind,
   scale = 1,
   rotationDeg = 0,
@@ -861,7 +861,7 @@ export const CroquiSymbol: React.FC<CroquiSymbolProps> = ({
         </g>
       );
   }
-};
+});
 
 // ============================================================================
 // CEMIG Equipment Vector Symbols: Estais, Transformador + Para-raios, Chaves
@@ -1149,7 +1149,7 @@ export const FenceLegendPreview: React.FC<{
   </g>
 );
 
-export const FenceSegmentSvg: React.FC<{
+export const FenceSegmentSvg = memo<{
   x1: number;
   y1: number;
   x2: number;
@@ -1160,7 +1160,7 @@ export const FenceSegmentSvg: React.FC<{
   labelBoxBg: string;
   showLabel?: boolean;
   onClick?: (e: React.MouseEvent<SVGGElement>) => void;
-}> = ({
+}>(({
   x1,
   y1,
   x2,
@@ -1301,7 +1301,7 @@ export const FenceSegmentSvg: React.FC<{
       )}
     </g>
   );
-};
+});
 
 interface LuminaireSymbolProps {
   label: string;
@@ -1810,13 +1810,13 @@ export const GroupedRemoTrafoAssembly: React.FC<{
   );
 };
 
-export const CompositePoleAttachments: React.FC<{
+export const CompositePoleAttachments = memo<{
   pt: SurveyPoint;
   color: string;
   spanAnglesDeg?: number[];
   deadEndAnglesDeg?: number[];
   btSectionSpanAngleDeg?: number;
-}> = ({ pt, spanAnglesDeg = [], deadEndAnglesDeg = [], btSectionSpanAngleDeg }) => {
+}>(({ pt, spanAnglesDeg = [], deadEndAnglesDeg = [], btSectionSpanAngleDeg }) => {
   const guyingAnchors = resolvePointGuyingAnchors(pt);
   const rot = pt.rotationDeg ?? pt.blockRotationDeg ?? 0;
   const trafoAxisDeg = rot - 90;
@@ -2068,13 +2068,13 @@ export const CompositePoleAttachments: React.FC<{
       )}
     </g>
   );
-};
+});
 
 /**
  * Unified vector renderer for all 22 CEMIG Library blocks (used both in
  * the Croqui "Blocos CEMIG" palette thumbnails and stamped on the sheet).
  */
-export const CemigBlockSymbol: React.FC<{
+export const CemigBlockSymbol = memo<{
   kind: CemigBlockKind;
   status: PoleStatus;
   label?: string;
@@ -2083,7 +2083,7 @@ export const CemigBlockSymbol: React.FC<{
   scale?: number;
   hideLabel?: boolean;
   parentRotationDeg?: number;
-}> = ({
+}>(({
   kind,
   status,
   label,
@@ -2359,4 +2359,4 @@ export const CemigBlockSymbol: React.FC<{
         )}
     </g>
   );
-};
+});
