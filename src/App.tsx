@@ -258,6 +258,7 @@ import type {
   PruningRecord,
   ServiceDropRecord,
   ServiceModality,
+  SpecialProjectFlags,
   SurveyPoint,
   SurveyorProfile,
   TechnicalSectionRecord,
@@ -301,6 +302,7 @@ export function App() {
     gpsEnabled: true,
   });
   const [servicesModalOpen, setServicesModalOpen] = useState(false);
+  const [initialEditServiceId, setInitialEditServiceId] = useState<string | null>(null);
   const [localSyncOpen, setLocalSyncOpen] = useState(false);
   const [driveSyncOpen, setDriveSyncOpen] = useState(false);
   const [driveAuth, setDriveAuth] = useState<DriveAuthState>(() => getDriveAuthState());
@@ -2402,6 +2404,7 @@ export function App() {
     name: string;
     serviceOrder: string;
     serviceModality?: ServiceModality;
+    specialProjects?: SpecialProjectFlags;
     municipality: string;
     municipalityManuallyEdited?: boolean;
     autoDetectedCity?: string;
@@ -2435,6 +2438,7 @@ export function App() {
       name: input.name,
       serviceOrder: input.serviceOrder,
       serviceModality: input.serviceModality ?? 'DISTRIBUICAO_CEMIG',
+      specialProjects: input.specialProjects,
       municipality: input.municipality,
       municipalityManuallyEdited: input.municipalityManuallyEdited,
       autoDetectedCity: input.autoDetectedCity,
@@ -2492,6 +2496,12 @@ export function App() {
         points: isolated.points,
         spans: isolated.spans,
         photos: isolated.photos,
+        prunings: isolated.prunings,
+        serviceDrops: isolated.serviceDrops,
+        fences: isolated.fences,
+        clearances: isolated.clearances,
+        highwayOccupations: isolated.highwayOccupations,
+        transmissionCrossings: isolated.transmissionCrossings,
         driveMeta: driveOverview.metas[target.id],
         driveExportQueue: driveOverview.exportQueue,
         hasRemoteEntry: driveOverview.catalog.some((c) => c.id === target.id),
@@ -2522,19 +2532,37 @@ export function App() {
         setDriveSyncOpen(true);
         return;
       }
-      const pt = await db.points.get(target.pointId);
+      if (target.kind === 'SERVICE_EDIT') {
+        setInitialEditServiceId(target.projectId);
+        setServicesModalOpen(true);
+        return;
+      }
+      if (target.kind === 'FIELD_TAB') {
+        if (target.subTab === 'DROPS') {
+          setSelectedDropPointId(target.pointId ?? null);
+        }
+        setFieldSubTab(target.subTab);
+        setActiveTab('FIELD');
+        return;
+      }
       if (target.kind === 'CROQUI_POINT') {
-        if (pt) {
-          setFocusLatLng({ lat: pt.lat, lng: pt.lng });
+        if (target.pointId) {
+          const pt = await db.points.get(target.pointId);
+          if (pt) {
+            setFocusLatLng({ lat: pt.lat, lng: pt.lng });
+          }
         }
         setActiveTab('CROQUI');
         return;
       }
-      if (target.kind === 'POINT_EDIT' && pt) {
-        setEditingPoint(pt);
-        setCaptureLatLng(null);
-        setCaptureModalOpen(true);
-        setActiveTab('POINTS');
+      if (target.kind === 'POINT_EDIT') {
+        const pt = await db.points.get(target.pointId);
+        if (pt) {
+          setEditingPoint(pt);
+          setCaptureLatLng(null);
+          setCaptureModalOpen(true);
+          setActiveTab('POINTS');
+        }
       }
     },
     [auditReport?.projectId, handleSelectProject],
@@ -2607,6 +2635,7 @@ export function App() {
       name: string;
       serviceOrder: string;
       serviceModality?: ServiceModality;
+      specialProjects?: SpecialProjectFlags;
       municipality: string;
       municipalityManuallyEdited?: boolean;
       autoDetectedCity?: string;
@@ -2630,6 +2659,7 @@ export function App() {
       name: patch.name,
       serviceOrder: patch.serviceOrder || undefined,
       serviceModality: patch.serviceModality ?? proj.serviceModality ?? 'DISTRIBUICAO_CEMIG',
+      specialProjects: patch.specialProjects,
       municipality: patch.municipality,
       municipalityManuallyEdited:
         patch.municipalityManuallyEdited ?? proj.municipalityManuallyEdited,
@@ -3896,6 +3926,8 @@ export function App() {
           onSelectProject={handleSelectProject}
           onCreateService={handleCreateServiceFromModal}
           onUpdateServiceHeader={handleUpdateServiceHeader}
+          initialEditProjectId={initialEditServiceId}
+          onClearInitialEditProjectId={() => setInitialEditServiceId(null)}
           onDuplicateService={handleDuplicateService}
           onDeleteService={handleDeleteService}
           onAuditService={(projectId) => runAuditForProject(projectId, 'AUDIT_ONLY')}
@@ -4866,6 +4898,8 @@ export function App() {
         onSelectProject={handleSelectProject}
         onCreateService={handleCreateServiceFromModal}
         onUpdateServiceHeader={handleUpdateServiceHeader}
+        initialEditProjectId={initialEditServiceId}
+        onClearInitialEditProjectId={() => setInitialEditServiceId(null)}
         onDuplicateService={handleDuplicateService}
         onDeleteService={handleDeleteService}
         onAuditService={(projectId) => runAuditForProject(projectId, 'AUDIT_ONLY')}

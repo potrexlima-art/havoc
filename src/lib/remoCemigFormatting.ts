@@ -1,6 +1,7 @@
 import type {
   CounterPoleTieType,
   GuyingAnchor,
+  IpInterventionType,
   LuminaireArmSize,
   NetworkSpan,
   PoleStatus,
@@ -343,6 +344,92 @@ export function formatCroquiLuminaireTag(
           ? 'IP RET: '
           : 'IP DESL: ';
   return { text: `${prefix}${base}`, status: effStatus };
+}
+
+export interface CroquiIpInterventionRenderSpec {
+  mode: Exclude<IpInterventionType, 'MANTER'>;
+  retirarText: string;
+  instalarText: string;
+}
+
+function formatCompactLuminaireLabel(
+  luminaireType?: string,
+  luminairePowerW?: number,
+  luminaireCode?: string,
+): string {
+  const cleanType = (luminaireType ?? '').trim();
+  if (cleanType) return cleanType;
+  if (luminairePowerW && luminairePowerW > 0) return `${Math.round(luminairePowerW)}W`;
+  const cleanCode = (luminaireCode ?? '').trim();
+  if (cleanCode) return cleanCode;
+  return 'IP';
+}
+
+/**
+ * Formata etiquetas duplas (verde retirar / vermelho instalar) para intervenções de troca
+ * de Iluminação Pública (IP) no Croqui. Retorna `null` para `MANTER` ou indefinido.
+ */
+export function formatCroquiIpInterventionTags(
+  pt: Pick<
+    SurveyPoint,
+    | 'ipInterventionType'
+    | 'luminaireType'
+    | 'luminairePowerW'
+    | 'luminaireCode'
+    | 'luminaireArm'
+    | 'luminaireArmSize'
+    | 'luminaireNewType'
+    | 'luminaireNewPowerW'
+    | 'luminaireNewCode'
+    | 'luminaireNewArm'
+    | 'luminaireNewArmSize'
+  >,
+): CroquiIpInterventionRenderSpec | null {
+  const mode = pt.ipInterventionType;
+  if (!mode || mode === 'MANTER') return null;
+
+  const existLum = formatCompactLuminaireLabel(
+    pt.luminaireType,
+    pt.luminairePowerW,
+    pt.luminaireCode,
+  );
+  const newLum = formatCompactLuminaireLabel(
+    pt.luminaireNewType,
+    pt.luminaireNewPowerW,
+    pt.luminaireNewCode,
+  );
+  const existArm = resolveLuminaireArmCode({
+    luminaireArmSize: pt.luminaireArmSize,
+    luminaireArm: pt.luminaireArm,
+    luminaireCode: pt.luminaireCode,
+  });
+  const newArm =
+    pt.luminaireNewArmSize ??
+    resolveLuminaireArmCode({
+      luminaireArmSize: undefined,
+      luminaireArm: pt.luminaireNewArm,
+      luminaireCode: pt.luminaireNewCode,
+    });
+
+  if (mode === 'TROCA_LUMINARIA') {
+    return {
+      mode,
+      retirarText: `RET LUM: ${existLum}`,
+      instalarText: `INST LUM: ${newLum}`,
+    };
+  }
+  if (mode === 'TROCA_BRACO') {
+    return {
+      mode,
+      retirarText: `RET BRAÇO: ${existArm}`,
+      instalarText: `INST BRAÇO: ${newArm}`,
+    };
+  }
+  return {
+    mode,
+    retirarText: `RET IP: ${existLum} ${existArm}`,
+    instalarText: `INST IP: ${newLum} ${newArm}`,
+  };
 }
 
 /**

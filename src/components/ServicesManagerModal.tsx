@@ -21,7 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatServiceDataSizeMb } from '../lib/formatSize';
-import type { Project, ServiceModality, SurveyorProfile } from '../types/models';
+import type { Project, ServiceModality, SpecialProjectFlags, SurveyorProfile } from '../types/models';
 import type {
   DriveCatalogEntry,
   DriveExportQueueRecord,
@@ -60,6 +60,7 @@ interface ServicesManagerModalProps {
     utmZone: number;
     responsibleName: string;
     serviceModality: ServiceModality;
+    specialProjects?: SpecialProjectFlags;
   }) => Promise<void>;
   onUpdateServiceHeader: (
     project: Project,
@@ -73,8 +74,11 @@ interface ServicesManagerModalProps {
       utmZone: number;
       responsibleName: string;
       serviceModality: ServiceModality;
+      specialProjects?: SpecialProjectFlags;
     },
   ) => Promise<void>;
+  initialEditProjectId?: string | null;
+  onClearInitialEditProjectId?: () => void;
   onDuplicateService: (projectId: string) => Promise<void>;
   onDeleteService: (projectId: string) => Promise<void>;
   onCompleteService?: (projectId: string) => Promise<void>;
@@ -106,6 +110,8 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
   onSelectProject,
   onCreateService,
   onUpdateServiceHeader,
+  initialEditProjectId = null,
+  onClearInitialEditProjectId,
   onDuplicateService,
   onDeleteService,
   onCompleteService,
@@ -148,6 +154,7 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
   );
   const [serviceModality, setServiceModality] =
     useState<ServiceModality>('DISTRIBUICAO_CEMIG');
+  const [specialProjects, setSpecialProjects] = useState<SpecialProjectFlags>({});
 
   const reloadSummaries = async () => {
     const list = await getAllProjectSummaries();
@@ -159,6 +166,15 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
       void reloadSummaries();
     }
   }, [isOpen, activeProjectId]);
+
+  useEffect(() => {
+    if (!isOpen || !initialEditProjectId || summaries.length === 0) return;
+    const found = summaries.find((s) => s.project.id === initialEditProjectId)?.project;
+    if (found) {
+      startEdit(found);
+      onClearInitialEditProjectId?.();
+    }
+  }, [isOpen, initialEditProjectId, summaries, onClearInitialEditProjectId]);
 
   if (!isOpen) return null;
 
@@ -213,6 +229,7 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
     setUtmZone(23);
     setResponsibleName(defaultSurveyor?.fullName ?? '');
     setServiceModality('DISTRIBUICAO_CEMIG');
+    setSpecialProjects({});
     setShowCreateForm(true);
     void detectCityFromGps(false);
   };
@@ -233,11 +250,18 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
       proj.surveyor?.fullName ?? proj.responsibleEngineer ?? '',
     );
     setServiceModality(proj.serviceModality ?? 'DISTRIBUICAO_CEMIG');
+    setSpecialProjects({ ...(proj.specialProjects ?? {}) });
   };
 
   const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+    const normalizedSpecialProjects: SpecialProjectFlags = {};
+    if (specialProjects.travessiaDerDnit) normalizedSpecialProjects.travessiaDerDnit = true;
+    if (specialProjects.travessiaLt) normalizedSpecialProjects.travessiaLt = true;
+    if (specialProjects.ferrovia) normalizedSpecialProjects.ferrovia = true;
+    if (specialProjects.prordr) normalizedSpecialProjects.prordr = true;
+    if (specialProjects.padraoOutros) normalizedSpecialProjects.padraoOutros = true;
     const payload = {
       name: name.trim(),
       serviceOrder: serviceOrder.trim(),
@@ -248,6 +272,10 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
       utmZone,
       responsibleName: responsibleName.trim(),
       serviceModality,
+      specialProjects:
+        Object.keys(normalizedSpecialProjects).length > 0
+          ? normalizedSpecialProjects
+          : undefined,
     };
 
     if (editingProj) {
@@ -534,6 +562,54 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                     </button>
                   </div>
                 </div>
+                <div className="sm:col-span-2">
+                  <label className="text-[11px] font-semibold opacity-75">
+                    Projetos Especiais (opcional)
+                  </label>
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        ['travessiaDerDnit', 'Travessia DER/DNIT'],
+                        ['travessiaLt', 'Travessia LT'],
+                        ['ferrovia', 'Ferrovia'],
+                        ['prordr', 'PRORDR'],
+                        ['padraoOutros', 'Padrão / Outros'],
+                      ] as Array<[keyof SpecialProjectFlags, string]>
+                    ).map(([flagKey, label]) => {
+                      const active = Boolean(specialProjects[flagKey]);
+                      return (
+                        <button
+                          key={flagKey}
+                          type="button"
+                          onClick={() =>
+                            setSpecialProjects((prev) => ({
+                              ...prev,
+                              [flagKey]: !prev[flagKey],
+                            }))
+                          }
+                          aria-pressed={active}
+                          className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 transition ${
+                            active
+                              ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                              : 'border-slate-700 bg-slate-950/70 text-slate-300'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block w-3 h-3 rounded-sm border ${
+                              active
+                                ? 'bg-amber-400 border-amber-300'
+                                : 'border-slate-500'
+                            }`}
+                          />
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-1 text-[10px] opacity-70">
+                    Marcar Travessia DER/DNIT, LT, Ferrovia ou PRORDR habilita as verificações de PRORDR e travessias no Auditor Pré-Fechamento.
+                  </p>
+                </div>
               </div>
 
               <div className="flex justify-end gap-2 pt-1">
@@ -682,6 +758,24 @@ export const ServicesManagerModal: React.FC<ServicesManagerModalProps> = ({
                               Drive pausado (enviado pelo host)
                             </span>
                           )}
+                          {(
+                            [
+                              ['travessiaDerDnit', 'DER/DNIT'],
+                              ['travessiaLt', 'LT'],
+                              ['ferrovia', 'Ferrovia'],
+                              ['prordr', 'PRORDR'],
+                              ['padraoOutros', 'Padrão/Outros'],
+                            ] as Array<[keyof SpecialProjectFlags, string]>
+                          )
+                            .filter(([k]) => Boolean(project.specialProjects?.[k]))
+                            .map(([k, badgeText]) => (
+                              <span
+                                key={`sp-${project.id}-${k}`}
+                                className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-500/15 border-amber-500/45 text-amber-300"
+                              >
+                                {badgeText}
+                              </span>
+                            ))}
                         </div>
                         <p className="text-[11px] opacity-80 mt-0.5">
                           {project.municipality} • {project.concessionaire} • UTM{' '}

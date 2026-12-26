@@ -1,6 +1,7 @@
 import type {
   CrossarmCondition,
   CurbAlignment,
+  IpInterventionType,
   IpSupportType,
   LuminaireArmSize,
   NetworkSpan,
@@ -37,6 +38,13 @@ export interface PoleReplicationTemplate {
   luminaireArm?: string;
   luminaireArmSize?: LuminaireArmSize;
   luminaireStatus?: PoleStatus;
+  ipInterventionType?: IpInterventionType;
+  luminaireNewType?: string;
+  luminaireNewModel?: string;
+  luminaireNewPowerW?: number;
+  luminaireNewArm?: string;
+  luminaireNewArmSize?: LuminaireArmSize;
+  luminaireNewCode?: string;
   ipLuminaireQty?: number;
   physicalCondition?: PolePhysicalCondition;
   crossarmCondition?: CrossarmCondition;
@@ -72,6 +80,13 @@ export function extractPoleReplicationTemplate(
     luminaireArm: pt.luminaireArm,
     luminaireArmSize: pt.luminaireArmSize,
     luminaireStatus: pt.luminaireStatus,
+    ipInterventionType: pt.ipInterventionType,
+    luminaireNewType: pt.luminaireNewType,
+    luminaireNewModel: pt.luminaireNewModel,
+    luminaireNewPowerW: pt.luminaireNewPowerW,
+    luminaireNewArm: pt.luminaireNewArm,
+    luminaireNewArmSize: pt.luminaireNewArmSize,
+    luminaireNewCode: pt.luminaireNewCode,
     ipLuminaireQty: pt.ipLuminaireQty,
     physicalCondition: pt.physicalCondition,
     crossarmCondition: pt.crossarmCondition,

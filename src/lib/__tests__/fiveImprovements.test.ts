@@ -283,8 +283,8 @@ describe('5 Melhorias Pontuais do Havoc', () => {
     it('retorna isClean = true quando não há nenhuma pendência', () => {
       const project = makeBaseProject();
       const points = [
-        makePoint({ id: 'p1', code: 'PT-001', sequenceNumber: 1, photos: [{ id: 'f1', fileName: 'PT-001.jpg', relativePath: 'p', timestamp: '', lat: -19.92, lng: -43.94 }] }),
-        makePoint({ id: 'p2', code: 'PT-002', sequenceNumber: 2, photos: [{ id: 'f2', fileName: 'PT-002.jpg', relativePath: 'p', timestamp: '', lat: -19.92, lng: -43.94 }] }),
+        makePoint({ id: 'p1', code: 'PT-001', sequenceNumber: 1, structureBt: 'SI-1', easting: 610000, northing: 7796000, photos: [{ id: 'f1', fileName: 'PT-001.jpg', relativePath: 'p', timestamp: '', lat: -19.92, lng: -43.94 }] }),
+        makePoint({ id: 'p2', code: 'PT-002', sequenceNumber: 2, structureBt: 'SI-1', easting: 610030, northing: 7796000, lng: -43.9397, photos: [{ id: 'f2', fileName: 'PT-002.jpg', relativePath: 'p', timestamp: '', lat: -19.92, lng: -43.9397 }] }),
       ];
       const spans = [
         {

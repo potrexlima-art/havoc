@@ -24,6 +24,20 @@ export type IpSupportType =
   | 'CHICOTE_DUPLO'
   | 'CHICOTE_TRIPLO';
 
+export type IpInterventionType =
+  | 'MANTER'
+  | 'TROCA_LUMINARIA'
+  | 'TROCA_BRACO'
+  | 'TROCA_AMBOS';
+
+export interface SpecialProjectFlags {
+  travessiaDerDnit?: boolean;
+  travessiaLt?: boolean;
+  ferrovia?: boolean;
+  prordr?: boolean;
+  padraoOutros?: boolean;
+}
+
 export type LuminaireArmSize =
   | 'C'
   | 'M'
@@ -242,6 +256,7 @@ export interface Project {
   serviceOrder?: string;
   serviceStatus?: 'em_andamento' | 'concluido';
   serviceModality?: ServiceModality;
+  specialProjects?: SpecialProjectFlags;
   driveFolderId?: string;
   originDeviceName?: string;
   isSharedSession?: boolean;
@@ -413,6 +428,13 @@ export interface SurveyPoint {
   luminaireStatus?: PoleStatus;
   luminaireArm?: string; // e.g. "Braço Curto (C)", "Braço Médio (M)", "Braço Longo (L)", "Suporte S1".."Suporte S4", "Chicote"
   luminaireArmSize?: LuminaireArmSize;
+  ipInterventionType?: IpInterventionType;
+  luminaireNewType?: string;
+  luminaireNewModel?: string;
+  luminaireNewPowerW?: number;
+  luminaireNewArm?: string;
+  luminaireNewArmSize?: LuminaireArmSize;
+  luminaireNewCode?: string;
   steelPoleBase?: 'ENGASTADA' | 'FLANGEADA' | 'NAO_SE_APLICA';
   ornamentalModel?: string;
   ipSupportType?: IpSupportType;

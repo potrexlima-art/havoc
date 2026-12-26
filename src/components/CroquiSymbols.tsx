@@ -5,6 +5,7 @@ import type {
   FenceRecord,
   FenceType,
   GuyWireType,
+  IpInterventionType,
   IpSupportType,
   PoleStatus,
   PoleType,
@@ -333,6 +334,117 @@ export const IpSupportPetalsSymbol: React.FC<{
           )}
         </g>
       ))}
+    </g>
+  );
+};
+
+/**
+ * Simbologia vetorial de troca de Iluminação Pública (IP) ancorada fora do poste:
+ * Verde (#16A34A) = Retirar | Vermelho (#EF4444) = Instalar | Azul (#2563EB) = Mantido.
+ */
+export const IpInterventionCroquiSymbol: React.FC<{
+  mode: IpInterventionType;
+  isConcreted?: boolean;
+  rotationDeg?: number;
+}> = ({ mode, isConcreted = false, rotationDeg = 0 }) => {
+  if (mode === 'MANTER') return null;
+  const r0 = isConcreted ? 13.5 : 8.2;
+  const rArm = r0 + 7.5;
+  const rTip = rArm + 4.4;
+
+  const drawHead = (
+    cx: number,
+    cy: number,
+    stroke: string,
+    fill: string,
+    withX: boolean,
+  ) => (
+    <g transform={`translate(${cx},${cy})`}>
+      <polygon
+        points="0,-2.4 5.2,-3.8 5.2,3.8 0,2.4"
+        fill={fill}
+        stroke={stroke}
+        strokeWidth={1.25}
+        strokeLinejoin="round"
+      />
+      {withX && (
+        <g stroke={CAD_COLORS.GREEN} strokeWidth={1.2} strokeLinecap="round">
+          <line x1={-0.6} y1={-3.8} x2={5.8} y2={3.8} />
+          <line x1={-0.6} y1={3.8} x2={5.8} y2={-3.8} />
+        </g>
+      )}
+    </g>
+  );
+
+  return (
+    <g
+      data-ip-intervention={mode}
+      transform={rotationDeg !== 0 ? `rotate(${rotationDeg})` : undefined}
+      pointerEvents="none"
+    >
+      {mode === 'TROCA_LUMINARIA' && (
+        <>
+          <line x1={r0} y1={0} x2={rArm} y2={0} stroke={CAD_COLORS.BLUE} strokeWidth={1.6} />
+          <g transform={`translate(${rArm}, -4.2)`}>
+            {drawHead(0, 0, CAD_COLORS.GREEN, `${CAD_COLORS.GREEN}22`, true)}
+          </g>
+          <g transform={`translate(${rArm}, 4.2)`}>
+            {drawHead(0, 0, CAD_COLORS.RED, `${CAD_COLORS.RED}40`, false)}
+          </g>
+        </>
+      )}
+      {mode === 'TROCA_BRACO' && (
+        <>
+          <line
+            x1={r0}
+            y1={-3.0}
+            x2={rArm}
+            y2={-3.0}
+            stroke={CAD_COLORS.GREEN}
+            strokeWidth={1.6}
+            strokeDasharray="2.6 1.5"
+          />
+          <g stroke={CAD_COLORS.GREEN} strokeWidth={1.15} strokeLinecap="round">
+            <line x1={r0 + 2.2} y1={-5.0} x2={r0 + 5.2} y2={-1.0} />
+            <line x1={r0 + 2.2} y1={-1.0} x2={r0 + 5.2} y2={-5.0} />
+          </g>
+          <line
+            x1={r0}
+            y1={3.0}
+            x2={rArm}
+            y2={3.0}
+            stroke={CAD_COLORS.RED}
+            strokeWidth={2.0}
+          />
+          <g transform={`translate(${rArm}, 0)`}>
+            {drawHead(0, 0, CAD_COLORS.BLUE, `${CAD_COLORS.BLUE}22`, false)}
+          </g>
+          <circle cx={rTip + 1.2} cy={3.0} r={1.0} fill={CAD_COLORS.RED} />
+        </>
+      )}
+      {mode === 'TROCA_AMBOS' && (
+        <>
+          <line
+            x1={r0}
+            y1={-4.6}
+            x2={rArm}
+            y2={-4.6}
+            stroke={CAD_COLORS.GREEN}
+            strokeWidth={1.6}
+            strokeDasharray="2.6 1.5"
+          />
+          {drawHead(rArm, -4.6, CAD_COLORS.GREEN, `${CAD_COLORS.GREEN}22`, true)}
+          <line
+            x1={r0}
+            y1={4.6}
+            x2={rArm}
+            y2={4.6}
+            stroke={CAD_COLORS.RED}
+            strokeWidth={2.0}
+          />
+          {drawHead(rArm, 4.6, CAD_COLORS.RED, `${CAD_COLORS.RED}40`, false)}
+        </>
+      )}
     </g>
   );
 };

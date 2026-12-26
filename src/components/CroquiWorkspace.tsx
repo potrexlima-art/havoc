@@ -142,6 +142,7 @@ import {
   CemigBlockSymbol,
   CompositePoleAttachments,
   CroquiSymbol,
+  IpInterventionCroquiSymbol,
   CAD_COLORS,
   FenceLegendPreview,
   FenceSegmentSvg,
@@ -178,6 +179,7 @@ import {
   buildCroquiPoleBlockLines,
   formatCleanLuminaireBalloon,
   formatCounterPoleTieLabel,
+  formatCroquiIpInterventionTags,
   formatCroquiLuminaireTag,
   formatPointBtStructureLabel,
   formatPointMtStructureLabel,
@@ -9566,6 +9568,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                               : 0)
                       }
                     />
+                    {pt.ipInterventionType && pt.ipInterventionType !== 'MANTER' && (
+                      <IpInterventionCroquiSymbol
+                        mode={pt.ipInterventionType}
+                        isConcreted={pt.isConcreted}
+                      />
+                    )}
 
                     {pt.poleType !== 'PONTO_TOPOGRAFICO' && (
                       <CompositePoleAttachments
@@ -9886,8 +9894,100 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                       </g>
                     );
                   })()}
-                  {/* Balão/Rótulo Arrastável da Luminária IP (NOVA em destaque vermelho + EXISTENTE limpa em azul discreto) */}
+                  {/* Balão/Rótulo Arrastável da Luminária IP (Troca verde/vermelho ou NOVA/EXISTENTE padrão) */}
                   {(() => {
+                    const ipSwap = formatCroquiIpInterventionTags(pt);
+                    if (ipSwap) {
+                      const lumLbl = resolveLabelPosition(
+                        effE,
+                        effN,
+                        -32,
+                        -28,
+                        `ip:${pt.id}`,
+                      );
+                      const ix = lumLbl.dx;
+                      const iy = lumLbl.dy;
+                      const longestSwap = Math.max(
+                        ipSwap.retirarText.length,
+                        ipSwap.instalarText.length,
+                      );
+                      const pillW = Math.max(76, Math.min(180, longestSwap * 5.0 + 16));
+                      const pillH = 24;
+                      const ipStyle = getLabelStyle(`ip:${pt.id}`);
+                      const ipRot = ipStyle.rotation ?? 0;
+                      const isIpSelected = selectedLabelKey === `ip:${pt.id}`;
+                      return (
+                        <g data-drag-target={`label-ip:${pt.id}`}>
+                          <line
+                            x1={0}
+                            y1={0}
+                            x2={ix + (pillW * infoBlockScale) / 2}
+                            y2={iy + (pillH * infoBlockScale) / 2}
+                            stroke={CAD_COLORS.RED}
+                            strokeWidth={0.85}
+                            strokeDasharray="2.2 1.8"
+                            opacity={0.85}
+                            pointerEvents="none"
+                          />
+                          <g
+                            data-label-rot-key={`ip:${pt.id}`}
+                            data-rot-prefix={`translate(${ix},${iy}) scale(${infoBlockScale})`}
+                            data-rot-pivot={`${pillW / 2}, ${pillH / 2}`}
+                            transform={`translate(${ix},${iy}) scale(${infoBlockScale}) rotate(${ipRot}, ${pillW / 2}, ${pillH / 2})`}
+                            pointerEvents={tool === 'SELECT' && onUpdateProjectCroquiSettings ? 'auto' : 'none'}
+                            onPointerDown={(ev) =>
+                              startLabelDrag(ev, `ip:${pt.id}`, -32, -28, effE, effN)
+                            }
+                            onClick={(ev) => {
+                              if (wasDragGesture(ev)) {
+                                ev.stopPropagation();
+                                return;
+                              }
+                              if (tool === 'SELECT' && onUpdateProjectCroquiSettings) {
+                                ev.stopPropagation();
+                                selectLabelForEdit(`ip:${pt.id}`, `IP ${pt.code}`);
+                              }
+                            }}
+                            className={
+                              tool === 'SELECT' && onUpdateProjectCroquiSettings
+                                ? 'cursor-grab active:cursor-grabbing'
+                                : undefined
+                            }
+                          >
+                            <rect
+                              x={0}
+                              y={0}
+                              width={pillW}
+                              height={pillH}
+                              rx={3}
+                              fill={isSatView ? 'rgba(9, 13, 24, 0.92)' : '#FFFFFF'}
+                              stroke={isIpSelected ? '#38BDF8' : '#64748B'}
+                              strokeWidth={isIpSelected ? 1.5 : 0.9}
+                            />
+                            <rect x={0} y={0} width={3.5} height={pillH / 2} rx={1.5} fill={CAD_COLORS.GREEN} />
+                            <rect x={0} y={pillH / 2} width={3.5} height={pillH / 2} rx={1.5} fill={CAD_COLORS.RED} />
+                            <text
+                              x={7}
+                              y={9.5}
+                              fontSize={7.3}
+                              fontWeight="900"
+                              fill={CAD_COLORS.GREEN}
+                            >
+                              {ipSwap.retirarText}
+                            </text>
+                            <text
+                              x={7}
+                              y={19.5}
+                              fontSize={7.3}
+                              fontWeight="900"
+                              fill={CAD_COLORS.RED}
+                            >
+                              {ipSwap.instalarText}
+                            </text>
+                          </g>
+                        </g>
+                      );
+                    }
                     const lumInfo = formatCroquiLuminaireTag(pt);
                     if (!lumInfo) return null;
                     const isNewIp = lumInfo.status === 'IMPLANTAR';
@@ -11594,6 +11694,12 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                               : 0)
                           }
                         />
+                        {pt.ipInterventionType && pt.ipInterventionType !== 'MANTER' && (
+                          <IpInterventionCroquiSymbol
+                            mode={pt.ipInterventionType}
+                            isConcreted={pt.isConcreted}
+                          />
+                        )}
                         {pt.poleType !== 'PONTO_TOPOGRAFICO' && (
                           <CompositePoleAttachments
                             pt={pt}
@@ -11719,7 +11825,66 @@ export const CroquiWorkspace: React.FC<CroquiWorkspaceProps> = memo(({
                           );
                         })()}
                       </g>
-                      {lumInfo && lumLbl && (() => {
+                      {(() => {
+                        const ipSwap = formatCroquiIpInterventionTags(pt);
+                        if (!ipSwap) return null;
+                        const mSwapLbl = resolveLabelPosition(pt.easting, pt.northing, -32, -28, `ip:${pt.id}`);
+                        const longestSwap = Math.max(
+                          ipSwap.retirarText.length,
+                          ipSwap.instalarText.length,
+                        );
+                        const mSwapW = Math.max(76, Math.min(180, longestSwap * 5.0 + 16));
+                        const mSwapH = 24;
+                        const mIpRot = getLabelStyle(`ip:${pt.id}`).rotation ?? 0;
+                        return (
+                          <g data-drag-target={`label-ip:${pt.id}`}>
+                            <line
+                              x1={0}
+                              y1={0}
+                              x2={mSwapLbl.dx + (mSwapW * infoBlockScale) / 2}
+                              y2={mSwapLbl.dy + (mSwapH * infoBlockScale) / 2}
+                              stroke={CAD_COLORS.RED}
+                              strokeWidth={0.85}
+                              strokeDasharray="2.2 1.8"
+                              pointerEvents="none"
+                            />
+                            <g
+                              data-label-rot-key={`ip:${pt.id}`}
+                              data-rot-prefix={`translate(${mSwapLbl.dx},${mSwapLbl.dy}) scale(${infoBlockScale})`}
+                              data-rot-pivot={`${mSwapW / 2}, ${mSwapH / 2}`}
+                              transform={`translate(${mSwapLbl.dx},${mSwapLbl.dy}) scale(${infoBlockScale}) rotate(${mIpRot}, ${mSwapW / 2}, ${mSwapH / 2})`}
+                              onPointerDown={(ev) =>
+                                startLabelDrag(ev, `ip:${pt.id}`, -32, -28, pt.easting, pt.northing)
+                              }
+                              className={
+                                tool === 'SELECT' && onUpdateProjectCroquiSettings
+                                  ? 'cursor-grab active:cursor-grabbing'
+                                  : undefined
+                              }
+                            >
+                              <rect
+                                x={0}
+                                y={0}
+                                width={mSwapW}
+                                height={mSwapH}
+                                rx={3}
+                                fill="#FFFFFF"
+                                stroke="#64748B"
+                                strokeWidth={0.9}
+                              />
+                              <rect x={0} y={0} width={3.5} height={mSwapH / 2} rx={1.5} fill={CAD_COLORS.GREEN} />
+                              <rect x={0} y={mSwapH / 2} width={3.5} height={mSwapH / 2} rx={1.5} fill={CAD_COLORS.RED} />
+                              <text x={7} y={9.5} fontSize={7.3} fontWeight="900" fill={CAD_COLORS.GREEN}>
+                                {ipSwap.retirarText}
+                              </text>
+                              <text x={7} y={19.5} fontSize={7.3} fontWeight="900" fill={CAD_COLORS.RED}>
+                                {ipSwap.instalarText}
+                              </text>
+                            </g>
+                          </g>
+                        );
+                      })()}
+                      {!formatCroquiIpInterventionTags(pt) && lumInfo && lumLbl && (() => {
                         const isNewIp = lumInfo.status === 'IMPLANTAR';
                         const mLumCol = isNewIp
                           ? CAD_COLORS.RED

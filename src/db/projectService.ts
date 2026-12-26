@@ -18,6 +18,7 @@ import type {
   PruningRecord,
   ServiceDropRecord,
   ServiceModality,
+  SpecialProjectFlags,
   SurveyPoint,
   SurveyorProfile,
   TechnicalSectionRecord,
@@ -110,6 +111,7 @@ export interface CreateServiceProjectInput {
   name: string;
   serviceOrder?: string;
   serviceModality?: ServiceModality;
+  specialProjects?: SpecialProjectFlags;
   municipality: string;
   municipalityManuallyEdited?: boolean;
   autoDetectedCity?: string;
@@ -127,12 +129,24 @@ export async function createNewProject(
   const now = new Date().toISOString();
   const serviceId = generateServiceId();
   const cleanResponsible = input.responsibleName?.trim() || undefined;
+  const normalizedSpecialProjects: SpecialProjectFlags | undefined = (() => {
+    const sp = input.specialProjects;
+    if (!sp) return undefined;
+    const out: SpecialProjectFlags = {};
+    if (sp.travessiaDerDnit) out.travessiaDerDnit = true;
+    if (sp.travessiaLt) out.travessiaLt = true;
+    if (sp.ferrovia) out.ferrovia = true;
+    if (sp.prordr) out.prordr = true;
+    if (sp.padraoOutros) out.padraoOutros = true;
+    return Object.keys(out).length > 0 ? out : undefined;
+  })();
   const proj: Project = {
     id: serviceId,
     name: input.name.trim(),
     serviceOrder: input.serviceOrder?.trim() || undefined,
     serviceStatus: 'em_andamento',
     serviceModality: input.serviceModality ?? 'DISTRIBUICAO_CEMIG',
+    specialProjects: normalizedSpecialProjects,
     originDeviceName: getLocalDeviceDisplayName(),
     isSharedSession: false,
     sharedWithHostName: undefined,

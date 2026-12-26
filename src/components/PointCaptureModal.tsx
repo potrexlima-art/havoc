@@ -33,6 +33,7 @@ import {
   type GnssFixQuality,
   type GuyingAnchor,
   type GuyWireType,
+  type IpInterventionType,
   type IpSupportType,
   type LiveTelemetry,
   type LuminaireArmSize,
@@ -68,6 +69,7 @@ import {
   NO_STRUCTURE_LABEL,
   NO_STRUCTURE_VALUE,
   formatCleanLuminaireBalloon,
+  formatCroquiIpInterventionTags,
   formatCroquiLuminaireTag,
   formatLuminaireArmFullLabel,
   formatPointBtStructureLabel,
@@ -427,6 +429,42 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       initialTemplate?.luminaireArm ??
       'Braço Curto (C)',
   );
+  const [ipInterventionType, setIpInterventionType] = useState<IpInterventionType>(
+    existingPoint?.ipInterventionType ??
+      initialTemplate?.ipInterventionType ??
+      'MANTER',
+  );
+  const [luminaireNewModel, setLuminaireNewModel] = useState(
+    existingPoint?.luminaireNewModel ??
+      initialTemplate?.luminaireNewModel ??
+      'LED Viária',
+  );
+  const [luminaireNewPowerW, setLuminaireNewPowerW] = useState<number>(
+    existingPoint?.luminaireNewPowerW ??
+      initialTemplate?.luminaireNewPowerW ??
+      100,
+  );
+  const [luminaireNewType, setLuminaireNewType] = useState(
+    existingPoint?.luminaireNewType ??
+      initialTemplate?.luminaireNewType ??
+      '',
+  );
+  const [luminaireNewArmSize, setLuminaireNewArmSize] = useState<LuminaireArmSize>(
+    () =>
+      existingPoint?.luminaireNewArmSize ??
+      initialTemplate?.luminaireNewArmSize ??
+      'C',
+  );
+  const [luminaireNewArm, setLuminaireNewArm] = useState(
+    existingPoint?.luminaireNewArm ??
+      initialTemplate?.luminaireNewArm ??
+      'Braço Curto (C)',
+  );
+  const [luminaireNewCode, setLuminaireNewCode] = useState(
+    existingPoint?.luminaireNewCode ??
+      initialTemplate?.luminaireNewCode ??
+      '',
+  );
   const [structureSearch, setStructureSearch] = useState('');
   const [structureCategoryFilter, setStructureCategoryFilter] = useState<
     'ALL' | 'COMPACTA' | 'BECO' | 'RURAL' | 'URBANA'
@@ -673,6 +711,13 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
     if (tpl.luminaireArm !== undefined) setLuminaireArm(tpl.luminaireArm);
     if (tpl.luminaireArmSize) setLuminaireArmSize(tpl.luminaireArmSize);
     if (tpl.luminaireStatus) setLuminaireStatus(tpl.luminaireStatus);
+    if (tpl.ipInterventionType) setIpInterventionType(tpl.ipInterventionType);
+    if (tpl.luminaireNewType !== undefined) setLuminaireNewType(tpl.luminaireNewType);
+    if (tpl.luminaireNewModel !== undefined) setLuminaireNewModel(tpl.luminaireNewModel);
+    if (tpl.luminaireNewPowerW !== undefined) setLuminaireNewPowerW(tpl.luminaireNewPowerW);
+    if (tpl.luminaireNewArm !== undefined) setLuminaireNewArm(tpl.luminaireNewArm);
+    if (tpl.luminaireNewArmSize) setLuminaireNewArmSize(tpl.luminaireNewArmSize);
+    if (tpl.luminaireNewCode !== undefined) setLuminaireNewCode(tpl.luminaireNewCode);
     if (tpl.ipLuminaireQty !== undefined) setIpLuminaireQty(tpl.ipLuminaireQty);
     if (tpl.physicalCondition) setPhysicalCondition(tpl.physicalCondition);
     if (tpl.crossarmCondition) setCrossarmCondition(tpl.crossarmCondition);
@@ -1163,13 +1208,57 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
       luminaireType: luminaireType.trim() || undefined,
       luminaireCode: luminaireCode.trim() || undefined,
       luminairePhase: luminairePhase || undefined,
-      luminaireModel: luminaireType.trim() ? luminaireModel : undefined,
-      luminairePowerW: luminaireType.trim() ? luminairePowerW : undefined,
-      luminaireStatus: luminaireType.trim() ? luminaireStatus : undefined,
-      luminaireArm: luminaireType.trim()
-        ? luminaireArm.trim() || armLabelByCode
-        : undefined,
-      luminaireArmSize: luminaireType.trim() ? luminaireArmSize : undefined,
+      luminaireModel:
+        luminaireType.trim() || ipInterventionType !== 'MANTER'
+          ? luminaireModel
+          : undefined,
+      luminairePowerW:
+        luminaireType.trim() || ipInterventionType !== 'MANTER'
+          ? luminairePowerW
+          : undefined,
+      luminaireStatus:
+        luminaireType.trim() || ipInterventionType !== 'MANTER'
+          ? luminaireStatus
+          : undefined,
+      luminaireArm:
+        luminaireType.trim() || ipInterventionType !== 'MANTER'
+          ? luminaireArm.trim() || armLabelByCode
+          : undefined,
+      luminaireArmSize:
+        luminaireType.trim() || ipInterventionType !== 'MANTER'
+          ? luminaireArmSize
+          : undefined,
+      ipInterventionType:
+        ipInterventionType !== 'MANTER'
+          ? ipInterventionType
+          : luminaireType.trim()
+            ? 'MANTER'
+            : undefined,
+      luminaireNewType:
+        ipInterventionType === 'TROCA_LUMINARIA' || ipInterventionType === 'TROCA_AMBOS'
+          ? luminaireNewType.trim() ||
+            `${luminaireNewModel.startsWith('VS') ? 'VS' : 'LED'} ${luminaireNewPowerW}W`
+          : undefined,
+      luminaireNewModel:
+        ipInterventionType === 'TROCA_LUMINARIA' || ipInterventionType === 'TROCA_AMBOS'
+          ? luminaireNewModel
+          : undefined,
+      luminaireNewPowerW:
+        ipInterventionType === 'TROCA_LUMINARIA' || ipInterventionType === 'TROCA_AMBOS'
+          ? luminaireNewPowerW
+          : undefined,
+      luminaireNewCode:
+        ipInterventionType === 'TROCA_LUMINARIA' || ipInterventionType === 'TROCA_AMBOS'
+          ? luminaireNewCode.trim() || undefined
+          : undefined,
+      luminaireNewArm:
+        ipInterventionType === 'TROCA_BRACO' || ipInterventionType === 'TROCA_AMBOS'
+          ? luminaireNewArm.trim() || formatLuminaireArmFullLabel(luminaireNewArmSize)
+          : undefined,
+      luminaireNewArmSize:
+        ipInterventionType === 'TROCA_BRACO' || ipInterventionType === 'TROCA_AMBOS'
+          ? luminaireNewArmSize
+          : undefined,
       transformerCode: transformerCode.trim() || undefined,
       switchRating: switchRating.trim() || undefined,
       resultantEffortDaN: resultantEffortDaN
@@ -2571,6 +2660,69 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                 <label className="text-[11px] font-semibold opacity-75">
                   Luminária IP (Braço C/M/L, Suporte S1–S4 ou Chicote)
                 </label>
+                <div className="mt-1 space-y-1">
+                  <div className="text-[10px] font-bold opacity-80">
+                    Tipo de intervenção IP:
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {(
+                      [
+                        ['MANTER', 'Manter / Existente'],
+                        ['TROCA_LUMINARIA', 'Troca só luminária'],
+                        ['TROCA_BRACO', 'Troca só braço'],
+                        ['TROCA_AMBOS', 'Troca ambos (lum. + braço)'],
+                      ] as Array<[IpInterventionType, string]>
+                    ).map(([modeKey, modeLabel]) => {
+                      const active = ipInterventionType === modeKey;
+                      return (
+                        <button
+                          key={modeKey}
+                          type="button"
+                          onClick={() => {
+                            setIpInterventionType(modeKey);
+                            if (
+                              modeKey === 'TROCA_LUMINARIA' ||
+                              modeKey === 'TROCA_AMBOS'
+                            ) {
+                              if (!luminaireNewType.trim()) {
+                                setLuminaireNewType(
+                                  `${luminaireNewModel.startsWith('VS') ? 'VS' : 'LED'} ${luminaireNewPowerW}W`,
+                                );
+                              }
+                            }
+                            if (modeKey !== 'MANTER') {
+                              if (luminaireModel === 'Sem IP') {
+                                setLuminaireModel('LED Viária');
+                                if (!luminaireType.trim()) {
+                                  setLuminaireType(`LED ${luminairePowerW}W`);
+                                }
+                              } else if (!luminaireType.trim()) {
+                                setLuminaireType(
+                                  `${luminaireModel.startsWith('VS') ? 'VS' : 'LED'} ${luminairePowerW}W`,
+                                );
+                              }
+                            }
+                          }}
+                          aria-pressed={active}
+                          className={`px-2 py-1.5 rounded-lg border text-[10px] font-bold text-left transition ${
+                            active
+                              ? modeKey === 'MANTER'
+                                ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                                : 'border-emerald-400 bg-emerald-500/15 text-emerald-200'
+                              : 'border-slate-700 bg-slate-950/60 text-slate-300'
+                          }`}
+                        >
+                          {modeLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                {ipInterventionType !== 'MANTER' && (
+                  <div className="mt-1.5 px-2 py-1 rounded-lg border border-emerald-500/50 bg-emerald-500/10 text-[10px] font-bold text-emerald-300">
+                    Existente — retirar em verde no Croqui
+                  </div>
+                )}
                 <div className="grid grid-cols-3 gap-1 mt-1">
                   <select
                     value={luminaireModel}
@@ -2642,21 +2794,161 @@ export const PointCaptureModal: React.FC<PointCaptureModalProps> = ({
                     <option value="DESLOCAR">Deslocar (IP DESL no Croqui/PDF)</option>
                   </select>
                 </div>
-                <div className="flex items-center justify-between mt-1 px-2 py-1 rounded bg-slate-900/50 border border-slate-700/50 text-[10px]">
-                  <span className="opacity-75">Rótulo no Croqui/PDF:</span>
-                  <span className="font-mono font-black text-amber-300">
-                    {!luminaireType.trim()
-                      ? 'Sem IP'
-                      : formatCroquiLuminaireTag({
-                          status,
-                          luminaireStatus,
-                          luminaireCode,
-                          luminairePowerW,
-                          luminaireType,
-                          luminaireArm,
-                          luminaireArmSize,
-                        })?.text ?? '—'}
-                  </span>
+                {ipInterventionType !== 'MANTER' && (
+                  <div className="mt-1.5 rounded-lg border border-rose-500/50 bg-rose-500/10 p-2 space-y-1.5">
+                    <div className="text-[10px] font-black text-rose-300">
+                      Nova a instalar — em vermelho no Croqui
+                    </div>
+                    {(ipInterventionType === 'TROCA_LUMINARIA' ||
+                      ipInterventionType === 'TROCA_AMBOS') && (
+                      <>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-1">
+                          <select
+                            value={luminaireNewModel}
+                            onChange={(e) => {
+                              const m = e.target.value;
+                              setLuminaireNewModel(m);
+                              setLuminaireNewType(
+                                `${m.startsWith('VS') ? 'VS' : 'LED'} ${luminaireNewPowerW}W`,
+                              );
+                            }}
+                            className={`rounded-lg border px-1.5 py-1 text-[11px] ${inputBg}`}
+                            title="Modelo da nova luminária"
+                          >
+                            <option value="LED Viária">LED Viária</option>
+                            <option value="LED Decorativa">LED Decor.</option>
+                            <option value="VS">Vapor Sódio</option>
+                          </select>
+                          <select
+                            value={luminaireNewPowerW}
+                            onChange={(e) => {
+                              const w = Number(e.target.value);
+                              setLuminaireNewPowerW(w);
+                              setLuminaireNewType(
+                                `${luminaireNewModel.startsWith('VS') ? 'VS' : 'LED'} ${w}W`,
+                              );
+                            }}
+                            className={`rounded-lg border px-1.5 py-1 text-[11px] font-mono ${inputBg}`}
+                            title="Potência da nova luminária (W)"
+                          >
+                            {[50, 60, 80, 100, 120, 150, 180, 240, 250].map((w) => (
+                              <option key={w} value={w}>
+                                {w}W
+                              </option>
+                            ))}
+                          </select>
+                          {ipInterventionType === 'TROCA_AMBOS' && (
+                            <select
+                              value={luminaireNewArmSize}
+                              onChange={(e) => {
+                                const sz = e.target.value as LuminaireArmSize;
+                                setLuminaireNewArmSize(sz);
+                                setLuminaireNewArm(formatLuminaireArmFullLabel(sz));
+                              }}
+                              className={`rounded-lg border px-1.5 py-1 text-[11px] font-bold ${inputBg}`}
+                              title="Novo braço / suporte IP"
+                            >
+                              {LUMINAIRE_ARM_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.shortLabel}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <input
+                            type="text"
+                            value={luminaireNewType}
+                            onChange={(e) => setLuminaireNewType(e.target.value)}
+                            placeholder="Nova luminária (ex: LED 100W)"
+                            className={`rounded-lg border px-2 py-1 text-[11px] ${inputBg}`}
+                          />
+                          <input
+                            type="text"
+                            value={luminaireNewCode}
+                            onChange={(e) => setLuminaireNewCode(e.target.value)}
+                            placeholder="Etiqueta nova (opcional)"
+                            className={`rounded-lg border px-2 py-1 text-[11px] font-mono ${inputBg}`}
+                          />
+                        </div>
+                        {ipInterventionType === 'TROCA_LUMINARIA' && (
+                          <div className="text-[10px] opacity-80">
+                            Braço mantido: <b>{luminaireArmSize}</b>
+                          </div>
+                        )}
+                      </>
+                    )}
+                    {ipInterventionType === 'TROCA_BRACO' && (
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <label className="text-[10px] opacity-80 shrink-0">
+                            Novo braço:
+                          </label>
+                          <select
+                            value={luminaireNewArmSize}
+                            onChange={(e) => {
+                              const sz = e.target.value as LuminaireArmSize;
+                              setLuminaireNewArmSize(sz);
+                              setLuminaireNewArm(formatLuminaireArmFullLabel(sz));
+                            }}
+                            className={`flex-1 rounded-lg border px-2 py-1 text-[11px] font-bold ${inputBg}`}
+                            title="Novo braço / suporte IP"
+                          >
+                            {LUMINAIRE_ARM_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.shortLabel}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="text-[10px] opacity-80">
+                          Luminária mantida:{' '}
+                          <b>{luminaireType.trim() || `${luminairePowerW}W`}</b>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2 mt-1 px-2 py-1 rounded bg-slate-900/50 border border-slate-700/50 text-[10px]">
+                  <span className="opacity-75 shrink-0">Rótulo no Croqui/PDF:</span>
+                  {ipInterventionType !== 'MANTER' ? (() => {
+                    const swapPreview = formatCroquiIpInterventionTags({
+                      ipInterventionType,
+                      luminaireType,
+                      luminairePowerW,
+                      luminaireCode,
+                      luminaireArm,
+                      luminaireArmSize,
+                      luminaireNewType,
+                      luminaireNewPowerW,
+                      luminaireNewCode,
+                      luminaireNewArm,
+                      luminaireNewArmSize,
+                    });
+                    return swapPreview ? (
+                      <div className="text-right font-mono font-black leading-tight">
+                        <div className="text-emerald-400">{swapPreview.retirarText}</div>
+                        <div className="text-rose-400">{swapPreview.instalarText}</div>
+                      </div>
+                    ) : (
+                      <span className="font-mono font-black text-amber-300">—</span>
+                    );
+                  })() : (
+                    <span className="font-mono font-black text-amber-300">
+                      {!luminaireType.trim()
+                        ? 'Sem IP'
+                        : formatCroquiLuminaireTag({
+                            status,
+                            luminaireStatus,
+                            luminaireCode,
+                            luminairePowerW,
+                            luminaireType,
+                            luminaireArm,
+                            luminaireArmSize,
+                          })?.text ?? '—'}
+                    </span>
+                  )}
                 </div>
                 <div className="grid grid-cols-2 gap-1.5 mt-1">
                   <input
