@@ -1,0 +1,102 @@
+name: Build Havoc iPad IPA (iOS 9.3 armv7)
+
+on:
+  workflow_dispatch:
+    inputs:
+      default_server_url:
+        description: 'URL padrao inicial do servidor Havoc'
+        required: false
+        default: 'http://192.168.43.1:8080'
+        type: string
+  push:
+    branches:
+      - main
+    paths:
+      - 'build_havoc_ipa.sh'
+      - '.github/workflows/build-ipad-ipa.yml'
+
+jobs:
+  build-ipa:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bash curl sudo git build-essential fakeroot dpkg-dev \
+            perl zip unzip xz-utils zstd ca-certificates file
+
+      - name: Install Theos and Linux iOS Toolchain
+        env:
+          CI: "true"
+        run: |
+          THEOS="$HOME/theos"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
+          CI=true bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)" < /dev/null
+          test -f "$THEOS/makefiles/common.mk"
+          ls -la "$THEOS/toolchain/linux/iphone"
+
+      - name: Install iPhoneOS9.3.sdk (armv7 support)
+        run: |
+          mkdir -p "$THEOS/sdks"
+          if [ ! -d "$THEOS/sdks/iPhoneOS9.3.sdk" ]; then
+            TMP_DIR="$(mktemp -d)"
+            if git clone --depth=1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$TMP_DIR/theos-sdks"; then
+              git -C "$TMP_DIR/theos-sdks" sparse-checkout set iPhoneOS9.3.sdk || true
+              if [ -d "$TMP_DIR/theos-sdks/iPhoneOS9.3.sdk" ]; then
+                mv "$TMP_DIR/theos-sdks/iPhoneOS9.3.sdk" "$THEOS/sdks/"
+              fi
+            fi
+            rm -rf "$TMP_DIR"
+          fi
+          if [ ! -d "$THEOS/sdks/iPhoneOS9.3.sdk" ]; then
+            TMP_DIR="$(mktemp -d)"
+            if git clone --depth=1 --filter=blob:none --sparse https://github.com/xybp888/iOS-SDKs.git "$TMP_DIR/xybp888-sdks"; then
+              git -C "$TMP_DIR/xybp888-sdks" sparse-checkout set iPhoneOS9.3.sdk || true
+              if [ -d "$TMP_DIR/xybp888-sdks/iPhoneOS9.3.sdk" ]; then
+                mv "$TMP_DIR/xybp888-sdks/iPhoneOS9.3.sdk" "$THEOS/sdks/"
+              fi
+            fi
+            rm -rf "$TMP_DIR"
+          fi
+          if [ ! -d "$THEOS/sdks/iPhoneOS9.3.sdk" ]; then
+            echo "ERROR: Could not find iPhoneOS9.3.sdk in theos/sdks or xybp888/iOS-SDKs." >&2
+            exit 1
+          fi
+          ls -la "$THEOS/sdks"
+
+      - name: Build Havoc.ipa
+        env:
+          CUSTOM_SERVER_URL: ${{ inputs.default_server_url }}
+        run: |
+          sed -i 's/\r$//' build_havoc_ipa.sh
+          chmod +x build_havoc_ipa.sh
+          if [ -n "$CUSTOM_SERVER_URL" ] && [ "$CUSTOM_SERVER_URL" != "http://192.168.43.1:8080" ]; then
+            python3 - << 'PYEOF'
+          import os
+          from pathlib import Path
+          p = Path("build_havoc_ipa.sh")
+          new_url = os.environ["CUSTOM_SERVER_URL"].strip()
+          text = p.read_text(encoding="utf-8")
+          old_url = "http://192.168.43.1:8080"
+          if old_url in text:
+              p.write_text(text.replace(old_url, new_url), encoding="utf-8")
+              print(f"Updated default URL to: {new_url}")
+          PYEOF
+          fi
+          ./build_havoc_ipa.sh
+          test -s Havoc.ipa
+          unzip -l Havoc.ipa
+          file havoc_ios_shell/.theos/_/Payload/Havoc.app/Havoc
+
+      - name: Upload Havoc.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Havoc-iPad-iOS9.3-armv7
+          path: Havoc.ipa
+          if-no-files-found: error
