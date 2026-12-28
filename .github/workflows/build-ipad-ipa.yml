@@ -26,21 +26,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Linux prerequisites and libtinfo5 compatibility
+      - name: Install Linux prerequisites
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bash curl git build-essential fakeroot dpkg-dev \
+            bash curl git build-essential fakeroot dpkg-dev rsync \
             perl zip unzip xz-utils zstd ca-certificates file \
             libxml2 zlib1g libtinfo6
-          if ! ldconfig -p | grep -q 'libtinfo\.so\.5'; then
-            if curl -fsSL http://security.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2ubuntu0.2_amd64.deb -o /tmp/libtinfo5.deb; then
-              sudo apt-get install -y /tmp/libtinfo5.deb || sudo ln -sf /usr/lib/x86_64-linux-gnu/libtinfo.so.6 /usr/lib/x86_64-linux-gnu/libtinfo.so.5
-            else
-              sudo ln -sf /usr/lib/x86_64-linux-gnu/libtinfo.so.6 /usr/lib/x86_64-linux-gnu/libtinfo.so.5
-            fi
-            sudo ldconfig
-          fi
 
       - name: Install Theos, Linux iOS Toolchain, and ldid
         run: |
@@ -50,32 +42,24 @@ jobs:
           echo "$THEOS/toolchain/linux/iphone/bin" >> "$GITHUB_PATH"
 
           rm -rf "$THEOS"
-          git clone --recursive --shallow-submodules --depth=1 https://github.com/theos/theos.git "$THEOS"
+          git clone --recursive https://github.com/theos/theos.git "$THEOS"
 
-          mkdir -p "$THEOS/toolchain/linux/iphone"
-          curl -fSL https://github.com/sbingner/llvm-project/releases/download/v10.0.0-1/linux-ios-arm64e-clang-toolchain.tar.lzma -o /tmp/toolchain.tar.lzma
-          TMP_TC="$(mktemp -d)"
-          tar --lzma -xf /tmp/toolchain.tar.lzma -C "$TMP_TC"
-          if [ -d "$TMP_TC/ios-arm64e-clang-toolchain" ]; then
-            mv "$TMP_TC/ios-arm64e-clang-toolchain/"* "$THEOS/toolchain/linux/iphone/"
-          elif [ -d "$TMP_TC/bin" ]; then
-            mv "$TMP_TC/"* "$THEOS/toolchain/linux/iphone/"
-          else
-            SUBDIR="$(find "$TMP_TC" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-            mv "$SUBDIR/"* "$THEOS/toolchain/linux/iphone/"
+          mkdir -p "$THEOS/toolchain"
+          curl -fSL https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz -o /tmp/iOSToolchain-x86_64.tar.xz
+          tar -xJf /tmp/iOSToolchain-x86_64.tar.xz -C "$THEOS/toolchain/"
+          rm -f /tmp/iOSToolchain-x86_64.tar.xz
+
+          if [ ! -x "$THEOS/toolchain/linux/iphone/bin/ldid" ]; then
+            curl -fSL https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64 -o "$THEOS/toolchain/linux/iphone/bin/ldid"
+            chmod +x "$THEOS/toolchain/linux/iphone/bin/ldid"
           fi
-          rm -rf "$TMP_TC" /tmp/toolchain.tar.lzma
-
-          curl -fSL https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64 -o "$THEOS/toolchain/linux/iphone/bin/ldid"
-          chmod +x "$THEOS/toolchain/linux/iphone/bin/ldid"
           sudo cp "$THEOS/toolchain/linux/iphone/bin/ldid" /usr/local/bin/ldid
           sudo chmod +x /usr/local/bin/ldid
 
           test -f "$THEOS/makefiles/common.mk"
+          test -x "$THEOS/toolchain/linux/iphone/bin/clang"
           "$THEOS/toolchain/linux/iphone/bin/clang" --version
-          "$THEOS/toolchain/linux/iphone/bin/ld" -v
-          test -x /usr/local/bin/ldid
-          ldid 2>&1 | head -n 5 || true
+          ls -la "$THEOS/toolchain/linux/iphone/bin"
 
       - name: Install iPhoneOS9.3.sdk (armv7 support)
         run: |
