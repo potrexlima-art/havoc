@@ -43,6 +43,7 @@ jobs:
 
           rm -rf "$THEOS"
           git clone --recursive https://github.com/theos/theos.git "$THEOS"
+          sed -i '/-lroot\$(ABI_SUFFIX)/d' "$THEOS/makefiles/instance/rules.mk"
 
           mkdir -p "$THEOS/toolchain"
           curl -fSL https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz -o /tmp/iOSToolchain-x86_64.tar.xz
@@ -93,7 +94,6 @@ jobs:
       - name: Build Havoc.ipa
         env:
           CUSTOM_SERVER_URL: ${{ inputs.default_server_url }}
-          MESSAGES: "yes"
         run: |
           sed -i 's/\r$//' build_havoc_ipa.sh
           chmod +x build_havoc_ipa.sh
@@ -118,8 +118,9 @@ jobs:
           if [ "$RC" -ne 0 ]; then
             python3 - << 'PYEOF'
           from pathlib import Path
-          lines = Path("build.log").read_text(encoding="utf-8", errors="replace").splitlines()
-          tail = "\n".join(lines[-40:])
+          text = Path("build.log").read_text(encoding="utf-8", errors="replace")
+          lines = [ln if len(ln) <= 300 else ln[:140] + " ... " + ln[-140:] for ln in text.splitlines()]
+          tail = "\n".join(lines[-35:])[-3000:]
           escaped = tail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
           print(f"::error title=Havoc build failure::{escaped}")
           PYEOF
