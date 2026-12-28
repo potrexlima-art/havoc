@@ -1,5 +1,8 @@
 name: Build Havoc iPad IPA (iOS 9.3 armv7)
 
+permissions:
+  contents: write
+
 on:
   workflow_dispatch:
     inputs:
@@ -17,29 +20,62 @@ on:
 
 jobs:
   build-ipa:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Linux prerequisites
+      - name: Install Linux prerequisites and libtinfo5 compatibility
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bash curl sudo git build-essential fakeroot dpkg-dev \
-            perl zip unzip xz-utils zstd ca-certificates file
+            bash curl git build-essential fakeroot dpkg-dev \
+            perl zip unzip xz-utils zstd ca-certificates file \
+            libxml2 zlib1g libtinfo6
+          if ! ldconfig -p | grep -q 'libtinfo\.so\.5'; then
+            if curl -fsSL http://security.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2ubuntu0.2_amd64.deb -o /tmp/libtinfo5.deb; then
+              sudo apt-get install -y /tmp/libtinfo5.deb || sudo ln -sf /usr/lib/x86_64-linux-gnu/libtinfo.so.6 /usr/lib/x86_64-linux-gnu/libtinfo.so.5
+            else
+              sudo ln -sf /usr/lib/x86_64-linux-gnu/libtinfo.so.6 /usr/lib/x86_64-linux-gnu/libtinfo.so.5
+            fi
+            sudo ldconfig
+          fi
 
-      - name: Install Theos and Linux iOS Toolchain
-        env:
-          CI: "true"
+      - name: Install Theos, Linux iOS Toolchain, and ldid
         run: |
           THEOS="$HOME/theos"
           echo "THEOS=$THEOS" >> "$GITHUB_ENV"
           echo "$THEOS/bin" >> "$GITHUB_PATH"
-          CI=true bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)" < /dev/null
+          echo "$THEOS/toolchain/linux/iphone/bin" >> "$GITHUB_PATH"
+
+          rm -rf "$THEOS"
+          git clone --recursive --shallow-submodules --depth=1 https://github.com/theos/theos.git "$THEOS"
+
+          mkdir -p "$THEOS/toolchain/linux/iphone"
+          curl -fSL https://github.com/sbingner/llvm-project/releases/download/v10.0.0-1/linux-ios-arm64e-clang-toolchain.tar.lzma -o /tmp/toolchain.tar.lzma
+          TMP_TC="$(mktemp -d)"
+          tar --lzma -xf /tmp/toolchain.tar.lzma -C "$TMP_TC"
+          if [ -d "$TMP_TC/ios-arm64e-clang-toolchain" ]; then
+            mv "$TMP_TC/ios-arm64e-clang-toolchain/"* "$THEOS/toolchain/linux/iphone/"
+          elif [ -d "$TMP_TC/bin" ]; then
+            mv "$TMP_TC/"* "$THEOS/toolchain/linux/iphone/"
+          else
+            SUBDIR="$(find "$TMP_TC" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+            mv "$SUBDIR/"* "$THEOS/toolchain/linux/iphone/"
+          fi
+          rm -rf "$TMP_TC" /tmp/toolchain.tar.lzma
+
+          curl -fSL https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64 -o "$THEOS/toolchain/linux/iphone/bin/ldid"
+          chmod +x "$THEOS/toolchain/linux/iphone/bin/ldid"
+          sudo cp "$THEOS/toolchain/linux/iphone/bin/ldid" /usr/local/bin/ldid
+          sudo chmod +x /usr/local/bin/ldid
+
           test -f "$THEOS/makefiles/common.mk"
-          ls -la "$THEOS/toolchain/linux/iphone"
+          "$THEOS/toolchain/linux/iphone/bin/clang" --version
+          "$THEOS/toolchain/linux/iphone/bin/ld" -v
+          test -x /usr/local/bin/ldid
+          ldid 2>&1 | head -n 5 || true
 
       - name: Install iPhoneOS9.3.sdk (armv7 support)
         run: |
@@ -100,3 +136,16 @@ jobs:
           name: Havoc-iPad-iOS9.3-armv7
           path: Havoc.ipa
           if-no-files-found: error
+
+      - name: Publish Havoc.ipa to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view ipad-ios9-latest >/dev/null 2>&1; then
+            gh release upload ipad-ios9-latest Havoc.ipa --clobber
+          else
+            gh release create ipad-ios9-latest Havoc.ipa \
+              --title "Havoc iPad (iOS 9.3 armv7)" \
+              --notes "Build automatico do Havoc.ipa para iPad 3 (iOS 9.3, armv7)." \
+              --prerelease
+          fi
