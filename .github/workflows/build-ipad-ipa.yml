@@ -93,6 +93,7 @@ jobs:
       - name: Build Havoc.ipa
         env:
           CUSTOM_SERVER_URL: ${{ inputs.default_server_url }}
+          MESSAGES: "yes"
         run: |
           sed -i 's/\r$//' build_havoc_ipa.sh
           chmod +x build_havoc_ipa.sh
@@ -109,7 +110,21 @@ jobs:
               print(f"Updated default URL to: {new_url}")
           PYEOF
           fi
-          ./build_havoc_ipa.sh
+          set +e
+          ./build_havoc_ipa.sh > build.log 2>&1
+          RC=$?
+          set -e
+          cat build.log
+          if [ "$RC" -ne 0 ]; then
+            python3 - << 'PYEOF'
+          from pathlib import Path
+          lines = Path("build.log").read_text(encoding="utf-8", errors="replace").splitlines()
+          tail = "\n".join(lines[-40:])
+          escaped = tail.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print(f"::error title=Havoc build failure::{escaped}")
+          PYEOF
+            exit "$RC"
+          fi
           test -s Havoc.ipa
           unzip -l Havoc.ipa
           file havoc_ios_shell/.theos/_/Payload/Havoc.app/Havoc
