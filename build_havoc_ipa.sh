@@ -272,7 +272,7 @@ int main(int argc, char * argv[]) {
 OBJC
 
 cd "$APP_DIR"
-make clean package
+make clean stage
 cd .theos/_
 zip -r "../../../Havoc.ipa" Payload
 cd ../../..
