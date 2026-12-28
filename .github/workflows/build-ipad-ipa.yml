@@ -89,6 +89,21 @@ jobs:
             echo "ERROR: Could not find iPhoneOS10.3.sdk in theos/sdks or xybp888/iOS-SDKs." >&2
             exit 1
           fi
+          python3 - << 'PYEOF'
+          import os
+          from pathlib import Path
+          tbd = Path(os.environ["THEOS"]) / "sdks/iPhoneOS10.3.sdk/usr/lib/libobjc.A.tbd"
+          text = tbd.read_text(encoding="utf-8")
+          if "_objc_msgSend_stret" not in text:
+              assert "_objc_msgSend_noarg," in text, "Expected _objc_msgSend_noarg, in libobjc.A.tbd"
+              text = text.replace(
+                  "_objc_msgSend_noarg,",
+                  "_objc_msgSend_noarg, _objc_msgSend_stret, _objc_msgSend_stret_debug, _objc_msgSendSuper_stret, _objc_msgSendSuper2_stret, _objc_msgSendSuper2_stret_debug,",
+                  1,
+              )
+              tbd.write_text(text, encoding="utf-8")
+              print("Patched libobjc.A.tbd with armv7 _stret symbols")
+          PYEOF
           ls -la "$THEOS/sdks"
 
       - name: Build Havoc.ipa
